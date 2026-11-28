@@ -3373,6 +3373,17 @@ Console.WriteLine("== STAR chart \"expect\" restrictions (BITHO7, FQM3; d-TPP 26
     Check(TrafficWorld.ExpectApplies("dir:S", "17R", 172) && !TrafficWorld.ExpectApplies("dir:S", "35L", 352), "a landing-south expect applies to 17R, not 35L");
 }
 
+Console.WriteLine("== A world's log wrapped in another that calls it (the server's track recorder) — no loop");
+{
+    var w = new TrafficWorld(new AirportModel(TestAirport.Build(false)), new TestSource(), seed: 3);
+    var got = new List<string>();
+    w.Log = l => got.Add("first " + l);
+    var inner = w.Log;
+    w.Log = l => { inner(l); got.Add("second " + l); };
+    w.Log("hello");
+    Check(got.Count == 2 && got[0] == "first hello" && got[1] == "second hello", "both logs get the line once, no endless loop");
+}
+
 Console.WriteLine("== Loops and unrealistic turns, in everything flown above (user, 28 Nov: \"Even one loop or unrealistic turn is a failure\")");
 {
     sectionOut.Drain();

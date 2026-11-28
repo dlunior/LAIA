@@ -258,7 +258,15 @@ public sealed partial class TrafficWorld
     public Random Rng { get; }
     public Action<string> Log
     {
-        get => _logWrap ??= l => { _recentLog.Enqueue($"{Time,6:0} {l}"); while (_recentLog.Count > 600) _recentLog.TryDequeue(out _); _log(l); };
+        // The wrapper calls the log it was made for, not whatever is set later: the server wraps a world's log in
+        // another that calls the first (the track recorder), and calling the field here looped until the stack ran
+        // out (0.1.336 restarting over and over with live traffic, 28 Nov).
+        get
+        {
+            if (_logWrap is { } w) return w;
+            var target = _log;
+            return _logWrap = l => { _recentLog.Enqueue($"{Time,6:0} {l}"); while (_recentLog.Count > 600) _recentLog.TryDequeue(out _); target(l); };
+        }
         set { _log = value ?? (_ => { }); _logWrap = null; }
     }
     private Action<string> _log = _ => { };
