@@ -607,6 +607,9 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
         try
         {
             Directory.CreateDirectory(Paths.LogsDir);
+            // Also in the server log (which LAIA Sim keeps a copy of on the sim PC), one line each.
+            foreach (var l in mine.Take(400)) log.LogInformation("Unrealistic ({variant}) {line}", variant, l.Replace("\n        ", " ¦ "));
+            foreach (var l in live.Take(100)) log.LogInformation("Unrealistic (live) {line}", l.Replace("\n        ", " ¦ "));
             if (mine.Count > 0)
                 File.AppendAllText(Path.Combine(Paths.LogsDir, $"unrealistic-{ver}.txt"), $"=== {icao} {window} ({variant}): {mine.Count}\n" + string.Join("\n", mine) + "\n");
             if (live.Count > 0)

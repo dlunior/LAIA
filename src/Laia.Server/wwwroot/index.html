@@ -144,7 +144,7 @@ $("say").addEventListener("submit",async e=>{
     const url=URL.createObjectURL(await r.blob());new Audio(url).play();$("sayMsg").textContent="";
   }catch(err){$("sayMsg").textContent="Failed: "+err}
 });
-async function traffic(path){$("tMsg").textContent="…";try{const r=await fetch(path,{method:"POST"});$("tMsg").textContent=(await r.json()).message;}catch(e){$("tMsg").textContent="Failed: "+e}}
+async function traffic(path){$("tMsg").textContent="…";for(let i=0;i<30;i++){try{const r=await fetch(path,{method:"POST"});$("tMsg").textContent=(await r.json()).message;return;}catch(e){$("tMsg").textContent="LAIA Server isn't answering — it may be restarting after an update. Trying again… ("+(i+1)+")";await new Promise(z=>setTimeout(z,4000));}}$("tMsg").textContent="LAIA Server didn't answer for two minutes. Check that the LAIA PC is on, or click Restart LAIA Server.";}
 $("tDep").addEventListener("click",()=>traffic("/api/traffic/test/departure"));
 $("tArr").addEventListener("click",()=>traffic("/api/traffic/test/arrival"));
 $("tClr").addEventListener("click",()=>traffic("/api/traffic/clear"));
