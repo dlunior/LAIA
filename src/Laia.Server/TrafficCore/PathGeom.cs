@@ -84,7 +84,7 @@ public sealed class PathGeom
                 p.RemoveAt(1);
                 for (var j = 0; j < map.Count; j++) if (map[j] >= 1) map[j] = Math.Max(1, map[j] - 1);
                 dropped0 = true;
-        }
+            }
         }
         if (!ease && startDir is { } sd && startRadius > 1 && p.Count >= 2)
         {
