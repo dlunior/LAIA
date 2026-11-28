@@ -4506,9 +4506,13 @@ public sealed partial class TrafficWorld
         f.Path = AirPath(route, i =>
         {
             if (i >= thrIndex) return 1;
+            // Sized for the speed it will really fly there (28 Nov: real STAR corners turned at 35–40° of bank at
+            // 240–280 kt): 280 kt above 10,000 ft (the descent speed), 250 below, then the approach's steps — at the
+            // height of its descent there (its true airspeed), with 10 % to spare.
             var d = (thrS - temp.PointS[i]) / Geo2.MPerNm;
-            return d > 40 ? 290 : d > 20 ? 250 : d > 12 ? 210 : d > 7 ? 180 : 160;
-        }, 6000, from: f, altAt: i => i >= thrIndex ? 0 : Math.Clamp(rwy.ElevationFt + 300 * (thrS - temp.PointS[i]) / Geo2.MPerNm, 3000, 16000));
+            var ias = d > D10(rwy) + 4 ? 280 : d > 20 ? 250 : d > 12 ? 210 : d > 7 ? 180 : 160;
+            return ias * 1.05;
+        }, 6000, from: f, altAt: i => i >= thrIndex ? 0 : Math.Clamp(Profile(rwy, (thrS - temp.PointS[i]) / Geo2.MPerNm), rwy.ElevationFt + 1500, 24000));
         f.ThrS = f.Path.PointS[thrIndex];
         f.StarNm = starIdx0 >= 0 && starIdx1 > starIdx0 ? (f.ThrS - f.Path.PointS[starIdx0]) / Geo2.MPerNm : 0;
         f.AppNm = starIdx1 >= 0 && starIdx1 < thrIndex ? (f.ThrS - f.Path.PointS[starIdx1]) / Geo2.MPerNm : f.ThrS / Geo2.MPerNm;
