@@ -113,6 +113,18 @@ public sealed class PathGeom
         // pavement), so each turn has room to be a proper curve, as a pilot uses the fillet at a junction.
         if (flyBy && !ease)
         {
+            // The first turn too close ahead to fly (an aircraft appearing just before a STAR's fix, or given a path
+            // starting next to a corner): straight to the point after it, as "direct" — not a turn squeezed tighter
+            // than it can fly (28 Nov: 41 nm out at 11,000–13,000 ft on the hub replays, 20–60° in 5 s).
+            while (p.Count >= 3 && !rOverride.ContainsKey(1))
+            {
+                var th1 = Math.Abs(Geo2.Diff((p[1] - p[0]).Bearing, (p[2] - p[1]).Bearing));
+                var r1 = Math.Max(1, radius(Math.Max(0, map.IndexOf(1))));
+                if (th1 < 3 || r1 <= 31 || r1 * Math.Tan(th1 * Math.PI / 360) <= 0.95 * (p[1] - p[0]).Length) break;
+                p.RemoveAt(1);
+                for (var j = 0; j < map.Count; j++) if (map[j] >= 1) map[j] = Math.Max(1, map[j] - 1);
+                dropped0 = true;
+            }
             double R(int i) { var oi = map.IndexOf(i); return rOverride.TryGetValue(i, out var ro) ? ro : Math.Max(1, radius(oi < 0 ? i : oi)); }
             for (var pass = 0; pass < 40; pass++)
             {

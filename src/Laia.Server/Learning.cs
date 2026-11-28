@@ -66,6 +66,7 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
 
     private async Task Pass(CancellationToken ct)
     {
+        WriteUnrealistic("~", "", "", "");   // those flown live since the last pass
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("LAIA-Server");
         var src = Source;
@@ -594,6 +595,26 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
         public DateTime At { get; set; }
     }
 
+    /// <summary>
+    /// Every loop and unrealistic turn flown in the replay just run, with the route, the planned and the flown geometry
+    /// and what led up to it, to logs\unrealistic-&lt;version&gt;.txt (the goal is none: user, 28 Nov). Those flown live
+    /// meanwhile go to logs\unrealistic-live-&lt;date&gt;.txt.
+    /// </summary>
+    private void WriteUnrealistic(string icao, string ver, string variant, string window)
+    {
+        var mine = new List<string>(); var live = new List<string>();
+        while (TrafficWorld.AllUnrealistic.TryDequeue(out var l)) (l.StartsWith(icao + " ") ? mine : live).Add(l);
+        try
+        {
+            Directory.CreateDirectory(Paths.LogsDir);
+            if (mine.Count > 0)
+                File.AppendAllText(Path.Combine(Paths.LogsDir, $"unrealistic-{ver}.txt"), $"=== {icao} {window} ({variant}): {mine.Count}\n" + string.Join("\n", mine) + "\n");
+            if (live.Count > 0)
+                File.AppendAllText(Path.Combine(Paths.LogsDir, $"unrealistic-live-{DateTime.Now:yyyy-MM-dd}.txt"), string.Join("\n", live) + "\n");
+        }
+        catch { }
+    }
+
     private async Task<List<ScoreRec>> ScoreAirport(string icao, string ver, string variant, RouteModel? model, AtcModel? atc, CancellationToken ct)
     {
         var dayFiles = Directory.Exists(Path.Combine(DataDir, icao))
@@ -634,6 +655,7 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
                 return RealReplay.Replay(apt2, prof, wind, arr, start, start + 3600, new ReplaySource(), keepGoing: () => !ct.IsCancellationRequested, model: model, atc: atc);
             }, ct);
             ct.ThrowIfCancellationRequested();
+            WriteUnrealistic(icao, ver, variant, score.Window);
             var rec = new ScoreRec
             {
                 Version = ver, Variant = variant, Airport = icao, Day = day, Window = score.Window, Scored = score.Scored, Landed = score.Landed, Order = score.OrderSame,

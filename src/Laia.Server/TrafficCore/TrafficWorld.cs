@@ -2154,6 +2154,7 @@ public sealed partial class TrafficWorld
             string Fr(V2 q) => f.Rwy is { } fr ? $"{-fr.Along(q) / nm:0.0}/{fr.Offset(q) / nm:+0.0;-0.0}" : $"{q.X / nm:0.0},{q.Y / nm:0.0}";
             var planned = f.Path is { } pp ? string.Join(" ", pp.Points.Take(40).Select(Fr)) : "";
             var flown = string.Join(" ", f.Flown.TakeLast(24).Select(q => $"{Fr(q.p)}@{q.hdg:000}"));
+            while (AllUnrealistic.Count > 3000) AllUnrealistic.TryDequeue(out _);
             AllUnrealistic.Enqueue($"{Apt.Icao} {Time,6:0} {line}\n        route: {f.Route} (rwy {f.Rwy?.Ident} {f.Rwy?.Heading:000})\n        planned: {planned}\n        flown: {flown}\n        " + string.Join("\n        ", before));
         }
         if (f.Flown.Count > 0)
