@@ -3355,6 +3355,46 @@ public sealed partial class TrafficWorld
         return best.Points.Select(x => Apt.Map.ToXY(x[0], x[1])).ToList();
     }
 
+    /// <summary>
+    /// How this airport's controllers vector departures off a runway towards a direction (user, 28 Nov: "It looked like
+    /// departures didnt use ADSB learned routes either"), as numbers from the real departures' typical path, never the
+    /// path itself: how far past the runway end they fly before the first turn, the heading they're then given, and how
+    /// far from the airport they're turned on course. Null where there's no real path within 60° of the direction, or
+    /// it doesn't show a clear turn (then the plain turn towards the destination).
+    /// </summary>
+    private (double turnAtNm, double heading, double onCourseNm, int n)? DepartureVectors(RunwayEnd rwy, double bearing)
+    {
+        if (Learned?.Departures.TryGetValue(rwy.Ident, out var d) != true || d!.Paths.Count == 0) return null;
+        var best = d.Paths.Where(p => p.Count >= 3).OrderBy(p => Math.Abs(Geo2.Diff(p.Bearing, bearing))).FirstOrDefault();
+        if (best is null || Math.Abs(Geo2.Diff(best.Bearing, bearing)) > 60) return null;
+        var nm = Geo2.MPerNm;
+        var pts = Simplify(best.Points.Select(x => Apt.Map.ToXY(x[0], x[1])).ToList(), 0.3 * nm)
+            .Where(q => rwy.Along(q) > rwy.LengthM - 100 || (q - rwy.FarEnd).Length > 1500).ToList();
+        if (pts.Count < 3 || TotalTurn(pts, 25 * nm) > 200) return null;
+        // Tracks along the way, from the runway end: the first more than 15° off the runway heading is the first turn.
+        var legs = new List<(double from, double to, double trk)>();
+        var run = 0.0; var prev = rwy.FarEnd;
+        foreach (var q in pts)
+        {
+            var seg = q - prev;
+            if (seg.Length < 0.2 * nm) continue;
+            legs.Add((run, run + seg.Length, seg.Bearing));
+            run += seg.Length; prev = q;
+        }
+        var t = legs.FindIndex(l => Math.Abs(Geo2.Diff(l.trk, rwy.Heading)) > 15);
+        if (t < 0) return null;
+        var turnAt = Math.Clamp(legs[t].from / nm, 0.5, 10);
+        // The heading given: the track over the next stretch after the turn (up to 6 nm of it).
+        var after = legs.Skip(t).TakeWhile(l => l.from - legs[t].from < 6 * nm).ToList();
+        var sx = after.Sum(l => Math.Sin(l.trk * Math.PI / 180) * (l.to - l.from)); var cx = after.Sum(l => Math.Cos(l.trk * Math.PI / 180) * (l.to - l.from));
+        var hdg = Geo2.Norm(Math.Atan2(sx, cx) * 180 / Math.PI);
+        // On course: where the track then turns more than 20° off that heading.
+        var c = legs.FindIndex(t + 1, l => Math.Abs(Geo2.Diff(l.trk, hdg)) > 20 && l.from - legs[t].from > 2 * nm);
+        var onCourse = c < 0 ? Math.Min(run / nm, 40) : legs[c].from / nm;
+        onCourse = Math.Clamp(onCourse, turnAt + 3, 40);
+        return (turnAt, Math.Round(hdg / 5) * 5, onCourse, best.Count);
+    }
+
     /// <summary>The departure route: straight ahead past the runway end, then the SID (or a turn out). Also its course.</summary>
     /// <summary>
     /// The departure route planned off the runway it's actually using (CYYZ, 17 Nov: ACA836, planned off 24R, was moved
@@ -3398,6 +3438,21 @@ public sealed partial class TrafficWorld
             // that turns through more than 200° is dropped for the plain turn towards the destination below.
             if (TotalTurn(pts.Select(p => p.P).ToList(), 25 * Geo2.MPerNm) > 200) pts.RemoveRange(keep, pts.Count - keep);
             else if (f.DepRoute.Length == 0) f.DepRoute = "vectors";
+        }
+        // Vectors as this airport's controllers give them (learned numbers, LAIA's own path): straight on to where real
+        // departures are first turned, the heading they're given, then on course towards the destination from where
+        // real traffic is turned on course.
+        if (vectors && pts.Count <= 2 && !CopyRealTracks && DepartureVectors(rwy, BearingTo(f.Other) ?? rwy.Heading) is { } dv)
+        {
+            var nm = Geo2.MPerNm;
+            var turnPt = rwy.FarEnd + rwy.Dir * (dv.turnAtNm * nm);
+            pts.Add(new AirPoint(turnPt, ""));
+            var onPt = turnPt + V2.FromBearing(dv.heading, Math.Max(2 * nm, (dv.onCourseNm - dv.turnAtNm) * nm));
+            pts.Add(new AirPoint(onPt, ""));
+            var bt = BearingTo(f.Other) ?? dv.heading;
+            var toward = Geo2.Norm(dv.heading + Math.Clamp(Geo2.Diff(dv.heading, bt), -90, 90));
+            pts.Add(new AirPoint(onPt + V2.FromBearing(toward, 25 * nm), ""));
+            f.DepRoute = $"vectors (runway heading {dv.turnAtNm:0.#} nm, heading {dv.heading:000}, on course {dv.onCourseNm:0} nm out — as {dv.n} real departures)";
         }
         if (pts.Count <= 2)
         {

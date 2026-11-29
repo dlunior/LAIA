@@ -1097,6 +1097,28 @@ Console.WriteLine("== A STAR that ends over the airport is vectored off it, not 
     Check(route.Contains("vectors to the ILS 27"), "the arrival is vectored to the approach, as controllers do");
 }
 
+Console.WriteLine("== Departure vectors as this airport's controllers give them (user, 28 Nov: O'Hare's departures)");
+{
+    var data = TestAirport.Build(false);
+    var apt = new AirportModel(data);
+    var nm = Geo2.MPerNm;
+    var e27 = apt.Ends.First(e => e.Ident == "27");
+    // Real departures off 27 heading south-west: runway heading 3 nm past the end, heading 220 for 8 nm, then south.
+    var path = new List<double[]>();
+    V2 cur = e27.FarEnd;
+    void Step(double hdg, double len) { for (var i = 0; i < len; i++) { cur += V2.FromBearing(hdg, nm); var (la, lo) = apt.Map.ToLatLon(cur); path.Add(new[] { la, lo }); } }
+    Step(270, 3); Step(220, 8); Step(180, 15);
+    var prof = new AirportProfile { Icao = "TEST" };
+    prof.Departures["27"] = new AirportProfile.RunwayDepartures { Count = 40, Paths = { new AirportProfile.DeparturePath { Bearing = 210, Count = 40, Points = path } } };
+    var world = new TrafficWorld(apt, new TestSource(), seed: 8) { Level = TrafficLevel.Light, Wind = new Wind(270, 10), Learned = prof };
+    var wl = new List<string>(); world.Log = wl.Add;
+    world.SelectRunways(true);
+    for (var t = 0.0; t < 2400; t += 0.5) world.Step(0.5);
+    var vec = wl.Where(l => l.Contains("airborne from runway 27 on the vectors (runway heading")).ToList();
+    foreach (var l in vec.Take(2)) Console.WriteLine("    " + l);
+    Check(vec.Any(l => l.Contains("heading 220")), "departures towards the south-west get the learned heading (220) after the learned straight-out distance");
+}
+
 Console.WriteLine("== Turned off a STAR where real controllers turn their traffic off (user, 28 Nov: O'Hare's WYNDE arrivals)");
 {
     var data = TestAirport.Build(false);
