@@ -3293,7 +3293,9 @@ public sealed partial class TrafficWorld
             }
             // 25 s to spare: the roll can start a few seconds late, and the arrival shouldn't be on a half-mile final
             // as the departure goes through (24 Nov, test: UAL2717 through the intersection with AAL2736 1,250 m out).
-            var tPass = RollTime(f, x.Value.alongA - d.Along(f.Pos)) + 25 + extraSec;
+            // 35 s to spare (28 Nov: 25 left AAL1284 through the intersection with SKW534 0.8 nm from the threshold —
+            // the roll took 7 s longer than worked out).
+            var tPass = RollTime(f, x.Value.alongA - d.Along(f.Pos)) + 35 + extraSec;
             foreach (var o in Flights)
             {
                 if (o == f || o.Done || o.Rwy is null || o.Rwy.Runway != end.Runway) continue;
@@ -8479,7 +8481,7 @@ public sealed partial class TrafficWorld
     /// <summary>Moves along the air path at the ground speed that the airspeed and wind give, crabbing into the wind.</summary>
     /// <summary>
     /// Flown, not glued to the path (28 Nov: "Even one loop or unrealistic turn is a failure"): in the air an aircraft
-    /// steers for a point on its path ahead (about 18 s ahead, as an airliner's navigation does), banking at most 25°,
+    /// steers for a point on its path about 7 s ahead (as an airliner's navigation does, staying within a few hundred metres of it), banking at most 25°,
     /// rolling at 5° a second, its heading turning only as fast as that bank allows at its true airspeed, and moving with
     /// the wind. A path that turns tighter than that is flown wider — never an impossible turn. Close to the runway
     /// (the last 2 nm of an arrival, or once below 500 ft) and on the ground it follows the path exactly, as before.
@@ -8493,7 +8495,7 @@ public sealed partial class TrafficWorld
         var vGround = vAir + air.Vector;
         var gsKt = Math.Max(60, vGround.Length);
         var track = vGround.Bearing;
-        var l1 = Math.Max(0.8 * Geo2.MPerNm, gsKt * Kt * 18);
+        var l1 = Math.Max(0.4 * Geo2.MPerNm, gsKt * Kt * 7);
         var ahead = f.S + l1;
         V2 target;
         if (ahead <= path.Length) target = path.At(ahead).p;
