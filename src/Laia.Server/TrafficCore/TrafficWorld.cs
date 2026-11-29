@@ -4457,7 +4457,21 @@ public sealed partial class TrafficWorld
                     break;
                 }
             }
-            if (star is not null && starPts.Count > 0) names.Add(star.Name);
+            // Where real controllers turn traffic off this STAR (user, 28 Nov: "LAIA didnt turn anyone off the WYNDE
+            // arrivals" — at O'Hare real WYNDE3 arrivals are vectored off after FIYER): the STAR is flown to the last
+            // fix real arrivals on it still pass, then vectors to the final from there — LAIA's own downwind, base and
+            // intercept, never the real tracks themselves. Only where enough real arrivals flew it (8 or more).
+            var turnOffNote = "";
+            if (realVec is null && star is not null && starPts.Count > 1 && StarTurnOff(star, rwy) is { } to)
+            {
+                var k = starPts.FindLastIndex(q => q.Fix == to.lastFix);
+                if (k >= 0 && k < starPts.Count - 1)
+                {
+                    starPts.RemoveRange(k + 1, starPts.Count - k - 1);
+                    turnOffNote = $" (vectored off after {to.lastFix}, as {to.n} real arrivals were)";
+                }
+            }
+            if (star is not null && starPts.Count > 0) names.Add(star.Name + turnOffNote);
             // The STAR's restrictions, kept before the approach join trims the STAR (the joining fix keeps its restriction).
             altFixes.AddRange(starPts.Where(p => p.AltMinFt > 0 || p.AltMaxFt > 0 || p.SpeedKt is >= 100 and < 400));
             named.AddRange(starPts.Where(p => p.Fix.Length > 0));
@@ -5241,6 +5255,57 @@ public sealed partial class TrafficWorld
     /// leg flown as 3 nm straight ahead). Arrivals: for each STAR fix, the median distance real arrivals to that runway
     /// pass from it (more than 2 nm: real traffic is usually vectored off by there). A report, nothing is changed.
     /// </summary>
+    private readonly Dictionary<string, (string lastFix, int n, string leaveFix)?> _turnOff = new();
+
+    /// <summary>
+    /// Where real arrivals that flew this STAR (into this runway's flow: runways within 30° of its heading) are turned
+    /// off it: the last of its fixes they still pass (median within 2 nm), when the next two are further off — from the
+    /// real tracks of arrivals that passed within 2 nm of one of its first two fixes, 8 or more. Null when they fly it to
+    /// its end, or there aren't enough. A number from the real traffic, never its track.
+    /// </summary>
+    private (string lastFix, int n, string leaveFix)? StarTurnOff(Procedure star, RunwayEnd rwy)
+    {
+        var key = star.Name + "|" + rwy.Ident;
+        lock (_turnOff) if (_turnOff.TryGetValue(key, out var hit)) return hit;
+        (string, int, string)? res = null;
+        try
+        {
+            var prof = Learned;
+            var nm = Geo2.MPerNm;
+            var rt = StarTrans(star, rwy);
+            var fixes = star.Legs.Concat(rt?.Legs ?? new List<ProcedureLeg>())
+                .Where(l => l.Fix.Length > 0 && (Math.Abs(l.Lat) > 0.0001 || Math.Abs(l.Lon) > 0.0001))
+                .Select(l => (l.Fix, p: Apt.Map.ToXY(l.Lat, l.Lon))).Where(x => x.p.Length < 80 * nm).DistinctBy(x => x.Fix).ToList();
+            if (prof is not null && fixes.Count >= 3)
+            {
+                static double ToLine(V2 p, List<V2> line)
+                {
+                    var d = double.MaxValue;
+                    for (var i = 0; i + 1 < line.Count; i++) d = Math.Min(d, DistToSegment(p, line[i], line[i + 1]));
+                    return line.Count == 1 ? (p - line[0]).Length : d;
+                }
+                var flow = Apt.Ends.Where(e => Math.Abs(Geo2.Diff(e.Heading, rwy.Heading)) < 30).Select(e => e.Ident).ToHashSet();
+                var trs = prof.Samples.Where(x => x.Kind == "arrival" && flow.Contains(x.Runway))
+                    .Select(x => x.Points.Where(q => q.Length >= 2).Select(q => Apt.Map.ToXY(q[0], q[1])).ToList())
+                    .Where(t => t.Count >= 4 && (ToLine(fixes[0].p, t) < 2 * nm || ToLine(fixes[1].p, t) < 2 * nm)).ToList();
+                if (trs.Count >= 8)
+                {
+                    var med = fixes.Select(f => { var d = trs.Select(t => ToLine(f.p, t)).OrderBy(x => x).ToList(); return d[d.Count / 2]; }).ToList();
+                    for (var k = 1; k + 1 < fixes.Count; k++)
+                        if (med[k] > 2 * nm && med[k + 1] > 1.5 * nm && med[k - 1] <= 2 * nm)
+                        {
+                            res = (fixes[k - 1].Fix, trs.Count, fixes[k].Fix);
+                            Log($"{star.Name} to {rwy.Ident}: real arrivals are vectored off after {fixes[k - 1].Fix} ({trs.Count} of them; median {med[k] / nm:0.0} nm from {fixes[k].Fix}) — LAIA turns them off there too");
+                            break;
+                        }
+                }
+            }
+        }
+        catch { res = null; }
+        if (Learned is not null) lock (_turnOff) _turnOff[key] = res;   // not until the real tracks are in
+        return res;
+    }
+
     public (string summary, List<string> lines) RouteCheck()
     {
         var lines = new List<string>();
