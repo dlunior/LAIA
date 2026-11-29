@@ -1111,11 +1111,13 @@ Console.WriteLine("== Departure vectors as this airport's controllers give them 
     var prof = new AirportProfile { Icao = "TEST" };
     prof.Departures["27"] = new AirportProfile.RunwayDepartures { Count = 40, Paths = { new AirportProfile.DeparturePath { Bearing = 210, Count = 40, Points = path } } };
     var world = new TrafficWorld(apt, new TestSource(), seed: 8) { Level = TrafficLevel.Light, Wind = new Wind(270, 10), Learned = prof };
+    world.Locate = _ => (data.Lat - 2, data.Lon - 2);   // every destination to the south-west
     var wl = new List<string>(); world.Log = wl.Add;
     world.SelectRunways(true);
     for (var t = 0.0; t < 2400; t += 0.5) world.Step(0.5);
     var vec = wl.Where(l => l.Contains("airborne from runway 27 on the vectors (runway heading")).ToList();
     foreach (var l in vec.Take(2)) Console.WriteLine("    " + l);
+    foreach (var l in wl.Where(l => l.Contains("airborne from")).Take(4)) Console.WriteLine("    all: " + l);
     Check(vec.Any(l => l.Contains("heading 220")), "departures towards the south-west get the learned heading (220) after the learned straight-out distance");
 }
 
