@@ -6614,7 +6614,7 @@ public sealed partial class TrafficWorld
         var oldChecks = f.Checks.Where(c => c.S > oldS).ToList();
         var oldFixes = f.Fixes.Where(c => c.S > oldS).ToList();
         f.Path = AirPath(pts, i => i >= thrIndex ? 1 : i == 0 ? Math.Max(f.Ias, 160) : 200, f.AltFt, from: f);
-        var newAS = f.Path.KeptS[newA];
+        var newAS = f.Path.PointS[newA];   // by the point given (the path may add or merge points of its own)
         double Map(double sOld) => sOld <= oldAS ? sOld - oldS : sOld - oldAS + newAS;
         f.SpeedLimits = oldLimits.Select(l => (Map(l.S), l.Kt)).ToList();
         f.AltLimits = oldAlt.Select(c => (Map(c.S), c.Min, c.Max)).ToList();
