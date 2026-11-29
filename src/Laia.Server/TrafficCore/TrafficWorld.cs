@@ -220,6 +220,7 @@ public sealed class Flight
     public readonly HashSet<string> FlownFaults = new();
     public bool FlownOnFinal;
     public int GoAroundCount;
+    public string CrossNote = "";
     public double AtcSlowShapeFor = double.NaN;
     public bool Frozen;
     /// <summary>In the landing sequence: within 40 nm of its runway's approach end and at or below 8,000 ft above the
@@ -3301,6 +3302,7 @@ public sealed partial class TrafficWorld
                     // the intersection, so the departure must be through it before the arrival reaches the threshold.
                     var toThr = (o.ThrS - o.S) / Math.Max(30, o.Gs * Kt);
                     if (toThr < tPass) return false;
+                    if (extraSec == 0) f.CrossNote = $"; {o.Callsign} {toThr:0} s from the crossing runway's threshold ({(o.ThrS - o.S) / Geo2.MPerNm:0.0} nm along its path, {(o.Pos - end.Threshold).Length / Geo2.MPerNm:0.0} nm direct, {o.Gs:0} kt), {tPass:0} s needed";
                 }
                 // Landing or taking off on the crossing runway and not yet through the intersection — except a landed
                 // aircraft that has finished its landing roll and is turning off before the intersection (3-9-8).
@@ -3439,6 +3441,7 @@ public sealed partial class TrafficWorld
         f.Gs = 0;
         f.SetPhase("takeoff roll", Time);
         f.DepReport = TakeoffReport(f);
+        if (f.CrossNote.Length > 0) { Log($"{f.Callsign}: rolling on {f.Rwy!.Ident}{f.CrossNote}"); f.CrossNote = ""; }
     }
 
     /// <summary>The published speed limits of the procedure points on the path (index i of pts is point i of the path).</summary>
