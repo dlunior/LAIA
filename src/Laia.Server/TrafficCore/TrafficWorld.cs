@@ -8526,11 +8526,11 @@ public sealed partial class TrafficWorld
             // already going the path's way): exactly on it, as the timing worked out from the path expects. Where
             // the path turns tighter, or it's off the path or going another way: flown, at most 25° of bank, until
             // it's back on the path.
-            var v = Wind.Tas(f.Ias, f.AltFt) * Kt;
+            var vNow = Wind.Tas(f.Ias, f.AltFt) * Kt;
             var kMax = 0.0;
-            for (var d = 0.0; d <= v * 4; d += Math.Max(20, v))
+            for (var d = 0.0; d <= vNow * 4; d += Math.Max(20, vNow))
                 kMax = Math.Max(kMax, Math.Abs(gp.At(Math.Min(gp.Length, f.S + d)).k));
-            var reqBank = Math.Atan(v * v * kMax / G) * 180 / Math.PI;
+            var reqBank = Math.Atan(vNow * vNow * kMax / G) * 180 / Math.PI;
             var (_, pdir, _) = gp.At(f.S);
             var (phdg, _) = WindAt(f.AltFt).Solve(pdir, Wind.Tas(f.Ias, f.AltFt));
             var hdgOff = Math.Abs(Geo2.Diff(f.Heading, phdg));
