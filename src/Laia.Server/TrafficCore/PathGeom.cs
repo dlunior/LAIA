@@ -138,7 +138,10 @@ public sealed class PathGeom
                     if (rOverride.ContainsKey(i) || rOverride.ContainsKey(i + 1)) continue;
                     var b0 = (p[i] - p[i - 1]).Bearing; var b1 = (p[i + 1] - p[i]).Bearing; var b2 = (p[i + 2] - p[i + 1]).Bearing;
                     var thI = Geo2.Diff(b0, b1); var thJ = Geo2.Diff(b1, b2);
-                    if (Math.Abs(thI) < 0.5 || Math.Abs(thJ) < 0.5 || Math.Sign(thI) != Math.Sign(thJ) || Math.Abs(thI + thJ) >= 170) continue;
+                    // Only small corrections: two turns of 100° or less together (28 Nov: merging a base turn and the
+                    // turn onto the intercept made one 143° turn at the end of a 22-nm downwind at O'Hare, and a
+                    // turn round Boston that crossed the airport).
+                    if (Math.Abs(thI) < 0.5 || Math.Abs(thJ) < 0.5 || Math.Sign(thI) != Math.Sign(thJ) || Math.Abs(thI + thJ) > 100) continue;
                     // A shallow join (an intercept onto a final, 35° or less) stays shallow: the leg before it is kept.
                     if (Math.Abs(thJ) <= 35 && Math.Abs(thI + thJ) > 35) continue;
                     var seg = (p[i + 1] - p[i]).Length;
@@ -318,6 +321,27 @@ public sealed class PathGeom
             if (at >= 0 && best > tol) { keep.Add(at); stack.Push((a, at)); stack.Push((at, b)); }
         }
         return keep;
+    }
+
+    /// <summary>Distance along the path closest to q, within <paramref name="window"/> m either side of a guess.</summary>
+    public double Nearest(V2 q, double guess, double window)
+    {
+        guess = Math.Clamp(guess, 0, Length);
+        double best = guess, bestD = (At(guess).p - q).Length;
+        var step = Math.Max(2, window / 60);
+        for (var s = Math.Max(0, guess - window); s <= Math.Min(Length, guess + window); s += step)
+        {
+            var d = (At(s).p - q).Length;
+            if (d < bestD) { bestD = d; best = s; }
+        }
+        for (var h = step / 2; h > 0.5; h /= 2)
+            foreach (var c in new[] { best - h, best + h })
+            {
+                if (c < 0 || c > Length) continue;
+                var d = (At(c).p - q).Length;
+                if (d < bestD) { bestD = d; best = c; }
+            }
+        return best;
     }
 
     /// <summary>Distance along the path closest to q, searched around a first guess.</summary>

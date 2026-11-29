@@ -211,6 +211,8 @@ public sealed class Flight
     /// <summary>The learned controller's speed reduction by distance to go (Release 4b): how much of <see cref="SlowDv"/>
     /// it takes at each nm from 20 to 45 out (1 = all of it), worked out for the delay it was last asked to lose.</summary>
     public double[]? AtcSlowShape;
+    /// <summary>How far it is off its path (m) — it flies the path, banking at most 25°, so a path tighter than that is flown wider.</summary>
+    public double OffPath;
     /// <summary>The flown-path watch (user, 28 Nov: "Even one loop or unrealistic turn is a failure"): headings and
     /// positions every 5 s since the last go-around or break-off, what's been found (once per kind), and whether it's
     /// been established on its final.</summary>
@@ -2175,6 +2177,8 @@ public sealed partial class TrafficWorld
             var maxRate = G * Math.Tan(30 * Math.PI / 180) / v * 180 / Math.PI;
             if (Math.Abs(dh) > 8 && Math.Abs(dh) / dt > 1.25 * maxRate)
                 Fault("sharp", $"turned {Math.Abs(dh):0}° in {dt:0} s at {f.Ias:0} kt — {Math.Abs(dh) / dt:0.0}°/s, an airliner turns about {maxRate:0.0}°/s");
+            // Flown wide of its path: the path turns tighter than an airliner can fly (more than 1 nm off).
+            if (f.OffPath > Geo2.MPerNm) Fault("wide", $"flew {f.OffPath / nm:0.0} nm wide of its path — the path turns tighter than it can fly");
             // A loop: 330° the same way within 15 minutes.
             double sum = 0;
             for (var i = f.Flown.Count - 1; i > 0 && cur.t - f.Flown[i].t < 900; i--) sum += Geo2.Diff(f.Flown[i - 1].hdg, f.Flown[i].hdg);
@@ -8459,8 +8463,51 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>Moves along the air path at the ground speed that the airspeed and wind give, crabbing into the wind.</summary>
+    /// <summary>
+    /// Flown, not glued to the path (28 Nov: "Even one loop or unrealistic turn is a failure"): in the air an aircraft
+    /// steers for a point on its path ahead (about 18 s ahead, as an airliner's navigation does), banking at most 25°,
+    /// rolling at 5° a second, its heading turning only as fast as that bank allows at its true airspeed, and moving with
+    /// the wind. A path that turns tighter than that is flown wider — never an impossible turn. Close to the runway
+    /// (the last 2 nm of an arrival, or once below 500 ft) and on the ground it follows the path exactly, as before.
+    /// </summary>
+    private void FlyAir(Flight f, double dt)
+    {
+        var path = f.Path!;
+        var tas = Wind.Tas(f.Ias, f.AltFt);
+        var air = WindAt(f.AltFt);
+        var vAir = V2.FromBearing(f.Heading, tas);
+        var vGround = vAir + air.Vector;
+        var gsKt = Math.Max(60, vGround.Length);
+        var track = vGround.Bearing;
+        var l1 = Math.Max(0.8 * Geo2.MPerNm, gsKt * Kt * 18);
+        var ahead = f.S + l1;
+        V2 target;
+        if (ahead <= path.Length) target = path.At(ahead).p;
+        else { var (pe, de, _) = path.At(path.Length); target = pe + V2.FromBearing(de) * (ahead - path.Length); }
+        var eta = Geo2.Diff(track, (target - f.Pos).Bearing) * Math.PI / 180;
+        var vg = gsKt * Kt;
+        var aCmd = 2 * vg * vg * Math.Sin(Math.Clamp(eta, -Math.PI / 2, Math.PI / 2)) / l1;
+        if (Math.Abs(eta) > Math.PI / 2) aCmd = Math.Sign(eta) * G * Math.Tan(25 * Math.PI / 180);
+        var bankCmd = Math.Clamp(Math.Atan(aCmd / G) * 180 / Math.PI, -25, 25);
+        f.Bank += Math.Clamp(bankCmd - f.Bank, -5 * dt, 5 * dt);
+        var rate = G * Math.Tan(f.Bank * Math.PI / 180) / Math.Max(30, tas * Kt) * 180 / Math.PI;   // °/s
+        f.Heading = Geo2.Norm(f.Heading + rate * dt);
+        var vg2 = V2.FromBearing(f.Heading, tas) + air.Vector;
+        f.Pos += vg2 * (Kt * dt);
+        f.Gs = vg2.Length;
+        f.S = path.Nearest(f.Pos, f.S + f.Gs * Kt * dt, Math.Max(300, f.Gs * Kt * dt * 4));
+        f.OffPath = (path.At(f.S).p - f.Pos).Length;
+    }
+
     private void MoveAir(Flight f, double dt)
     {
+        if (!f.OnGround && f.Phase != "takeoff roll" && f.Path is { } gp && f.S < gp.Length - 1
+            && f.AglFt(Apt.ElevationFt) > 500 && !(f.Kind == "arrival" && f.Rwy is not null && f.ThrS - f.S < 2 * Geo2.MPerNm))
+        {
+            FlyAir(f, dt);
+            return;
+        }
+        f.OffPath = 0;
         var tas = Wind.Tas(f.Ias, f.AltFt);
         var air = f.OnGround || f.Phase == "takeoff roll" ? Wind : WindAt(f.AltFt);
         var (_, dir0, _) = f.Path!.At(f.S);
