@@ -127,15 +127,17 @@ public static class TechniqueMiner
             stats.Flights(kind[id]);
             var isArr = kind[id] == "arrival";
             var eventAt = new List<double>();
-            // Heights held: a descent (arrival) or climb (departure) of 800 ft/min or more, then within 150 ft/min for 45 s.
-            for (var i = 3; i < fl.Count; i++)
+            // Heights held: a descent (arrival) or climb (departure) of 800 ft or more in the minute before, then the
+            // height kept within 100 ft for 45 s or more.
+            for (var i = 6; i < fl.Count; i++)
             {
                 var p = fl[i];
-                if (double.IsNaN(p.Vs) || double.IsNaN(fl[i - 3].Vs)) continue;
-                var was = fl[i - 3].Vs;
-                var moving = isArr ? was < -800 : was > 800;
-                if (!moving || Math.Abs(p.Vs) > 150) continue;
-                var j = i; while (j + 1 < fl.Count && !double.IsNaN(fl[j + 1].Vs) && Math.Abs(fl[j + 1].Vs) < 250) j++;
+                if (double.IsNaN(p.Alt)) continue;
+                var k0 = i; while (k0 > 0 && p.T - fl[k0 - 1].T <= 60) k0--;
+                if (double.IsNaN(fl[k0].Alt) || p.T - fl[k0].T < 40) continue;
+                var change = p.Alt - fl[k0].Alt;
+                if (isArr ? change > -800 : change < 800) continue;
+                var j = i; while (j + 1 < fl.Count && !double.IsNaN(fl[j + 1].Alt) && Math.Abs(fl[j + 1].Alt - p.Alt) <= 100) j++;
                 var heldS = fl[j].T - p.T;
                 var agl = p.Alt - elev;
                 if (heldS < 45) continue;
