@@ -1097,6 +1097,49 @@ Console.WriteLine("== A STAR that ends over the airport is vectored off it, not 
     Check(route.Contains("vectors to the ILS 27"), "the arrival is vectored to the approach, as controllers do");
 }
 
+Console.WriteLine("== Step 7 stage 1: the technique miner reads real controllers' instructions out of tracks");
+{
+    var apt = new AirportModel(TestAirport.Build(false));
+    var nm = Geo2.MPerNm;
+    var e27 = apt.Ends.First(e => e.Ident == "27");
+    var tracks = new List<List<double[]>>();
+    // Six arrivals straight in to 27 from 40 nm: descending 1,800 ft/min, a descent stopped at 7,000 ft for 90 s, then on down.
+    for (var k = 0; k < 6; k++)
+    {
+        var tr = new List<double[]>(); var t = 1000.0 + k * 150; var d = 40.0 * nm; var alt = 12000.0; var heldFor = 0.0;
+        while (d > 0.2 * nm)
+        {
+            var p = e27.Threshold - e27.Dir * d; var (la, lo) = apt.Map.ToLatLon(p);
+            tr.Add(new[] { t, la, lo, alt, e27.Heading });
+            t += 10; d -= 250 * 0.514444 * 10;
+            if (alt > 7000) alt = Math.Max(7000, alt - 300);
+            else if (heldFor < 90) heldFor += 10;
+            else alt = Math.Max(apt.ElevationFt + 50, alt - Math.Max(300, (alt - apt.ElevationFt) / Math.Max(1, d / (250 * 0.514444 * 10))));
+        }
+        tracks.Add(tr);
+    }
+    // Four departures off 27: climbing 2,400 ft/min, a climb stopped at 5,000 ft for 60 s, then on up.
+    for (var k = 0; k < 4; k++)
+    {
+        var tr = new List<double[]>(); var t = 3000.0 + k * 200; var d = 0.0; var alt = apt.ElevationFt + 300; var heldFor = 0.0;
+        while (d < 40 * nm && alt < 17000)
+        {
+            var p = e27.FarEnd + e27.Dir * d; var (la, lo) = apt.Map.ToLatLon(p);
+            tr.Add(new[] { t, la, lo, alt, e27.Heading });
+            t += 10; d += 220 * 0.514444 * 10;
+            if (alt < 5000) alt = Math.Min(5000, alt + 400);
+            else if (heldFor < 60) heldFor += 10;
+            else alt += 400;
+        }
+        tracks.Add(tr);
+    }
+    var rep = TechniqueMiner.MineForTest(apt, tracks);
+    foreach (var l in rep) Console.WriteLine("    " + l);
+    Check(rep.Any(l => l.StartsWith("Descents stopped: 6 ") && l.Contains("7,000 ft 100%")), "every stopped descent is found, at the height held (7,000 ft)");
+    Check(rep.Any(l => l.StartsWith("Climbs stopped: 4 ") && l.Contains("5,000 ft 100%")), "every stopped climb is found, at the height held (5,000 ft)");
+    Check(!rep.Any(l => l.StartsWith("Turns given")), "no turns where none were flown");
+}
+
 Console.WriteLine("== Departure vectors as this airport's controllers give them (user, 28 Nov: O'Hare's departures)");
 {
     var data = TestAirport.Build(false);
