@@ -5024,6 +5024,30 @@ public sealed partial class TrafficWorld
             // The STAR doesn't lead into this approach: real controllers vector the arrival from the end of the
             // STAR onto final (downwind, base, intercept) rather than sending it straight across to the approach's
             // first fix, which could mean flying over the airport.
+            // A localizer approach (ILS, LOC, LDA) the STAR doesn't lead into: vectors to intercept the localizer, the
+            // way it's flown far more often than to a fix (user, 28 Nov: "specially with ILS, its more common for
+            // aircraft to join the ils and intercept the LOC course than at a fix unless a star goes right into the
+            // approach") — from the end of the STAR a downwind, base and an intercept heading of 30° or less onto the
+            // course, joined where the airport's real traffic joins it (or 10 nm out), then the approach's own fixes
+            // inside that (the final approach fix and its altitude). Not flown to the approach's first fix: at Calgary
+            // that was its final approach fix, turned onto at 48° 6 nm out.
+            if (join is null && starPts.Count > 0 && app.Type is 4 or 5 or 7)
+            {
+                var lbl = $"{typeLabel} {rwy.Ident}{(app.Suffix.Length > 0 ? " " + app.Suffix : "")}";
+                var sh = ShapeFor(rwy);
+                var vec = Vectors(starPts[^1].P, rwy, sh);
+                if (vec.Count > 0)
+                {
+                    var joinAlong = rwy.Along(vec[^1]);
+                    var fin = Apt.LegsToPoints(app.FinalLegs, vec[^1], 3000, out _);
+                    TrimAtRunway(fin, rwy);
+                    var inside = fin.Where(q => rwy.Along(q.P) > joinAlong + 0.5 * Geo2.MPerNm && rwy.Along(q.P) < -MinFinalNm * Geo2.MPerNm
+                                                && Math.Abs(rwy.Offset(q.P)) < 0.3 * Geo2.MPerNm).ToList();
+                    var vr = vec.Select(v => new AirPoint(v, "")).ToList();
+                    vr.AddRange(inside);
+                    return ($"vectors to the {lbl}", vr);
+                }
+            }
             if (join is null && starPts.Count > 0)
             {
                 var firstFix = app.FinalLegs.FirstOrDefault(l => l.Lat != 0 || l.Lon != 0);
