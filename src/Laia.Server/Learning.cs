@@ -122,7 +122,7 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
         try { await ExportAtc(have, ct); await TrainAtcIfNeeded(ct); }
         catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogInformation("Learned ATC: not trained this round ({msg})", ex.Message); }
         // Step 7: what real controllers did, as techniques (stage 1: read and summed up).
-        try { await MineTechniques(have, ct); }
+        try { await MineTechniques(have, ct); await TrainTechniquesIfNeeded(ct); }
         catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogInformation("Techniques: not read this round ({msg})", ex.Message); }
 
         // 3. The scoreboard for this version — the rules, and the learned ways in when there's a model — and which
@@ -378,6 +378,7 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
         }
         catch (Exception ex) { log.LogInformation("General pattern not loaded ({msg})", ex.Message); }
         LoadAtc();
+        LoadTechniques();
         return base.StartAsync(ct);
     }
 

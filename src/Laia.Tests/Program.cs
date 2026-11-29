@@ -1140,6 +1140,18 @@ Console.WriteLine("== Step 7 stage 1: the technique miner reads real controllers
     Check(!rep.Any(l => l.Contains("Vectors (") || l.Contains("Turns at")), "no turns where none were flown");
 }
 
+Console.WriteLine("== Step 7 stage 2: technique models trained by learning/train_techniques.py, run by LAIA");
+if (Environment.GetEnvironmentVariable("LAIA_TEST_TECH") is { } tpath && TechniqueModel.Load(tpath) is { } tm)
+{
+    double[] Sit(int cross, double ahead) => new double[] { 20, 6000, 250, -1500, -20, 2, 0, 1, 0, 0, 3000, 3000, cross, ahead, 8, 1 };
+    var pCross = tm.When("descent_stop", Sit(1, 10)); var pClear = tm.When("descent_stop", Sit(0, 10));
+    var cutClose = tm.How("speed_cut", Sit(0, 2.5)); var cutFar = tm.How("speed_cut", Sit(0, 4.5));
+    Console.WriteLine($"  descent stopped: {100 * pCross:0}% with traffic crossing, {100 * pClear:0}% without; speed taken off {cutClose:0} kt 2.5 nm behind, {cutFar:0} kt 4.5 nm behind");
+    Check(pCross > 3 * pClear, "the model learned that controllers stop descents for crossing traffic");
+    Check(cutClose > cutFar + 3, "and take more speed off the closer it is behind");
+}
+else Console.WriteLine("  (no trained test model — LAIA_TEST_TECH not set; skipped)");
+
 Console.WriteLine("== Departure vectors as this airport's controllers give them (user, 28 Nov: O'Hare's departures)");
 {
     var data = TestAirport.Build(false);

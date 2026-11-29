@@ -63,4 +63,39 @@ public sealed partial class LearningService
         await File.WriteAllTextAsync(metaPath, JsonSerializer.Serialize(new { format = TechFormat, signature = sig, cols = TechniqueMiner.Cols, rows = stats.Rows, written = DateTime.UtcNow.ToString("u") }), ct);
         foreach (var line in stats.Report()) log.LogInformation("Techniques: {line}", line);
     }
+
+    private static TechniqueModel? _tech;
+    /// <summary>The technique models (Step 7, stage 2), once trained; null before.</summary>
+    public static TechniqueModel? Techniques => _tech;
+
+    private void LoadTechniques()
+    {
+        if (TechniqueModel.Load(Path.Combine(ModelDir, "techniques.json")) is { } m)
+        {
+            _tech = m;
+            log.LogInformation("Techniques {id} loaded (trained {t}): {kinds}", m.Id, m.Trained,
+                string.Join(", ", m.Kinds.Select(k => $"{k} {(double.IsNaN(m.Auc(k)) ? "?" : (100 * m.Auc(k)).ToString("0") + "%")}")));
+        }
+    }
+
+    /// <summary>Learns one model per technique on the graphics card when the miner's rows are newer than the models.</summary>
+    private async Task TrainTechniquesIfNeeded(CancellationToken ct)
+    {
+        var rows = Path.Combine(TrainDir, "tech_rows.bin");
+        var outPath = Path.Combine(ModelDir, "techniques.json");
+        if (!File.Exists(rows)) return;
+        if (File.Exists(outPath) && File.GetLastWriteTimeUtc(outPath) > File.GetLastWriteTimeUtc(rows)) return;
+        var script = Path.Combine(Paths.InstallDir, "learning", "train_techniques.py");
+        if (!File.Exists(Paths.Python) || !File.Exists(script)) { log.LogInformation("Techniques: Python or the training script isn't installed"); return; }
+        if (!await EnsureTorch(ct)) return;
+        Status = "techniques: learning on the graphics card";
+        Directory.CreateDirectory(ModelDir);
+        var tmpOut = Path.Combine(ModelDir, "techniques-new.json");
+        log.LogInformation("Techniques: training started");
+        var (code, last) = await RunPython($"-u \"{script}\" --data \"{TrainDir}\" --out \"{tmpOut}\" --pylib \"{PyLib}\"",
+            line => log.LogInformation("Techniques: {line}", line), TimeSpan.FromHours(4), ct);
+        if (code != 0 || TechniqueModel.Load(tmpOut) is null) { log.LogInformation("Techniques: training didn't finish (code {code}: {last})", code, last); return; }
+        File.Move(tmpOut, outPath, true);
+        LoadTechniques();
+    }
 }

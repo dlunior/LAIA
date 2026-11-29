@@ -49,6 +49,12 @@ jobs:
           python learning/test_train_atc.py --out "$env:RUNNER_TEMP\laia-test-atc.json"
           if ($LASTEXITCODE) { throw "ATC model training failed" }
           "LAIA_TEST_ATC=$env:RUNNER_TEMP\laia-test-atc.json" >> $env:GITHUB_ENV
+      - name: Learn small technique models (Step 7 stage 2, on the processor)
+        shell: pwsh
+        run: |
+          python learning/test_train_techniques.py --out "$env:RUNNER_TEMP\laia-test-tech.json"
+          if ($LASTEXITCODE) { throw "technique model training failed" }
+          "LAIA_TEST_TECH=$env:RUNNER_TEMP\laia-test-tech.json" >> $env:GITHUB_ENV
       - name: Check traffic logic (offline simulation)
         shell: pwsh
         run: |
