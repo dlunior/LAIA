@@ -1137,7 +1137,7 @@ Console.WriteLine("== Step 7 stage 1: the technique miner reads real controllers
     foreach (var l in rep) Console.WriteLine("    " + l);
     Check(rep.Any(l => l.StartsWith("Descents stopped: 6 ") && l.Contains("7,000 ft 100%")), "every stopped descent is found, at the height held (7,000 ft)");
     Check(rep.Any(l => l.StartsWith("Climbs stopped: 4 ") && l.Contains("5,000 ft 100%")), "every stopped climb is found, at the height held (5,000 ft)");
-    Check(!rep.Any(l => l.StartsWith("Turns given")), "no turns where none were flown");
+    Check(!rep.Any(l => l.Contains("Vectors (") || l.Contains("Turns at")), "no turns where none were flown");
 }
 
 Console.WriteLine("== Departure vectors as this airport's controllers give them (user, 28 Nov: O'Hare's departures)");

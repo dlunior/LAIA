@@ -12,7 +12,7 @@ public static class TechniqueMiner
     // Row: kind, label (1 the instruction, 0 nothing), held back, then the situation (16), then two extras for the
     // instruction (descent/climb stopped: seconds held, height held over the field; speed: kt taken off, kt before;
     // turn: degrees turned, new track against the runway's).
-    public enum TechKind { DescentStop = 1, ClimbStop = 2, SpeedCut = 3, Turn = 4 }
+    public enum TechKind { DescentStop = 1, ClimbStop = 2, SpeedCut = 3, Turn = 4, InterceptLevel = 5, ProcedureTurn = 6 }
 
     private sealed record Tp(double T, V2 P, double Alt, double Trk, double Gs, double Vs);
 
@@ -66,6 +66,12 @@ public static class TechniqueMiner
             return res;
         }
         if (flights.Count == 0) return;
+        // Every published fix of the airport's procedures (to tell a procedure's turn from a vector).
+        var fixes = apt.Data.Departures.Concat(apt.Data.Arrivals)
+            .SelectMany(pr => pr.Legs.Concat(pr.RunwayTransitions.SelectMany(t => t.Legs)).Concat(pr.EnrouteTransitions.SelectMany(t => t.Legs)))
+            .Concat(apt.Data.Approaches.SelectMany(a => a.FinalLegs.Concat(a.Transitions.SelectMany(t => t.Legs))))
+            .Where(l => Math.Abs(l.Lat) > 0.0001 || Math.Abs(l.Lon) > 0.0001)
+            .Select(l => apt.Map.ToXY(l.Lat, l.Lon)).Where(q => q.Length < 60 * nm).Distinct().ToList();
         // Who's where, every 10 s.
         var byTime = new Dictionary<long, List<(int id, Tp p)>>();
         for (var id = 0; id < flights.Count; id++)
@@ -83,8 +89,13 @@ public static class TechniqueMiner
             var last = fl[^1]; var first = fl[0];
             var arr = apt.Ends.Where(e => (last.P - e.Threshold).Length < 3 * nm && last.Alt - e.ElevationFt < 1500 && Math.Abs(Geo2.Diff(e.Heading, last.Trk)) < 35)
                 .OrderBy(e => (last.P - e.Threshold).Length).FirstOrDefault();
-            var dep = apt.Ends.Where(e => (first.P - e.FarEnd).Length < 4 * nm && first.Alt - e.ElevationFt < 2500 && Math.Abs(Geo2.Diff(e.Heading, first.Trk)) < 35 && fl.Count > 6 && fl[6].Alt > first.Alt)
-                .OrderBy(e => (first.P - e.FarEnd).Length).FirstOrDefault();
+            // Departures: first seen low near the airport and climbing (ADS-B often first shows them a few miles out, already
+            // turning): the runway end lined up with the first track, else the nearest far end.
+            var climbing = fl.Count > 6 && !double.IsNaN(fl[6].Alt) && fl[6].Alt > first.Alt + 600;
+            RunwayEnd? dep = null;
+            if (climbing && first.Alt - elev < 4000 && first.P.Length < 8 * nm)
+                dep = apt.Ends.Where(e => (first.P - e.FarEnd).Length < 6 * nm && Math.Abs(Geo2.Diff(e.Heading, first.Trk)) < 35).OrderBy(e => (first.P - e.FarEnd).Length).FirstOrDefault()
+                      ?? apt.Ends.OrderBy(e => (first.P - e.FarEnd).Length).First();
             if (arr is not null && fl[0].Alt - elev > 3000) { kind[id] = "arrival"; rwyOf[id] = arr; }
             else if (dep is not null) { kind[id] = "departure"; rwyOf[id] = dep; }
             else kind[id] = "other";
@@ -143,7 +154,11 @@ public static class TechniqueMiner
                 if (heldS < 45) continue;
                 if (isArr && (agl < 2000 || (rwyOf[id]!.Along(p.P) > -4 * Geo2.MPerNm && Math.Abs(rwyOf[id]!.Offset(p.P)) < 0.5 * Geo2.MPerNm))) continue;   // not the final itself
                 if (!isArr && agl > 17500) continue;
-                Row(isArr ? TechKind.DescentStop : TechKind.ClimbStop, 1, id, p, heldS, agl);
+                // Level on the final's line before the glideslope (the approach's intercept altitude) is the procedure,
+                // told apart from a controller stopping the descent elsewhere.
+                var r0 = rwyOf[id]!;
+                var onFinal = isArr && Math.Abs(r0.Offset(p.P)) < 1 * Geo2.MPerNm && r0.Along(p.P) is > -20 * 1852 and < -2 * 1852 && Math.Abs(Geo2.Diff(r0.Heading, p.Trk)) < 20;
+                Row(!isArr ? TechKind.ClimbStop : onFinal ? TechKind.InterceptLevel : TechKind.DescentStop, 1, id, p, heldS, agl);
                 eventAt.Add(p.T);
                 i = j;
             }
@@ -172,7 +187,10 @@ public static class TechniqueMiner
                 var k2 = j; while (k2 + 1 < fl.Count && Math.Abs(Geo2.Diff(fl[j].Trk, fl[k2 + 1].Trk)) < 5) k2++;
                 if (fl[k2].T - fl[j].T < 30) continue;
                 var rel = Geo2.Diff(rwyOf[id]!.Heading, fl[j].Trk);
-                Row(TechKind.Turn, 1, id, p, turn, rel);
+                // A turn at a published fix (a SID, STAR or approach leg) is the procedure; elsewhere it's a vector —
+                // except onto the final itself (where the track ends lined up with the runway, the join).
+                var atFix = fixes.Any(fx => (fx - p.P).Length < 1.5 * Geo2.MPerNm || (fx - fl[j].P).Length < 1.5 * Geo2.MPerNm);
+                Row(atFix ? TechKind.ProcedureTurn : TechKind.Turn, 1, id, p, turn, rel);
                 eventAt.Add(p.T);
                 i = k2;
             }
@@ -219,25 +237,27 @@ public static class TechniqueMiner
             yield return $"{_arr:N0} real arrivals and {_dep:N0} departures read at the hubs; {Rows:N0} moments written for the learning";
             foreach (var (k, l) in _ev.OrderBy(x => x.Key))
             {
-                var none = _none.GetValueOrDefault(k);
-                var flights = k == TechKind.ClimbStop ? _dep : k == TechKind.Turn ? _arr + _dep : _arr;
+                var none = _none.GetValueOrDefault(k switch { TechKind.InterceptLevel => TechKind.DescentStop, TechKind.ProcedureTurn => TechKind.Turn, _ => k });
+                var flights = k == TechKind.ClimbStop ? _dep : k is TechKind.Turn or TechKind.ProcedureTurn ? _arr + _dep : _arr;
                 var sb = new StringBuilder();
                 sb.Append(k switch
                 {
                     TechKind.DescentStop => "Descents stopped",
                     TechKind.ClimbStop => "Climbs stopped",
                     TechKind.SpeedCut => "Speed taken off",
-                    _ => "Turns given",
+                    TechKind.InterceptLevel => "Level on the final's line before the glideslope (procedure)",
+                    TechKind.ProcedureTurn => "Turns at published fixes (procedure)",
+                    _ => "Vectors (turns away from any published fix)",
                 });
                 sb.Append($": {l.Count:N0} ({(double)l.Count / Math.Max(1, flights):0.0} a flight) — median {Med(l.Select(e => e.s[0])):0} nm out at {Med(l.Select(e => e.s[1])):N0} ft over the field");
-                if (k is TechKind.DescentStop or TechKind.ClimbStop)
+                if (k is TechKind.DescentStop or TechKind.ClimbStop or TechKind.InterceptLevel)
                 {
                     var levels = l.GroupBy(e => (int)(Math.Round((e.x2 + e.elev) / 1000) * 1000)).OrderByDescending(g => g.Count()).Take(6)
                         .Select(g => $"{g.Key:N0} ft {Pct(g.Count(), l.Count)}");
                     sb.Append($", held {Med(l.Select(e => e.x1)):0} s; heights held (above sea level): {string.Join(", ", levels)}");
                 }
                 if (k == TechKind.SpeedCut) sb.Append($", {Med(l.Select(e => e.x1)):0} kt off from {Med(l.Select(e => e.x2)):0}");
-                if (k == TechKind.Turn) sb.Append($", {Med(l.Select(e => Math.Abs(e.x1))):0}° turns");
+                if (k is TechKind.Turn or TechKind.ProcedureTurn) sb.Append($", {Med(l.Select(e => Math.Abs(e.x1))):0}° turns");
                 // Why: the traffic around at those moments, against every minute when nothing was done.
                 sb.Append($"; with traffic within 5 nm and 3,000 ft below {Pct(l.Count(e => e.s[8] > 0), l.Count)} (when nothing was done {Pct(none.below, none.n)})");
                 sb.Append($", above {Pct(l.Count(e => e.s[9] > 0), l.Count)} ({Pct(none.above, none.n)})");
