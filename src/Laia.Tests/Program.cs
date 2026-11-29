@@ -1097,6 +1097,43 @@ Console.WriteLine("== A STAR that ends over the airport is vectored off it, not 
     Check(route.Contains("vectors to the ILS 27"), "the arrival is vectored to the approach, as controllers do");
 }
 
+Console.WriteLine("== Turned off a STAR where real controllers turn their traffic off (user, 28 Nov: O'Hare's WYNDE arrivals)");
+{
+    var data = TestAirport.Build(false);
+    var map = new LocalMap(data.Lat, data.Lon);
+    var nm = Geo2.MPerNm;
+    Laia.Common.Airports.ProcedureLeg Fx(string name, double x, double y, int type = 18)
+    {
+        var (la, lo) = map.ToLatLon(new V2(x, y));
+        return new() { Type = type, Fix = name, Lat = la, Lon = lo };
+    }
+    data.Arrivals.Clear(); data.Approaches.Clear();
+    // A long STAR from the north that runs on round to the east; real arrivals leave it after NORTB, turned towards the final.
+    data.Arrivals.Add(new() { Name = "LONG1", Legs = { Fx("NORTA", 0, 45 * nm, 15), Fx("NORTB", 0, 32 * nm), Fx("NORTC", -6 * nm, 18 * nm), Fx("NORTD", -12 * nm, 8 * nm), Fx("NORTE", -4 * nm, 2 * nm) } });
+    data.Approaches.Add(new() { Type = 4, Runway = "27", FinalLegs = { Fx("FINAL", 10 * nm, 0, 15), Fx("RW27", 1500, 0, 4) } });
+    var apt = new AirportModel(data);
+    var prof = new AirportProfile { Icao = "TEST" };
+    for (var k = 0; k < 12; k++)
+    {
+        var pts = new List<double[]>();
+        void Add(double x, double y) { var (la, lo) = map.ToLatLon(new V2(x * nm, y * nm)); pts.Add(new[] { la, lo, 5000, 0 }); }
+        var j = (k % 3 - 1) * 0.4;
+        Add(j, 45); Add(j, 38); Add(j, 32); Add(4 + j, 24); Add(10 + j, 16); Add(14 + j, 8); Add(14, 2); Add(12, 0); Add(6, 0); Add(1, 0);
+        prof.Samples.Add(new AirportProfile.SampleTrack { Kind = "arrival", Runway = "27", Points = pts });
+    }
+    var world = new TrafficWorld(apt, new TestSource(), seed: 4) { Automatic = false, Wind = new Wind(270, 10), Learned = prof };
+    var wl = new List<string>(); world.Log = wl.Add;
+    world.SelectRunways(true);
+    var f = world.SpawnArrival(45, true);
+    var route = f?.Route ?? "";
+    var passesC = f?.Path?.Points.Any(q => (q - new V2(-6 * nm, 18 * nm)).Length < 2 * nm) ?? true;
+    Console.WriteLine($"  route: {route}");
+    foreach (var l in wl.Where(l => l.Contains("vectored off")).Take(2)) Console.WriteLine("    " + l);
+    Check(route.Contains("vectored off after NORTB"), "the STAR is left after the last fix real arrivals pass (NORTB)");
+    Check(!passesC, "and it doesn't fly on round the STAR (not past NORTC)");
+    Check(route.Contains("vectors to the ILS 27"), "then vectors to the localizer");
+}
+
 Console.WriteLine("== Vectored to an approach's own first fix, not a straight-in final through a neighbour");
 {
     // Like LaGuardia's RNAV Y 31: its final comes in from a fix off to the side, while the extended centreline
