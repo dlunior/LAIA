@@ -213,6 +213,8 @@ public sealed class Flight
     public double[]? AtcSlowShape;
     /// <summary>How far it is off its path (m) — it flies the path, banking at most 25°, so a path tighter than that is flown wider.</summary>
     public double OffPath;
+    /// <summary>Flown by its own turns (the path ahead is tighter than it can fly, or it's off it), not exactly on the path.</summary>
+    public bool FlyingFree;
     /// <summary>The flown-path watch (user, 28 Nov: "Even one loop or unrealistic turn is a failure"): headings and
     /// positions every 5 s since the last go-around or break-off, what's been found (once per kind), and whether it's
     /// been established on its final.</summary>
@@ -8520,9 +8522,23 @@ public sealed partial class TrafficWorld
         if (!f.OnGround && f.Phase != "takeoff roll" && f.Path is { } gp && f.S < gp.Length - 1
             && f.AglFt(Apt.ElevationFt) > 500 && !(f.Kind == "arrival" && f.Rwy is not null && f.ThrS - f.S < 2 * Geo2.MPerNm))
         {
-            FlyAir(f, dt);
-            return;
+            // On its path where the path can be flown (its turns need 28° of bank or less at its speed, and it's
+            // already going the path's way): exactly on it, as the timing worked out from the path expects. Where
+            // the path turns tighter, or it's off the path or going another way: flown, at most 25° of bank, until
+            // it's back on the path.
+            var v = Wind.Tas(f.Ias, f.AltFt) * Kt;
+            var kMax = 0.0;
+            for (var d = 0.0; d <= v * 4; d += Math.Max(20, v))
+                kMax = Math.Max(kMax, Math.Abs(gp.At(Math.Min(gp.Length, f.S + d)).k));
+            var reqBank = Math.Atan(v * v * kMax / G) * 180 / Math.PI;
+            var (_, pdir, _) = gp.At(f.S);
+            var (phdg, _) = WindAt(f.AltFt).Solve(pdir, Wind.Tas(f.Ias, f.AltFt));
+            var hdgOff = Math.Abs(Geo2.Diff(f.Heading, phdg));
+            if (!f.FlyingFree && (reqBank > 30 || hdgOff > 6)) f.FlyingFree = true;
+            else if (f.FlyingFree && f.OffPath < 40 && hdgOff < 3 && reqBank <= 28) f.FlyingFree = false;
+            if (f.FlyingFree) { FlyAir(f, dt); return; }
         }
+        else f.FlyingFree = false;
         f.OffPath = 0;
         var tas = Wind.Tas(f.Ias, f.AltFt);
         var air = f.OnGround || f.Phase == "takeoff roll" ? Wind : WindAt(f.AltFt);
