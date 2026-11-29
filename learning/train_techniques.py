@@ -88,10 +88,11 @@ def main():
         X = torch.tensor(x, device=dev); Y = torch.tensor(y, dtype=torch.float32, device=dev).unsqueeze(1)
         tr = torch.nonzero(torch.tensor(~held, device=dev)).squeeze(1)
         opt = torch.optim.Adam(net.parameters(), lr=2e-3)
+        bs = int(min(16384, max(256, len(tr) // 100)))   # at least ~100 steps an epoch, however few the rows
         for ep in range(a.epochs):
             idx = tr[torch.randperm(len(tr), device=dev)]
-            for k in range(0, len(idx), 16384):
-                bi = idx[k:k + 16384]
+            for k in range(0, len(idx), bs):
+                bi = idx[k:k + bs]
                 p = net(X[bi])
                 loss = nn.functional.binary_cross_entropy_with_logits(p, Y[bi]) if loss_kind == "when" else nn.functional.smooth_l1_loss(p, Y[bi])
                 opt.zero_grad(); loss.backward(); opt.step()
