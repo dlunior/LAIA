@@ -219,6 +219,7 @@ public sealed class Flight
     public readonly List<(double t, V2 p, double hdg, double alt)> Flown = new();
     public readonly HashSet<string> FlownFaults = new();
     public bool FlownOnFinal;
+    public int GoAroundCount;
     public double AtcSlowShapeFor = double.NaN;
     public bool Frozen;
     /// <summary>In the landing sequence: within 40 nm of its runway's approach end and at or below 8,000 ft above the
@@ -2147,7 +2148,7 @@ public sealed partial class TrafficWorld
     {
         if (f.OnGround || f.Done || f.Kind is not ("arrival" or "departure") || f.AglFt(Apt.ElevationFt) < 300) { if (f.OnGround) { f.Flown.Clear(); f.FlownOnFinal = false; } return; }
         if (f.Flown.Count > 0 && Time - f.Flown[^1].t < 5) return;
-        if (f.Flown.Count > 0 && (f.WentAround && f.FlownFaults.Add("_reset_ga") || f.BreakOffs > 0 && f.FlownFaults.Add($"_reset_bo{f.BreakOffs}")))
+        if (f.Flown.Count > 0 && (f.GoAroundCount > 0 && f.FlownFaults.Add($"_reset_ga{f.GoAroundCount}") || f.BreakOffs > 0 && f.FlownFaults.Add($"_reset_bo{f.BreakOffs}")))
         { f.Flown.Clear(); f.FlownOnFinal = false; }
         var nm = Geo2.MPerNm;
         var cur = (t: Time, p: f.Pos, hdg: f.Heading, alt: f.AltFt);
@@ -5810,7 +5811,14 @@ public sealed partial class TrafficWorld
         // the point itself was too tight to fly: 12°/s in the offline check).
         var first = WithTurn(p, dir, new List<V2> { outPt }, f.Ias, f.AltFt).pts;
         var dirOut = first.Count >= 2 ? (first[^1] - first[^2]).Bearing : (outPt - p).Bearing;
-        var back = Vectors(outPt, rwy, ShapeFor(rwy));
+        // Back round to the final well behind where it broke off — a circuit out to a base 5 nm further out and an
+        // intercept 3 nm further out, not straight back to the spot it left (28 Nov: break-offs 10 nm out turned back
+        // onto the final at 10 nm, crossing their own track).
+        var sh0 = ShapeFor(rwy);
+        var outNm = -rwy.Along(p) / Geo2.MPerNm;
+        var joinB = Math.Max(sh0.JoinNm, outNm + 3);
+        var shB = sh0 with { JoinNm = joinB, BaseNm = Math.Max(sh0.BaseNm, joinB + Math.Max(2, sh0.BaseNm - sh0.JoinNm)) };
+        var back = Vectors(outPt, rwy, shB);
         var pts = back.Count > 0 ? first.Concat(WithTurn(outPt, dirOut, back, 200, f.AltFt).pts.Skip(1)).ToList() : first;
         var thrIndex = pts.Count;
         pts.Add(rwy.Threshold);
@@ -5832,6 +5840,7 @@ public sealed partial class TrafficWorld
         f.Frozen = false; f.Rejoin = true;   // re-sequenced behind those nearer in: the arrivals behind no longer space on it
         f.SetPhase("go-around", Time);
         f.WentAround = true;
+        f.GoAroundCount++;
         var p = f.Pos;
         var climbOut = p + rwy.Dir * (4 * Geo2.MPerNm);
         // A departure rolling or just off this runway (or one crossing ahead): the go-around turns 25° away from where it
