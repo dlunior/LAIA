@@ -1342,6 +1342,11 @@ Console.WriteLine("== Several runways from the ATIS, and STARs/SIDs chosen by wh
             log2.Count(l => l.Contains("planned with the others")), rush2.Max(f => f.RwySwitches), log2.Count(l => l.Contains("breaking off")), avg);
         Console.WriteLine($"  {farNm:0} nm out, planner {(planner ? "on " : "off")}: {r.Item1} of {r.Item2} landed in {span:0} min, {avg:0.0} min each on average from appearing ({r.Item4} on 27, {r.Item5} on 27R); {r.Item6} planned changes, at most {r.Item7} per aircraft; break-offs {r.Item8}");
         foreach (var l in log2.Where(l => l.Contains("breaking off")).Take(4)) Console.WriteLine("    " + l);
+        foreach (var f in rush2.Where(f => !landed2.ContainsKey(f.Callsign)))
+        {
+            Console.WriteLine($"    not landed: {f.Callsign} {f.Phase}, done {f.Done}, {f.Kind}, rwy {f.Rwy?.Ident}, {(f.Rwy is { } rr ? -rr.Along(f.Pos) / Geo2.MPerNm : 0):0.0} nm out, off path {f.OffPath:0} m, free {f.FlyingFree}, S {f.S:0}/{f.Path?.Length:0}");
+            foreach (var l in log2.Where(l => l.Contains(f.Callsign + ":")).TakeLast(8)) Console.WriteLine("      " + l);
+        }
         if (planner && Environment.GetEnvironmentVariable("LAIA_DIAG") is not null)
             foreach (var bl in log2.Where(l => l.Contains("breaking off") || l.Contains("going around (runway not clear")).Take(3))
             {
