@@ -1100,6 +1100,7 @@ Console.WriteLine("== A STAR that ends over the airport is vectored off it, not 
 Console.WriteLine("== Departure vectors as this airport's controllers give them (user, 28 Nov: O'Hare's departures)");
 {
     var data = TestAirport.Build(false);
+    data.Departures.Clear();   // radar-vector departures, as O'Hare's
     var apt = new AirportModel(data);
     var nm = Geo2.MPerNm;
     var e27 = apt.Ends.First(e => e.Ident == "27");
