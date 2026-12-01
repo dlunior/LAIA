@@ -8804,6 +8804,11 @@ public sealed partial class TrafficWorld
             for (var d = 0.0; d <= vNow * 4; d += Math.Max(20, vNow))
                 kMax = Math.Max(kMax, Math.Abs(gp.At(Math.Min(gp.Length, f.S + d)).k));
             var reqBank = Math.Atan(vNow * vNow * kMax / G) * 180 / Math.PI;
+            // A corner with no turn drawn in it (a reversal the path makes on the spot) shows no curvature at all: the
+            // way the path points 4 s ahead against now says it (30 Nov, KORD: UAL913 "turned 178° in 5 s at 250 kt").
+            var dAhead = Math.Abs(Geo2.Diff(gp.At(f.S).dir, gp.At(Math.Min(gp.Length, f.S + vNow * 4)).dir));
+            var rateMax = G * Math.Tan(30 * Math.PI / 180) / Math.Max(30, vNow) * 180 / Math.PI;
+            if (dAhead > rateMax * 4 * 1.2) reqBank = Math.Max(reqBank, 31);
             var (_, pdir, _) = gp.At(f.S);
             var (phdg, _) = WindAt(f.AltFt).Solve(pdir, Wind.Tas(f.Ias, f.AltFt));
             var hdgOff = Math.Abs(Geo2.Diff(f.Heading, phdg));
