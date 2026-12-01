@@ -1180,7 +1180,7 @@ if (Environment.GetEnvironmentVariable("LAIA_TEST_TECH") is { } tpath && Techniq
     // Stage 3: flown with them — an hour at Busy, descents stopped where the model says, labelled, nothing worse.
     (int landed, int ga, List<string> log) RunT(TechniqueModel? m)
     {
-        var w = new TrafficWorld(new AirportModel(TestAirport.Build(false)), new TestSource(), seed: 31) { Level = TrafficLevel.Busy, Wind = new Wind(270, 8) };
+        var w = new TrafficWorld(new AirportModel(TestAirport.Build(false)), new TestSource(), seed: 31) { Level = TrafficLevel.Busy, Wind = new Wind(270, 8), LocalMinuteOverride = 12 * 60 };   // midday: not the night mode the CI clock may fall in
         var l = new List<string>(); w.Log = x => l.Add(x); w.Tech = m;
         w.SelectRunways(true);
         for (var t = 0.0; t < 3600; t += 0.5) w.Step(0.5);
@@ -1188,7 +1188,7 @@ if (Environment.GetEnvironmentVariable("LAIA_TEST_TECH") is { } tpath && Techniq
     }
     var tRules = RunT(null); var tLearned = RunT(tm);
     var stops = tLearned.log.Where(x => x.Contains("descent stopped at") && x.Contains("(learned:")).ToList();
-    if (stops.Count == 0) foreach (var x in tLearned.log.Where(x => x.Contains("in the landing sequence") || x.Contains(" → ") || x.Contains("extended") || x.Contains("UNREALISTIC")).Take(25)) Console.WriteLine("    (no stops) " + x);
+    if (stops.Count == 0) foreach (var x in tLearned.log.Where(x => x.Contains("in the landing sequence")).Take(3)) Console.WriteLine("    (no stops) " + x);
     Console.WriteLine($"  an hour at Busy: by the rules {tRules.landed} landings, {tRules.ga} go-arounds and break-offs; with the techniques {tLearned.landed}, {tLearned.ga}; {stops.Count} descents stopped as learned");
     foreach (var x in stops.Take(2)) Console.WriteLine("    " + x);
     Check(stops.Count > 0, "descents are stopped as the learned model says, and the log says so");
