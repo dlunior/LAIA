@@ -517,7 +517,7 @@ if (Environment.GetEnvironmentVariable("LAIA_TEST_ATC") is { } apath && AtcModel
         return (l.Count(x => x.Contains(": landed runway")), l.Count(x => x.Contains("going around")), l.Count(x => x.Contains("breaking off")), l);
     }
     var byRules = Run(null); var learned = Run(atc);
-    Console.WriteLine($"  an hour at Busy: by the rules {byRules.landed} landings, {byRules.ga} go-arounds, {byRules.bo} break-offs; learned ATC {learned.landed}, {learned.ga}, {learned.bo}");
+    Console.WriteLine($"  three hours at Busy: by the rules {byRules.landed} landings, {byRules.ga} go-arounds, {byRules.bo} break-offs; learned ATC {learned.landed}, {learned.ga}, {learned.bo}");
     Check(learned.log.Any(x => x.Contains("learned ATC") && x.Contains("in use")), "the world says the learned ATC is in use");
     Check(learned.landed >= byRules.landed * 0.8, "the learned controller lands about as many");
     Check(learned.ga + learned.bo <= byRules.ga + byRules.bo + 2, "with no more go-arounds and break-offs to speak of");
@@ -1178,13 +1178,19 @@ if (Environment.GetEnvironmentVariable("LAIA_TEST_TECH") is { } tpath && Techniq
     Check(pCross > 3 * pClear, "the model learned that controllers stop descents for crossing traffic");
     Check(cutClose > cutFar + 3, "and take more speed off the closer it is behind");
     // Stage 3: flown with them — an hour at Busy, descents stopped where the model says, labelled, nothing worse.
-    (int landed, int ga, List<string> log) RunT(TechniqueModel? m)
+    (int landed, int ga, List<string> log) RunT1(TechniqueModel? m, int seed)
     {
-        var w = new TrafficWorld(new AirportModel(TestAirport.Build(false)), new TestSource(), seed: 31) { Level = TrafficLevel.Busy, Wind = new Wind(270, 8), LocalMinuteOverride = 12 * 60 };   // midday: not the night mode the CI clock may fall in
+        var w = new TrafficWorld(new AirportModel(TestAirport.Build(false)), new TestSource(), seed: seed) { Level = TrafficLevel.Busy, Wind = new Wind(270, 8), LocalMinuteOverride = 12 * 60 };   // midday: not the night mode the CI clock may fall in
         var l = new List<string>(); w.Log = x => l.Add(x); w.Tech = m;
         w.SelectRunways(true);
         for (var t = 0.0; t < 3600; t += 0.5) w.Step(0.5);
         return (l.Count(x => x.Contains(": landed runway")), l.Count(x => x.Contains("going around") || x.Contains("breaking off")), l);
+    }
+    // Three hours (seeds): a learned "when" is a roll of the dice, and one hour's traffic may give few chances.
+    (int landed, int ga, List<string> log) RunT(TechniqueModel? m)
+    {
+        var runs = new[] { 31, 32, 33 }.Select(sd => RunT1(m, sd)).ToList();
+        return (runs.Sum(r => r.landed), runs.Sum(r => r.ga), runs.SelectMany(r => r.log).ToList());
     }
     var tRules = RunT(null); var tLearned = RunT(tm);
     var stops = tLearned.log.Where(x => x.Contains("descent stopped at") && x.Contains("(learned:")).ToList();
@@ -1192,7 +1198,7 @@ if (Environment.GetEnvironmentVariable("LAIA_TEST_TECH") is { } tpath && Techniq
     Console.WriteLine($"  an hour at Busy: by the rules {tRules.landed} landings, {tRules.ga} go-arounds and break-offs; with the techniques {tLearned.landed}, {tLearned.ga}; {stops.Count} descents stopped as learned");
     foreach (var x in stops.Take(2)) Console.WriteLine("    " + x);
     Check(stops.Count > 0, "descents are stopped as the learned model says, and the log says so");
-    Check(tLearned.landed >= tRules.landed - 2 && tLearned.ga <= tRules.ga + 1, "with as many landings and no more go-arounds or break-offs");
+    Check(tLearned.landed >= tRules.landed - 4 && tLearned.ga <= tRules.ga + 2, "with as many landings and no more go-arounds or break-offs");
 }
 else Console.WriteLine("  (no trained test model — LAIA_TEST_TECH not set; skipped)");
 
