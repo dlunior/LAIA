@@ -2317,6 +2317,23 @@ Console.WriteLine("== Vectors to final without a zigzag (MCO GRNCH5 for 36L: DOR
     Check(!zig, "no cutting in towards the final and back out again");
 }
 
+Console.WriteLine("== Vectors from outside a learned base turn beyond 16 nm: never in, then back out (KORD WYNDE3 after FIYER, 30 Nov)");
+{
+    var apt = new AirportModel(TestAirport.Build(false));
+    var rwy = apt.Ends.First(e => e.Ident == "27");
+    var nm = Geo2.MPerNm;
+    var left = new V2(-rwy.Dir.Y, rwy.Dir.X);
+    V2 At(double along, double side) => rwy.Threshold + rwy.Dir * (along * nm) + left * (side * nm);
+    var route = new List<V2> { At(-40, 30), At(-23.8, 20.5), At(-15, 0), At(-10, 0), At(-5, 0) };
+    var speeds = route.Select(_ => 0.0).ToList();
+    TrafficWorld.ShapeFinal(route, speeds, rwy, new VectorShape(15.2, 17.6, 5.3, 30));
+    var outs = route.Select(p => -rwy.Along(p) / nm).ToList();
+    Console.WriteLine("  route distances out (nm): " + string.Join(", ", outs.Select(o => o.ToString("0.0"))));
+    var back = false;
+    for (var i = 1; i < route.Count; i++) if (outs[i] > outs[i - 1] + 0.3) back = true;
+    Check(!back, "every point is as far out as the next or further — no stepping in and back out to the base");
+}
+
 Console.WriteLine("== Heading to intercept (VI) then a course to a fix (CF): the turn comes where the heading meets the course (MCO FATHE4 off 35L)");
 {
     var nm = Geo2.MPerNm;

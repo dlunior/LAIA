@@ -4620,6 +4620,33 @@ public sealed partial class TrafficWorld
                     starPts.RemoveRange(k + 1, starPts.Count - k - 1);
                     turnOffNote = $" (vectored off after {to.lastFix}, as {to.n} real arrivals were)";
                 }
+                else if (k < 0 && fullStar.FindLastIndex(q => q.Fix == to.lastFix) is var kf and >= 0 && fullStar.IndexOf(starPts[0]) > kf)
+                {
+                    // Taken over already past the turn-off fix (30 Nov, KORD: ENY3575 picked up after FIYER flew the rest
+                    // of WYNDE3 past the field and back): vectors from where it is.
+                    starPts.Clear();
+                    turnOffNote = $" (vectored off after {to.lastFix}, as {to.n} real arrivals were)";
+                }
+            }
+            // A STAR whose end runs on past the airport the landing way (built for the other flow: a downwind for the
+            // opposite runway) when vectors take it from there: the part beside and beyond the field going that way is
+            // left out — a controller turns it off before, never past the field and back (30 Nov, KORD: ENY3575 flew
+            // WYNDE3 22 nm beyond O'Hare, then reversed onto its downwind).
+            if (realVec is null && starPts.Count >= 2 && rwy.Along(starPts[^1].P) > 0 && Math.Abs(rwy.Offset(starPts[^1].P)) > 1 * Geo2.MPerNm)
+            {
+                var baseOut = ShapeFor(rwy).BaseNm * Geo2.MPerNm;
+                var cut = starPts.Count;
+                while (cut > 1)
+                {
+                    var q = starPts[cut - 1].P; var leg = q - starPts[cut - 2].P;
+                    if (leg.Length < 1 || rwy.Along(q) < -baseOut || V2.Dot(leg.Unit, rwy.Dir) < 0.3) break;
+                    cut--;
+                }
+                if (cut < starPts.Count)
+                {
+                    starPts.RemoveRange(cut, starPts.Count - cut);
+                    if (turnOffNote.Length == 0) turnOffNote = " (vectored off before it runs past the field)";
+                }
             }
             if (star is not null && starPts.Count > 0) names.Add(star.Name + turnOffNote);
             // The STAR's restrictions, kept before the approach join trims the STAR (the joining fix keeps its restriction).
@@ -5690,7 +5717,9 @@ public sealed partial class TrafficWorld
         else
         {
             // Beyond the base turn but off to the side: a base from about where it is.
-            pts.Add(thr + left * (side * Math.Clamp(Math.Abs(off), (endOfBaseNm + baseRoom) * nm, 8 * nm)) - dir * (Math.Min(-along, 16 * nm)));
+            // Never inside the base turn itself (30 Nov, KORD: a learned base 17.6 nm out and this point at 16 nm sent
+            // WYNDE3 arrivals in, then back out to the base turn — a zigzag).
+            pts.Add(thr + left * (side * Math.Clamp(Math.Abs(off), (endOfBaseNm + baseRoom) * nm, 8 * nm)) - dir * (Math.Min(-along, Math.Max(16, baseNm) * nm)));
         }
         pts.Add(thr + left * (side * endOfBaseNm * nm) - dir * (baseNm * nm));             // end of base: intercept heading
         pts.Add(join);
@@ -6851,15 +6880,42 @@ public sealed partial class TrafficWorld
         // 0.9 nm long, and the aircraft flew a mile wide of it).
         var icptDeg = Math.Atan(tanI) * 180 / Math.PI;
         var baseRoom = 1.45 * (1 + Math.Tan((90 - icptDeg) * Math.PI / 360)) * nm;
-        var endOff = Math.Clamp(Math.Min((newNm - joinNm) * nm * tanI, dw - baseRoom), 0.8 * nm, 4 * nm);
-        var nA = thr + left * (side * dw) - rwy.Dir * (newNm * nm);
-        var nB = thr + left * (side * endOff) - rwy.Dir * (newNm * nm);
-        var pts = new List<V2> { f.Pos };
-        for (var i = first; i < ia; i++)
-            if (rwy.Along(pts0[i]) > rwy.Along(nA) + 200) pts.Add(pts0[i]);   // downwind points beyond the new base turn go
-        var newA = pts.Count;
-        pts.Add(nA); pts.Add(nB);
-        for (var i = ia + 2; i < pts0.Count; i++) pts.Add(pts0[i]);
+        (List<V2> pts, int newA) Build(double atNm)
+        {
+            var eOff = Math.Clamp(Math.Min((atNm - joinNm) * nm * tanI, dw - baseRoom), 0.8 * nm, 4 * nm);
+            var a = thr + left * (side * dw) - rwy.Dir * (atNm * nm);
+            var b = thr + left * (side * eOff) - rwy.Dir * (atNm * nm);
+            var l = new List<V2> { f.Pos };
+            for (var i = first; i < ia; i++)
+                if (rwy.Along(pts0[i]) > rwy.Along(a) + 200) l.Add(pts0[i]);   // downwind points beyond the new base turn go
+            var k = l.Count;
+            l.Add(a); l.Add(b);
+            for (var i = ia + 2; i < pts0.Count; i++) l.Add(pts0[i]);
+            return (l, k);
+        }
+        // The turn onto the leg to the base turn (from the leg it's on, or its heading).
+        double TurnInto(List<V2> l, int k)
+        {
+            var p = l[k - 1];
+            if ((l[k] - p).Length < 300) return 0;
+            var inb = k >= 2 && (p - l[k - 2]).Length > 300 ? (p - l[k - 2]).Bearing : f.Heading;
+            return Math.Abs(Geo2.Diff((l[k] - p).Bearing, inb));
+        }
+        var (pts, newA) = Build(newNm);
+        // A base turn moved out behind where the way in already turns towards the final (30 Nov, KORD: WYNDE3 arrivals
+        // turned off at FIYER, 16 nm out, had their base turn put at 24.8 nm — in to 16, back out to 25, in again): it
+        // goes out only as far as a turn of 80° or less onto the way there allows — a wider base, as a controller gives
+        // — and speed does the rest.
+        if (newNm > baseNm && TurnInto(pts, newA) > 80)
+        {
+            var at = newNm;
+            var floorNm = Math.Max(baseNm + 0.3, minNm);
+            while (at - 0.25 >= floorNm && TurnInto(Build(at).pts, Build(at).newA) > 80) at -= 0.25;
+            if (TurnInto(Build(at).pts, Build(at).newA) > 80) return addSec;
+            newNm = at;
+            (pts, newA) = Build(newNm);
+        }
+        var nA = pts[newA];
         // Never a new way that starts by turning back (more than 100° from where it's heading) or loops (more than 300°
         // of turning in its next 15 nm): that change isn't made.
         if (newNm < baseNm && pts.Count > 1 && (pts[1] - pts[0]).Length > 300 && Math.Abs(Geo2.Diff((pts[1] - pts[0]).Bearing, f.Heading)) > 100) return addSec;
