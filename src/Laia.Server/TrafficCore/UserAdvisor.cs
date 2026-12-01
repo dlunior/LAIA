@@ -798,7 +798,12 @@ public sealed partial class TrafficWorld
             if (!lined && !holding) continue;
             // Holding short: the end nearer to the user is the one they'd depart from.
             if (holding && Apt.Ends.Any(e => e.Runway == r.Runway && e != r && e.Along(u) > -150 && e.Along(u) < along)) continue;
-            if (UserRunway(r, u, lined) is { } n) list.Add(n);
+            if (UserRunway(r, u, lined) is { } n)
+            {
+                list.Add(n);
+                // In the log, each time the advice changes (so a departure's waits can be gone through afterwards).
+                if (n.Text != _lastRunwayAdvice) { _lastRunwayAdvice = n.Text; Log($"Advice to you at {r.Ident}: {n.Text}"); }
+            }
             return;
         }
     }
@@ -843,7 +848,11 @@ public sealed partial class TrafficWorld
             return new Notice("rwy-user", $"{(lined ? "Wait on the runway" : $"Hold short of {r.Ident}")}: {ga.Callsign} going around over the runway", true);
         var clearFor = TimeToClearForArrival(me);
         var wake = rolling is not null ? double.PositiveInfinity : WakeRemaining(me, plan: false);
+        me.CrossBlock = null;
         var crossingOk = CrossingRunwayClearForTakeoff(me);
+        var xb = me.CrossBlock;
+        // Held by the crossing runway: the arrival manager plans a gap for the user after a minute (as for its own).
+        if (!crossingOk) { if (_userXWait is null || _userXWait.Value.rwy != r) _userXWait = (Time, r); _userXWaitSeen = Time; }
         var lineUpSec = lined ? 0 : Math.Max(15, (off(u) / 4.0) + 7);
         // Take-off now: nobody on it, the wake and 6,000 ft done, the next arrival far enough, the crossing runway clear.
         if (rolling is null && wake <= 0 && eta >= clearFor + lineUpSec + 5 && crossingOk)
@@ -858,9 +867,14 @@ public sealed partial class TrafficWorld
             var who = rolling ?? Flights.Where(o => o.Kind == "departure" && !o.Done && o.Rwy?.Runway == r.Runway && !o.OnGround).OrderByDescending(o => o.LiftoffTime).FirstOrDefault();
             return new Notice("rwy-user", $"Line up and wait on {r.Ident}{(who is null ? "" : $" behind {who.Callsign} ({who.Type}) {(who.Kind == "arrival" ? "rolling out" : who.OnGround ? "departing" : "just airborne")}")} — take-off in about {Math.Ceiling(wait / 10) * 10:0} s", false, true);
         }
-        // Not yet: why.
-        string why = eta < clearFor + lineUpSec + 5 ? $"arrival {eta:0} s out" : !crossingOk ? "traffic for the crossing runway" : wait > 0 ? $"wake and spacing behind the departure ahead, about {Math.Ceiling(wait / 10) * 10:0} s" : "traffic";
-        return new Notice("rwy-user", $"{(lined ? "Wait on the runway" : $"Hold short of {r.Ident}")}: {why}", true);
+        // Not yet: why — by name, with the crossing runway's traffic and about when it will be past (user, 30 Nov:
+        // "definately should have been told to wait till passing traffic cleared on a intersecting runway").
+        string Xing() => xb is { } b
+            ? $"{b.who.Callsign} ({b.who.Type}) {(b.who.Kind == "arrival" ? (b.who.OnGround ? "landing on" : "landing") : "departing")} {b.who.Rwy?.Ident ?? b.rwy.Ident}, across your runway — wait until it's past (about {Math.Ceiling(Math.Max(10, b.sec) / 10) * 10:0} s)"
+            : "traffic landing on the crossing runway";
+        string why = eta < clearFor + lineUpSec + 5 ? $"arrival {eta:0} s out" : !crossingOk ? Xing() : wait > 0 ? $"wake and spacing behind the departure ahead, about {Math.Ceiling(wait / 10) * 10:0} s" : "traffic";
+        var gap = _xWin.TryGetValue("you", out var gw) && gw.depRwy?.Runway == r.Runway && gw.t0 > Time ? $"; a gap for you is planned in about {Math.Ceiling((gw.t0 - Time) / 10) * 10:0} s" : "";
+        return new Notice("rwy-user", $"{(lined ? "Wait on the runway" : $"Hold short of {r.Ident}")}: {why}{gap}", true);
 
         double off(V2 p) => Math.Abs(r.Offset(p));
     }
@@ -873,6 +887,7 @@ public sealed partial class TrafficWorld
         var toLift = Math.Max(0, ((l.P.Vr + 7) * 0.5144 - l.Gs * 0.5144) / acc);
         return toLift + Cwt.DepartureSeconds(l.Wake, me.Wake);
     }
+    private string _lastRunwayAdvice = "";
     private double _clearUntil;
     private string _clearText = "";
     private List<string>? _lastWarn;

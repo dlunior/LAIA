@@ -229,6 +229,8 @@ public sealed class Flight
     public bool FlownRearm;
     public string CrossNote = "";
     public double LinedUpWaitAt = -999;
+    /// <summary>What on a crossing runway last kept it from going, the runway, and about how long until it's past.</summary>
+    public (Flight who, RunwayEnd rwy, double sec)? CrossBlock;
     public double CrossNoteT = double.MaxValue;
     public double AtcSlowShapeFor = double.NaN;
     public bool Frozen;
@@ -3379,7 +3381,7 @@ public sealed partial class TrafficWorld
                     {
                         if (o == f || o.Done || o.Kind != "arrival" || o.OnGround || o.Rwy?.Runway != end.Runway || o.Phase == "go-around") continue;
                         var toPoint = (o.ThrS - o.S - fo.beforeThr) / Math.Max(30, o.Gs * Kt);
-                        if (toPoint > -5 && toPoint < tPassF) return false;
+                        if (toPoint > -5 && toPoint < tPassF) { f.CrossBlock = (o, end, Math.Max(0, toPoint) + 5); return false; }
                     }
                 }
                 continue;
@@ -3399,7 +3401,7 @@ public sealed partial class TrafficWorld
                     // 7110.65 3-10-4: the arrival may not cross its landing threshold until this departure has passed
                     // the intersection, so the departure must be through it before the arrival reaches the threshold.
                     var toThr = (o.ThrS - o.S) / Math.Max(30, o.Gs * Kt);
-                    if (toThr < tPass) return false;
+                    if (toThr < tPass) { f.CrossBlock = (o, end, Math.Max(0, toThr) + Math.Max(0, (o.Rwy == end ? x.Value.alongB : end.LengthM - x.Value.alongB)) / 50); return false; }
                     if (extraSec == 0 && toThr < f.CrossNoteT) f.CrossNoteT = toThr;
                     if (extraSec == 0 && toThr <= f.CrossNoteT) f.CrossNote = $"; {o.Callsign} {toThr:0} s from the crossing runway's threshold ({(o.ThrS - o.S) / Geo2.MPerNm:0.0} nm along its path, {(o.Pos - end.Threshold).Length / Geo2.MPerNm:0.0} nm direct, {o.Gs:0} kt), {tPass:0} s needed";
                 }
@@ -3409,7 +3411,7 @@ public sealed partial class TrafficWorld
                 if (o.OnGround && o.OnRunway == end.Runway && o.Phase is "landing roll" or "takeoff roll" && toX > -30)
                 {
                     var turningOffBefore = o.Phase == "landing roll" && o.Gs < 40 && toX > 300;
-                    if (!turningOffBefore) return false;
+                    if (!turningOffBefore) { f.CrossBlock = (o, end, Math.Max(0, toX) / Math.Max(10, o.Gs * Kt)); return false; }
                 }
             }
         }
@@ -5844,6 +5846,9 @@ public sealed partial class TrafficWorld
     /// <summary>Departures waiting to go across arrivals on another runway: the window planned for each (from, to — when
     /// arrivals to a runway crossing its own don't land), by callsign.</summary>
     private readonly Dictionary<string, (double t0, double t1, RunwayEnd? depRwy)> _xWin = new();
+    /// <summary>The user held at a runway by a crossing runway's arrivals: since when (and last seen so), which runway.</summary>
+    private (double since, RunwayEnd rwy)? _userXWait;
+    private double _userXWaitSeen;
 
     /// <summary>
     /// A departure held (holding short first in line, or lined up) more than a minute only by arrivals to a runway that
@@ -5855,9 +5860,18 @@ public sealed partial class TrafficWorld
     {
         foreach (var k in _xWin.Keys.ToList())
         {
+            if (k == "you") { if (Time > _xWin[k].t1 + 60) _xWin.Remove(k); continue; }
             var d = Flights.FirstOrDefault(o => o.Callsign == k && !o.Done);
             if (d is null || d.Phase is not ("holding short" or "lined up" or "lining up") || Time > _xWin[k].t1 + 60) _xWin.Remove(k);
         }
+        // The user too: held at a runway by a crossing runway's arrivals for a minute.
+        if (_userXWait is { } uw && Time - uw.since > 60 && !_xWin.ContainsKey("you") && !_xWin.Values.Any(w => w.depRwy?.Runway == uw.rwy.Runway))
+        {
+            var t0u = Time + 150;
+            _xWin["you"] = (t0u, t0u + 30 + 45 + 25 + 35, uw.rwy);
+            Log($"Your departure from {uw.rwy.Ident}: a gap planned in the arrivals to the crossing runway in 2.5 min");
+        }
+        if (_userXWait is not null && Time - _userXWaitSeen > 10) _userXWait = null;   // the window itself stays until it's past
         foreach (var d in Flights)
         {
             if (d.Kind != "departure" || d.Done || d.Rwy is not { } dr || _xWin.ContainsKey(d.Callsign) || _xWin.Values.Any(w => w.depRwy?.Runway == dr.Runway)) continue;
