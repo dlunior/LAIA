@@ -862,6 +862,8 @@ public sealed partial class TrafficWorld
     /// "(learned: …)".
     /// </summary>
     public TechniqueModel? Tech { get; set; }
+    /// <summary>The techniques' own dice — so using them doesn't change which traffic comes when.</summary>
+    private readonly Random _techRng = new(7);
 
     /// <summary>The situation the technique models read, as the miner wrote it from real tracks (see TechniqueMiner).</summary>
     private double[] TechSituation(Flight f, RunwayEnd r, bool arrival)
@@ -898,7 +900,7 @@ public sealed partial class TrafficWorld
     private void TechLevel(Flight f, RunwayEnd r, bool arrival, double dth)
     {
         if (Tech is not { } tm) return;
-        if (double.IsNaN(f.TechAt)) f.TechAt = Time + Rng.NextDouble() * 60;
+        if (double.IsNaN(f.TechAt)) f.TechAt = Time + _techRng.NextDouble() * 60;
         if (Time < f.TechAt) return;
         f.TechAt = Time + 60;
         if (!double.IsNaN(f.TechLevelUntil) && Time < f.TechLevelUntil) return;
@@ -907,7 +909,7 @@ public sealed partial class TrafficWorld
         var kind = arrival ? "descent_stop" : "climb_stop";
         var sit = TechSituation(f, r, arrival);
         var pr = tm.When(kind, sit);
-        if (double.IsNaN(pr) || Rng.NextDouble() >= pr) return;
+        if (double.IsNaN(pr) || _techRng.NextDouble() >= pr) return;
         var level = arrival ? Math.Floor(f.AltFt / 1000) * 1000 : Math.Ceiling(f.AltFt / 1000) * 1000;
         if (level - Apt.ElevationFt < 2000) return;
         var hold = Math.Clamp(tm.How(kind, sit), 30, 240);
