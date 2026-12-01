@@ -893,7 +893,7 @@ public sealed partial class TrafficWorld
     /// Once a minute (the miner's rows are a minute apart): would a real controller stop this descent (arrival) or climb
     /// (departure) now? If the learned model says so (by its chance), it levels at the thousand it's passing, for as long
     /// as the model says (30 s–4 min) — never below 2,000 ft over the field, never where the descent couldn't then be
-    /// made (300 ft a mile, 3 nm to spare), never on the final.
+    /// made (450 ft a mile, 3 nm to spare), never on the final.
     /// </summary>
     private void TechLevel(Flight f, RunwayEnd r, bool arrival, double dth)
     {
@@ -914,7 +914,7 @@ public sealed partial class TrafficWorld
         if (arrival)
         {
             var after = dth - f.Gs * hold / 3600 - 3;
-            if (after <= 0 || level - r.ElevationFt > 300 * after) return;
+            if (after <= 0 || level - r.ElevationFt > 450 * after) return;   // a steeper descent after it (450 ft a mile) still makes it
         }
         f.TechLevelFt = level; f.TechLevelUntil = Time + hold; f.LearnedCount++;
         Log($"{f.Callsign}: {(arrival ? "descent" : "climb")} stopped at {level:N0} ft for {hold:0} s (learned: a real controller does this here {100 * pr:0}% of the time — {TechWhy(sit)}; {f.Pos.Length / Geo2.MPerNm:0} nm out)");

@@ -1160,6 +1160,7 @@ if (Environment.GetEnvironmentVariable("LAIA_TEST_TECH") is { } tpath && Techniq
     }
     var tRules = RunT(null); var tLearned = RunT(tm);
     var stops = tLearned.log.Where(x => x.Contains("descent stopped at") && x.Contains("(learned:")).ToList();
+    if (stops.Count == 0) foreach (var x in tLearned.log.Where(x => x.Contains("in the landing sequence")).Take(3)) Console.WriteLine("    (no stops) " + x);
     Console.WriteLine($"  an hour at Busy: by the rules {tRules.landed} landings, {tRules.ga} go-arounds and break-offs; with the techniques {tLearned.landed}, {tLearned.ga}; {stops.Count} descents stopped as learned");
     foreach (var x in stops.Take(2)) Console.WriteLine("    " + x);
     Check(stops.Count > 0, "descents are stopped as the learned model says, and the log says so");
