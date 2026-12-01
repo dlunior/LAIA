@@ -389,6 +389,34 @@ Console.WriteLine("== Crossing runways at Busy for an hour: land 27, depart 36 a
     Console.WriteLine($"  traffic management restrictions {tmi}; vectors for spacing {vecs} for {landings} landings");
     Check(tmi == 0, "an hour at Busy needs no miles-in-trail");
     Check(vecs * 10.0 / landings <= 2, "and at most 2 vectors for spacing per 10 landings");
+    // At Peak, arrivals to 27 one after the other (30 Nov, KORD: AAL698 lined up on 22L six minutes and more across the
+    // 27R/28C arrivals): a gap is planned in the arrivals for a departure held across them.
+    {
+        var w2 = new TrafficWorld(apt, new TestSource(), seed: 22) { Level = TrafficLevel.Peak, Wind = new Wind(300, 15), SafetyLogic = true };
+        var log2 = new List<string>(); w2.Log = l => log2.Add($"{w2.Time:0} {l}");
+        w2.SelectRunways(true);
+        var conf2 = 0; var hold2 = 0.0; var who2 = ""; var since2 = new Dictionary<string, double>(); var deps2 = new HashSet<string>();
+        for (var t = 0.0; t < 3600; t += 0.5)
+        {
+            w2.Step(0.5);
+            foreach (var f in w2.Flights)
+            {
+                if (f.Kind != "departure" || f.Rwy?.Ident != "36") continue;
+                if (f.Phase == "takeoff roll") deps2.Add(f.Callsign);
+                if (f.Phase is "holding short" or "lined up") { since2.TryAdd(f.Callsign, w2.Time); var w0 = w2.Time - since2[f.Callsign]; if (w0 > hold2) { hold2 = w0; who2 = f.Callsign; } }
+                else since2.Remove(f.Callsign);
+                if (f.Phase == "takeoff roll" && Math.Abs(e36.Along(f.Pos) - e36.Along(xing)) < 60)
+                    foreach (var a in w2.Flights.Where(a => a.Kind == "arrival" && a.Rwy?.Ident == "27" && !a.Done))
+                        if ((a.OnGround && a.OnRunway == e27.Runway && e27.Along(a.Pos) < e27.Along(xing) + 30) || (!a.OnGround && (a.Pos - xing).Length < 1500 && a.AltFt - apt.ElevationFt < 600)) conf2++;
+            }
+        }
+        var gaps = log2.Count(l => l.Contains("leaving a gap for"));
+        var landed2 = log2.Count(l => l.Contains(": landed runway 27"));
+        Console.WriteLine($"  at Peak: {landed2} landed on 27, {deps2.Count} took off from 36; longest wait at 36 {hold2:0} s ({who2}); arrivals planned later for a departure gap {gaps}; conflicts {conf2}");
+        foreach (var l in log2.Where(l => l.Contains("gap planned") || l.Contains("leaving a gap")).Take(3)) Console.WriteLine("    " + l);
+        Check(conf2 == 0, "at Peak too, no departure through the intersection with an arrival over the threshold");
+        Check(hold2 < 420, $"and no departure held at 36 seven minutes or more ({hold2:0} s)");
+    }
 }
 
 Console.WriteLine("== The learned ways in: a model trained by learning/train_routes.py, run by LAIA (Step 6, part 2)");
