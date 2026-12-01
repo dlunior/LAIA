@@ -1149,6 +1149,21 @@ if (Environment.GetEnvironmentVariable("LAIA_TEST_TECH") is { } tpath && Techniq
     Console.WriteLine($"  descent stopped: {100 * pCross:0}% with traffic crossing, {100 * pClear:0}% without; speed taken off {cutClose:0} kt 2.5 nm behind, {cutFar:0} kt 4.5 nm behind");
     Check(pCross > 3 * pClear, "the model learned that controllers stop descents for crossing traffic");
     Check(cutClose > cutFar + 3, "and take more speed off the closer it is behind");
+    // Stage 3: flown with them — an hour at Busy, descents stopped where the model says, labelled, nothing worse.
+    (int landed, int ga, List<string> log) RunT(TechniqueModel? m)
+    {
+        var w = new TrafficWorld(new AirportModel(TestAirport.Build(false)), new TestSource(), seed: 31) { Level = TrafficLevel.Busy, Wind = new Wind(270, 8) };
+        var l = new List<string>(); w.Log = x => l.Add(x); w.Tech = m;
+        w.SelectRunways(true);
+        for (var t = 0.0; t < 3600; t += 0.5) w.Step(0.5);
+        return (l.Count(x => x.Contains(": landed runway")), l.Count(x => x.Contains("going around") || x.Contains("breaking off")), l);
+    }
+    var tRules = RunT(null); var tLearned = RunT(tm);
+    var stops = tLearned.log.Where(x => x.Contains("descent stopped at") && x.Contains("(learned:")).ToList();
+    Console.WriteLine($"  an hour at Busy: by the rules {tRules.landed} landings, {tRules.ga} go-arounds and break-offs; with the techniques {tLearned.landed}, {tLearned.ga}; {stops.Count} descents stopped as learned");
+    foreach (var x in stops.Take(2)) Console.WriteLine("    " + x);
+    Check(stops.Count > 0, "descents are stopped as the learned model says, and the log says so");
+    Check(tLearned.landed >= tRules.landed - 2 && tLearned.ga <= tRules.ga + 1, "with as many landings and no more go-arounds or break-offs");
 }
 else Console.WriteLine("  (no trained test model — LAIA_TEST_TECH not set; skipped)");
 

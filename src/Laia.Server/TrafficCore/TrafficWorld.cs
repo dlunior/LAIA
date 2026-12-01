@@ -222,6 +222,10 @@ public sealed class Flight
     public readonly HashSet<string> FlownFaults = new();
     public bool FlownOnFinal;
     public int GoAroundCount;
+    /// <summary>Step 7 stage 3: when the technique models next look at it; a learned level-off (height, until when).</summary>
+    public double TechAt = double.NaN, TechLevelFt = double.NaN, TechLevelUntil = double.NaN;
+    /// <summary>Decisions taken from the learned techniques for this flight.</summary>
+    public int LearnedCount;
     public bool FlownRearm;
     public string CrossNote = "";
     public double CrossNoteT = double.MaxValue;
@@ -851,6 +855,71 @@ public sealed partial class TrafficWorld
     /// taken off to lose time, the landing order, the gap at the threshold — when they beat the rules on the scoreboard
     /// (at this airport, or across the hubs for one with no data of its own); null otherwise. Never a route.
     /// </summary>
+    /// <summary>
+    /// The controller's techniques learned across the hubs (Step 7, stage 3; user, 28 Nov: "I want it to see what real
+    /// world controls do, learn those technique") — when they beat the rules on the scoreboard; null otherwise. Used for:
+    /// stopping a descent and stopping a climb, when and for how long a real controller would. Each decision is logged
+    /// "(learned: …)".
+    /// </summary>
+    public TechniqueModel? Tech { get; set; }
+
+    /// <summary>The situation the technique models read, as the miner wrote it from real tracks (see TechniqueMiner).</summary>
+    private double[] TechSituation(Flight f, RunwayEnd r, bool arrival)
+    {
+        var nm = Geo2.MPerNm;
+        int below = 0, above = 0, cross = 0, arr30 = 0;
+        double dzB = 9999, dzA = 9999, ahead = 99;
+        foreach (var o in Flights)
+        {
+            if (o == f || o.OnGround || o.Done || o.AglFt(Apt.ElevationFt) < 200) continue;
+            var d = (o.Pos - f.Pos).Length / nm; var dz = o.AltFt - f.AltFt;
+            if (o.Kind == "arrival" && o.Pos.Length / nm < 30) arr30++;
+            if (d < 5 && dz < 0 && dz > -3000) { below++; dzB = Math.Min(dzB, -dz); }
+            if (d < 5 && dz > 0 && dz < 3000) { above++; dzA = Math.Min(dzA, dz); }
+            if (d < 8 && Math.Abs(dz) < 2000 && Math.Abs(Geo2.Diff(o.Heading, f.Heading)) > 45) cross++;
+            if (d < 15 && Math.Abs(Geo2.Diff(o.Heading, f.Heading)) < 60 && Math.Abs(Geo2.Diff(f.Heading, (o.Pos - f.Pos).Bearing)) < 30) ahead = Math.Min(ahead, d);
+        }
+        var rel = Geo2.Diff(r.Heading, f.Heading) * Math.PI / 180;
+        return new[] { f.Pos.Length / nm, f.AglFt(Apt.ElevationFt), f.Gs, f.Vs, r.Along(f.Pos) / nm, Math.Abs(r.Offset(f.Pos)) / nm,
+                       Math.Sin(rel), Math.Cos(rel), below, above, dzB, dzA, cross, ahead, arr30, arrival ? 1 : 0 };
+    }
+
+    private static bool TechOnFinal(Flight x, RunwayEnd r, double d) => d < 15 && Math.Abs(r.Offset(x.Pos)) < 0.6 * Geo2.MPerNm && r.Along(x.Pos) < 0;
+
+    private static string TechWhy(double[] s) =>
+        s[12] > 0 ? $"traffic crossing within 8 nm" : s[8] > 0 ? $"traffic {s[10]:N0} ft below" : s[9] > 0 ? $"traffic {s[11]:N0} ft above" : s[13] < 99 ? $"traffic {s[13]:0.0} nm ahead" : "as at this point";
+
+    /// <summary>
+    /// Once a minute (the miner's rows are a minute apart): would a real controller stop this descent (arrival) or climb
+    /// (departure) now? If the learned model says so (by its chance), it levels at the thousand it's passing, for as long
+    /// as the model says (30 s–4 min) — never below 2,000 ft over the field, never where the descent couldn't then be
+    /// made (300 ft a mile, 3 nm to spare), never on the final.
+    /// </summary>
+    private void TechLevel(Flight f, RunwayEnd r, bool arrival, double dth)
+    {
+        if (Tech is not { } tm) return;
+        if (double.IsNaN(f.TechAt)) f.TechAt = Time + Rng.NextDouble() * 60;
+        if (Time < f.TechAt) return;
+        f.TechAt = Time + 60;
+        if (!double.IsNaN(f.TechLevelUntil) && Time < f.TechLevelUntil) return;
+        var agl = f.AglFt(Apt.ElevationFt);
+        if (arrival ? (f.Vs > -500 || agl < 2500 || dth < 10 || TechOnFinal(f, r, dth)) : (f.Vs < 500 || agl < 2000 || f.AltFt > 13000)) return;
+        var kind = arrival ? "descent_stop" : "climb_stop";
+        var sit = TechSituation(f, r, arrival);
+        var pr = tm.When(kind, sit);
+        if (double.IsNaN(pr) || Rng.NextDouble() >= pr) return;
+        var level = arrival ? Math.Floor(f.AltFt / 1000) * 1000 : Math.Ceiling(f.AltFt / 1000) * 1000;
+        if (level - Apt.ElevationFt < 2000) return;
+        var hold = Math.Clamp(tm.How(kind, sit), 30, 240);
+        if (arrival)
+        {
+            var after = dth - f.Gs * hold / 3600 - 3;
+            if (after <= 0 || level - r.ElevationFt > 300 * after) return;
+        }
+        f.TechLevelFt = level; f.TechLevelUntil = Time + hold; f.LearnedCount++;
+        Log($"{f.Callsign}: {(arrival ? "descent" : "climb")} stopped at {level:N0} ft for {hold:0} s (learned: a real controller does this here {100 * pr:0}% of the time — {TechWhy(sit)}; {f.Pos.Length / Geo2.MPerNm:0} nm out)");
+    }
+
     public AtcModel? Atc
     {
         get => _atc;
@@ -7940,6 +8009,8 @@ public sealed partial class TrafficWorld
             }
             if (!f.ClimbReleased) cap = Math.Min(cap, f.TopAltFt);
         }
+        if (f.Rwy is { } dr) TechLevel(f, dr, false, 0);
+        if (!double.IsNaN(f.TechLevelUntil) && Time < f.TechLevelUntil) cap = Math.Min(cap, Math.Max(f.TechLevelFt, Math.Min(f.AltFt, f.TechLevelFt)));
         if (cap < double.MaxValue) targetVs = Math.Min(targetVs, Math.Max(0, (cap - f.AltFt) * 3));
         f.Vs += Math.Clamp(targetVs - f.Vs, -500 * dt, 600 * dt);
         f.AltFt += f.Vs / 60 * dt;
@@ -8549,6 +8620,11 @@ public sealed partial class TrafficWorld
                 // Kept above the main airport's traffic (a satellite's arrival crossing the big airport's flows): level
                 // at the floor until clear.
                 if (!double.IsNaN(f.DescentFloor) && f.AltFt > f.DescentFloor - 100) vsTarget = Math.Max(vsTarget, Math.Min(0, (f.DescentFloor - f.AltFt) * 2));
+                // A descent stopped as a real controller would (Step 7, learned) — never below a floor or restriction
+                // (those only raise the level), released early once established on the final.
+                TechLevel(f, rwy, true, dth);
+                if (!double.IsNaN(f.TechLevelUntil) && Time < f.TechLevelUntil && !TechOnFinal(f, rwy, dth) && f.AltFt > f.TechLevelFt - 100)
+                    vsTarget = Math.Max(vsTarget, Math.Min(0, (f.TechLevelFt - f.AltFt) * 2));
                 // Not below 10,000 ft until slowed to 250 kt (14 CFR 91.117(a)): level off at 10,000 if need be.
                 if (f.Ias > 252 && f.AltFt > 9900 && f.AltFt < 12000) vsTarget = Math.Max(vsTarget, Math.Clamp((10000 - f.AltFt) * 1.5, -1500, 0));
                 f.Vs += Math.Clamp(vsTarget - f.Vs, -500 * dt, 500 * dt);
@@ -8600,7 +8676,7 @@ public sealed partial class TrafficWorld
                 f.MaxKt = 30;
                 MoveAir(f, dt);
                 StartRollout(f);
-                Log($"{f.Callsign}: landed runway {rwy.Ident}{(f.Spot is not null ? ", taxiing to " + f.Spot.Label : "")}{PredictionReport(f)}{ChecksReport(f)}{LandingGapReport(f)}{SlotReport(f)}{f.ExitNote}");
+                Log($"{f.Callsign}: landed runway {rwy.Ident}{(f.Spot is not null ? ", taxiing to " + f.Spot.Label : "")}{PredictionReport(f)}{ChecksReport(f)}{LandingGapReport(f)}{SlotReport(f)}{f.ExitNote}{(f.LearnedCount > 0 ? $"; {f.LearnedCount} learned decision{(f.LearnedCount == 1 ? "" : "s")}" : "")}");
                 return;
             }
         }

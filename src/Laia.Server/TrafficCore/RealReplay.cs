@@ -132,6 +132,8 @@ public static class RealReplay
         public double RealMin = double.NaN, LaiaMin = double.NaN;
         /// <summary>LAIA's ground speed against the real one at 30, 20 and 10 nm from the threshold (median size and sign, kt).</summary>
         public double SpeedErr = double.NaN, SpeedBias = double.NaN;
+        /// <summary>LAIA's altitude against the real one at 30, 20 and 10 nm (median size and sign, ft).</summary>
+        public double AltErr = double.NaN, AltBias = double.NaN;
         /// <summary>Loops and unrealistic turns flown (the goal is none), and the first few.</summary>
         public int Unrealistic;
         public List<string> UnrealisticLines = new();
@@ -141,7 +143,7 @@ public static class RealReplay
         public string Line() =>
             $"{Airport} {Window}: {Landed} of {Scored} real arrivals flown to the runway (of {Spawned} brought in) — landing order as real {Pct(OrderSame)}, " +
             $"landing time ±{TimeErr:0} s ({Sg(TimeBias, "0")} s on average), track miles {Sg(MilesDiff, "0.0")} nm against the real ones, path {PathNm:0.0} nm from the real one; " +
-            $"{RealMin:0} min from coming in to landing against LAIA's {LaiaMin:0}; speeds at 30/20/10 nm ±{SpeedErr:0} kt ({Sg(SpeedBias, "0")} kt on average); " +
+            $"{RealMin:0} min from coming in to landing against LAIA's {LaiaMin:0}; speeds at 30/20/10 nm ±{SpeedErr:0} kt ({Sg(SpeedBias, "0")} kt on average); heights ±{AltErr:0} ft ({Sg(AltBias, "0")} ft); " +
             $"per 10 landings — {string.Join(", ", Per10.Select(kv => $"{kv.Key} {kv.Value:0.0}"))}" +
             (Refused.Count > 0 ? $"; routes refused for: {string.Join(", ", Refused.OrderByDescending(kv => kv.Value).Take(4).Select(kv => $"{kv.Key} ({kv.Value})"))}" : "");
         private static string Pct(double x) => double.IsNaN(x) ? "–" : $"{100 * x:0}%";
@@ -156,7 +158,7 @@ public static class RealReplay
     /// the real ones.
     /// </summary>
     public static Score Replay(AirportModel apt, AirportProfile? learned, Wind wind, IReadOnlyList<RealArrival> real, double winStart, double winEnd,
-        IFlightSource source, Action<string>? log = null, Func<bool>? keepGoing = null, RouteModel? model = null, AtcModel? atc = null)
+        IFlightSource source, Action<string>? log = null, Func<bool>? keepGoing = null, RouteModel? model = null, AtcModel? atc = null, TechniqueModel? tech = null)
     {
         var score = new Score { Airport = apt.Icao, Window = $"{DateTimeOffset.FromUnixTimeSeconds((long)winStart):yyyy.MM.dd HH}Z" };
         var bring = real.Where(a => a.ThrT >= winStart - 1200 && a.ThrT < winEnd + 1200 && apt.Ends.Any(e => e.Ident == a.Runway)).OrderBy(a => a.EntryT).ToList();
@@ -167,6 +169,7 @@ public static class RealReplay
         w = new TrafficWorld(apt, source, seed: 11)
         {
             Automatic = false, GenericTraffic = false, HoldRunways = false, Wind = wind, Learned = learned, LearnedRoutes = model,
+            Tech = tech,
             Atc = atc, AtcAirport = atc is not null && atc.KnowsAirport(apt.Icao) ? apt.Icao : "general",
             Log = l => { if (lines.Count < 50000) lines.Add($"{w!.Time,6:0} {l}"); log?.Invoke(l); },
         };
@@ -181,6 +184,7 @@ public static class RealReplay
         var prevAlong = new Dictionary<Flight, double>();
         // Ground speed as each first came within 30, 20 and 10 nm of its runway's threshold.
         var gsAt = new Dictionary<Flight, double[]>();
+        var altAt = new Dictionary<Flight, double[]>();
         var end = winEnd + 2400 - t0;
         var n = 0;
         while (w.Time < end)
@@ -207,6 +211,8 @@ public static class RealReplay
                 var g3 = gsAt.TryGetValue(f, out var gv) ? gv : gsAt[f] = new[] { double.NaN, double.NaN, double.NaN };
                 var dThr = (f.Pos - f.Rwy.Threshold).Length / Geo2.MPerNm;
                 for (var k = 0; k < 3; k++) if (double.IsNaN(g3[k]) && dThr <= SpeedMarks[k]) g3[k] = f.Gs;
+                var a3 = altAt.TryGetValue(f, out var av) ? av : altAt[f] = new[] { double.NaN, double.NaN, double.NaN };
+                for (var k = 0; k < 3; k++) if (double.IsNaN(a3[k]) && dThr <= SpeedMarks[k]) a3[k] = f.AltFt;
                 var al = f.Rwy.Along(f.Pos);
                 if (prevAlong.TryGetValue(f, out var pa) && pa < 0 && al >= 0 && Math.Abs(f.Rwy.Offset(f.Pos)) < 400 && f.AltFt - f.Rwy.ElevationFt < 500)
                 {
@@ -247,6 +253,15 @@ public static class RealReplay
                 for (var k = 0; k < 3; k++) if (!double.IsNaN(mine[k]) && !double.IsNaN(real3[k])) sp.Add(mine[k] - real3[k]);
             }
             score.SpeedErr = Median(sp.Select(Math.Abs));
+            var al = new List<double>();
+            foreach (var (f, a) in landed)
+            {
+                if (!altAt.TryGetValue(f, out var mine)) continue;
+                var real3 = RealAlt(apt, a);
+                for (var k = 0; k < 3; k++) if (!double.IsNaN(mine[k]) && !double.IsNaN(real3[k])) al.Add(mine[k] - real3[k]);
+            }
+            score.AltErr = Median(al.Select(Math.Abs));
+            score.AltBias = Median(al);
             score.SpeedBias = Median(sp);
             score.RealMin = Median(landed.Select(kv => (kv.Value.ThrT - kv.Value.EntryT) / 60));
             score.LaiaMin = Median(landed.Select(kv => (cross[kv.Key] + t0 - kv.Value.EntryT) / 60));
@@ -275,6 +290,22 @@ public static class RealReplay
         score.Unrealistic = bad.Count;
         score.UnrealisticLines.AddRange(bad.Take(5).Select(l => l.Trim()));
         return score;
+    }
+
+    /// <summary>A real arrival's altitude (ft) as it first came within 30, 20 and 10 nm of its threshold.</summary>
+    public static double[] RealAlt(AirportModel apt, RealArrival a)
+    {
+        var res = new[] { double.NaN, double.NaN, double.NaN };
+        var e = apt.Ends.FirstOrDefault(x => x.Ident == a.Runway);
+        if (e is null) return res;
+        for (var k = 0; k < 3; k++)
+            foreach (var p in a.Pts)
+            {
+                if ((apt.Map.ToXY(p.Lat, p.Lon) - e.Threshold).Length / Geo2.MPerNm > SpeedMarks[k]) continue;
+                if (p.AltFt is { } al) res[k] = al;
+                break;
+            }
+        return res;
     }
 
     /// <summary>Distances (nm from the threshold) where speeds are compared.</summary>

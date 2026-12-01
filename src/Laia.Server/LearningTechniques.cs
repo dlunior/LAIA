@@ -73,6 +73,16 @@ public sealed partial class LearningService
         if (TechniqueModel.Load(Path.Combine(ModelDir, "techniques.json")) is { } m)
         {
             _tech = m;
+            try
+            {
+                var ap = Path.Combine(ModelDir, "techniques-approved.json");
+                if (File.Exists(ap))
+                {
+                    using var d = JsonDocument.Parse(File.ReadAllText(ap));
+                    _techOkFor = d.RootElement.GetProperty("model").GetString() ?? ""; _techOk = d.RootElement.GetProperty("ok").GetBoolean();
+                }
+            }
+            catch { }
             log.LogInformation("Techniques {id} loaded (trained {t}): {kinds}", m.Id, m.Trained,
                 string.Join(", ", m.Kinds.Select(k => $"{k} {(double.IsNaN(m.Auc(k)) ? "?" : (100 * m.Auc(k)).ToString("0") + "%")}")));
         }
@@ -97,5 +107,44 @@ public sealed partial class LearningService
         if (code != 0 || TechniqueModel.Load(tmpOut) is null) { log.LogInformation("Techniques: training didn't finish (code {code}: {last})", code, last); return; }
         File.Move(tmpOut, outPath, true);
         LoadTechniques();
+    }
+
+    private static bool _techOk;
+    private static string _techOkFor = "";
+    /// <summary>The learned techniques, once they've beaten the rules across the hubs on the scoreboard; null before.</summary>
+    public static TechniqueModel? TechniquesInUse => _techOk && _tech is { } m && m.Id == _techOkFor ? m : null;
+
+    /// <summary>
+    /// The learned techniques are used at every airport (they're techniques, not one airport's habits) once, over the
+    /// same held-back hours at all the hubs scored (10 or more), the heights at 30/20/10 nm are closer to the real ones
+    /// than the rules' (by 25 ft or more in the median), with no more loops or unrealistic turns, go-arounds or
+    /// break-offs (0.3 per 10 landings) and landing times no worse (10 %).
+    /// </summary>
+    private void DecideTechniques(string ver, TechniqueModel m)
+    {
+        try
+        {
+            var all = Directory.GetFiles(ScoreDir, "*.json").SelectMany(f => JsonSerializer.Deserialize<List<ScoreRec>>(File.ReadAllText(f), Json) ?? new()).Where(r => r.Version == ver).ToList();
+            var rules = all.Where(r => r.Variant == "rules").ToList();
+            var tech = all.Where(r => r.Variant == $"learned techniques {m.Id}").ToList();
+            var both = tech.Select(t => t.Airport + t.Window).Intersect(rules.Select(r => r.Airport + r.Window)).ToHashSet();
+            rules = rules.Where(r => both.Contains(r.Airport + r.Window)).ToList(); tech = tech.Where(r => both.Contains(r.Airport + r.Window)).ToList();
+            if (tech.Count < 10) return;
+            double Per(List<ScoreRec> l, string k) => Med(l.Select(r => r.Per10.GetValueOrDefault(k)));
+            double Ev(List<ScoreRec> l) => Med(l.Select(r => r.Per10.GetValueOrDefault("go-arounds") + r.Per10.GetValueOrDefault("break-offs")));
+            var aR = Med(rules.Select(r => r.AltErr)); var aT = Med(tech.Select(r => r.AltErr));
+            var tR = Med(rules.Select(r => r.TimeErr)); var tT = Med(tech.Select(r => r.TimeErr));
+            var uR = Per(rules, "loops and unrealistic turns"); var uT = Per(tech, "loops and unrealistic turns");
+            var why = new List<string>();
+            if (!(aT <= aR - 25)) why.Add($"heights ±{aT:0} ft against the rules' ±{aR:0}");
+            if (uT > uR + 0.3) why.Add($"loops and unrealistic turns {uT:0.0} per 10 against {uR:0.0}");
+            if (Ev(tech) > Ev(rules) + 0.3) why.Add($"go-arounds and break-offs {Ev(tech):0.0} per 10 against {Ev(rules):0.0}");
+            if (tT > tR * 1.1 + 5) why.Add($"landing times ±{tT:0} s against ±{tR:0}");
+            _techOk = why.Count == 0; _techOkFor = m.Id;
+            log.LogInformation("Learned techniques ({id}) over {n} airport-hours: heights at 30/20/10 nm ±{aT:0} ft (the rules ±{aR:0}), landing times ±{tT:0} s ({tR:0}), loops and unrealistic turns {uT:0.0} per 10 ({uR:0.0}) — {verdict}",
+                m.Id, tech.Count, aT, aR, tT, tR, uT, uR, _techOk ? "USED at every airport" : "not used yet: " + string.Join("; ", why));
+            File.WriteAllText(Path.Combine(ModelDir, "techniques-approved.json"), JsonSerializer.Serialize(new { model = m.Id, ok = _techOk, version = ver }));
+        }
+        catch (Exception ex) { log.LogInformation("Learned techniques: not decided ({msg})", ex.Message); }
     }
 }

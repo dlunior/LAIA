@@ -130,20 +130,24 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
         var ver = typeof(LearningService).Assembly.GetName().Version?.ToString(3) ?? "?";
         var results = new List<ScoreRec>();
         RouteModel? model = null;
-        var variants = new List<(string name, RouteModel? m, AtcModel? atc)> { ("rules", null, null) };
-        if (model is not null) variants.Add(($"model {model.Id}", model, null));
+        var variants = new List<(string name, RouteModel? m, AtcModel? atc, TechniqueModel? tech)> { ("rules", null, null, null) };
+        if (model is not null) variants.Add(($"model {model.Id}", model, null, null));
         var atcModel = _atc;
-        if (atcModel is not null) variants.Add(($"learned ATC {atcModel.Id}", null, atcModel));
+        if (atcModel is not null) variants.Add(($"learned ATC {atcModel.Id}", null, atcModel, null));
+        // Step 7 stage 3: the same hours flown with the learned techniques (descents and climbs stopped as real
+        // controllers would) — used everywhere once they beat the rules across the hubs.
+        var techModel = _tech;
+        if (techModel is not null) variants.Add(($"learned techniques {techModel.Id}", null, null, techModel));
         foreach (var icao in have)
         {
             ct.ThrowIfCancellationRequested();
             var file = Path.Combine(ScoreDir, icao + ".json");
             var past = File.Exists(file) ? JsonSerializer.Deserialize<List<ScoreRec>>(await File.ReadAllTextAsync(file, ct), Json) ?? new() : new();
             foreach (var r in past) if (r.Variant.Length == 0) r.Variant = "rules";
-            foreach (var (vname, vm, va) in variants)
+            foreach (var (vname, vm, va, vt) in variants)
             {
                 if (past.Any(r => r.Version == ver && r.Variant == vname)) { if (vname == "rules") results.AddRange(past.Where(r => r.Version == ver && r.Variant == vname)); continue; }
-                var mine = await ScoreAirport(icao, ver, vname, vm, va, ct);
+                var mine = await ScoreAirport(icao, ver, vname, vm, va, ct, vt);
                 if (mine.Count == 0) continue;
                 past.AddRange(mine);
                 Directory.CreateDirectory(ScoreDir);
@@ -172,6 +176,7 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
             lock (_mgate) { use = _atcApproved.Where(kv => kv.Key != "general" && kv.Value.Ok && kv.Value.Model == atcModel.Id).Select(kv => kv.Key).OrderBy(x => x).ToList(); gen = _atcApproved.TryGetValue("general", out var g) ? (g.Ok ? "used" : "not used") + " (" + g.Why + ")" : "not decided yet"; }
             log.LogInformation("Learned ATC ({id}): used at {n} hub(s) where it beat the rules{list}; at every other airport: {gen}", atcModel.Id, use.Count, use.Count > 0 ? ": " + string.Join(" ", use) : "", gen);
         }
+        if (techModel is not null) DecideTechniques(ver, techModel);
         if (results.Count > 0)
         {
             var allPast = Directory.Exists(ScoreDir)
@@ -595,6 +600,8 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
         public Dictionary<string, double> Per10 { get; set; } = new();
         /// <summary>Ground speed against the real one at 30/20/10 nm (median size, kt; from 0.1.334).</summary>
         public double SpeedErr { get; set; } = double.NaN;
+        /// <summary>Altitude against the real one at 30/20/10 nm (median size, ft; from 0.1.347).</summary>
+        public double AltErr { get; set; } = double.NaN;
         public string Line { get; set; } = "";
         public DateTime At { get; set; }
     }
@@ -622,7 +629,7 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
         catch { }
     }
 
-    private async Task<List<ScoreRec>> ScoreAirport(string icao, string ver, string variant, RouteModel? model, AtcModel? atc, CancellationToken ct)
+    private async Task<List<ScoreRec>> ScoreAirport(string icao, string ver, string variant, RouteModel? model, AtcModel? atc, CancellationToken ct, TechniqueModel? tech = null)
     {
         var dayFiles = Directory.Exists(Path.Combine(DataDir, icao))
             ? Directory.GetFiles(Path.Combine(DataDir, icao), "*.json.gz").Select(f => Path.GetFileName(f)[..^".json.gz".Length]).OrderByDescending(d => d, StringComparer.Ordinal).ToList()
@@ -659,14 +666,14 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
             var score = await Task.Run(() =>
             {
                 Thread.CurrentThread.Priority = ThreadPriority.Lowest;
-                return RealReplay.Replay(apt2, prof, wind, arr, start, start + 3600, new ReplaySource(), keepGoing: () => !ct.IsCancellationRequested, model: model, atc: atc);
+                return RealReplay.Replay(apt2, prof, wind, arr, start, start + 3600, new ReplaySource(), keepGoing: () => !ct.IsCancellationRequested, model: model, atc: atc, tech: tech);
             }, ct);
             ct.ThrowIfCancellationRequested();
             WriteUnrealistic(icao, ver, variant, score.Window);
             var rec = new ScoreRec
             {
                 Version = ver, Variant = variant, Airport = icao, Day = day, Window = score.Window, Scored = score.Scored, Landed = score.Landed, Order = score.OrderSame,
-                TimeErr = score.TimeErr, TimeBias = score.TimeBias, Miles = score.MilesDiff, PathNm = score.PathNm, Per10 = score.Per10, SpeedErr = score.SpeedErr,
+                TimeErr = score.TimeErr, TimeBias = score.TimeBias, Miles = score.MilesDiff, PathNm = score.PathNm, Per10 = score.Per10, SpeedErr = score.SpeedErr, AltErr = score.AltErr,
                 Line = score.Line() + $" (wind {wind.FromDeg:000}/{wind.Kt:0}; {sw.Elapsed.TotalSeconds:0} s to run)" + (score.Worst.Count > 0 ? "; furthest out: " + string.Join("; ", score.Worst) : "")
                        + (score.UnrealisticLines.Count > 0 ? "; UNREALISTIC: " + string.Join(" | ", score.UnrealisticLines) : ""),
                 At = DateTime.UtcNow,
@@ -684,7 +691,7 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
 
     private static string Summary(List<ScoreRec> rs) =>
         $"landing order as real {100 * Med(rs.Select(r => r.Order)):0}%, landing time ±{Med(rs.Select(r => r.TimeErr)):0} s, track miles {RealReplay.Score.Sg(Med(rs.Select(r => r.Miles)), "0.0")} nm, " +
-        $"path {Med(rs.Select(r => r.PathNm)):0.0} nm from the real one, speeds ±{Med(rs.Select(r => r.SpeedErr)):0} kt at 30/20/10 nm, flown to the runway {100.0 * rs.Sum(r => r.Landed) / Math.Max(1, rs.Sum(r => r.Scored)):0}%; per 10 landings " +
+        $"path {Med(rs.Select(r => r.PathNm)):0.0} nm from the real one, speeds ±{Med(rs.Select(r => r.SpeedErr)):0} kt and heights ±{Med(rs.Select(r => r.AltErr)):0} ft at 30/20/10 nm, flown to the runway {100.0 * rs.Sum(r => r.Landed) / Math.Max(1, rs.Sum(r => r.Scored)):0}%; per 10 landings " +
         string.Join(", ", new[] { "loops and unrealistic turns", "go-arounds", "break-offs", "vectors", "routes refused", "separation warnings" }.Select(k => $"{k} {Med(rs.Select(r => r.Per10.GetValueOrDefault(k, double.NaN))):0.0}"));
 
     private static string Compare(List<ScoreRec> before, List<ScoreRec> now)

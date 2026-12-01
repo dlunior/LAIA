@@ -490,7 +490,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             s.LowWeather = w.LowWeather; s.SafetyLogic = w.SafetyLogic; s.LiveLanding = w.LiveLanding; s.LiveDeparting = w.LiveDeparting;
             s.WeekMinute = w.WeekMinute;
             s.LearnedRoutes = w.LearnedRoutes;
-            s.Atc = w.Atc; s.AtcAirport = w.AtcAirport;
+            s.Atc = w.Atc; s.AtcAirport = w.AtcAirport; s.Tech = w.Tech;
             s.Level = TrafficLevel.Peak;
             _shadowStartWeek = w.WeekMinute; _shadowStartedAt = DateTime.UtcNow.Ticks;
             _shadow = s;
@@ -1523,6 +1523,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                         w.LearnedRoutes = LearningService.ModelFor(w.Apt.Icao);
                         // The controller's techniques learned at the hubs (Release 4b), where they beat the rules.
                         w.Atc = LearningService.AtcFor(w.Apt.Icao);
+                        w.Tech = LearningService.TechniquesInUse;
                         w.AtcAirport = w.Atc is { } atcm && atcm.KnowsAirport(w.Apt.Icao) ? w.Apt.Icao : "general";
                         if (live)
                         {
