@@ -2317,6 +2317,77 @@ Console.WriteLine("== Vectors to final without a zigzag (MCO GRNCH5 for 36L: DOR
     Check(!zig, "no cutting in towards the final and back out again");
 }
 
+Console.WriteLine("== Flown and recorded tracks judged against real traffic (user, 30 Nov: \"track recording need to be part of evals always going forward\")");
+{
+    var apt = new AirportModel(TestAirport.Build(false));
+    var rwy = apt.Ends.First(e => e.Ident == "27");
+    var nm = Geo2.MPerNm;
+    var left = new V2(-rwy.Dir.Y, rwy.Dir.X);
+    V2 At(double outNm, double side) => rwy.Threshold - rwy.Dir * (outNm * nm) + left * (side * nm);
+    List<V2> Dense(params V2[] corners)
+    {
+        var l = new List<V2>();
+        for (var i = 0; i + 1 < corners.Length; i++)
+        {
+            var n = Math.Max(1, (int)((corners[i + 1] - corners[i]).Length / (0.3 * nm)));
+            for (var k = 0; k < n; k++) l.Add(corners[i] + (corners[i + 1] - corners[i]) * ((double)k / n));
+        }
+        l.Add(corners[^1]);
+        return l;
+    }
+    // Forty real arrivals: in from the north-east, a base about 18 nm out, the final.
+    var rng = new Random(5);
+    var real = new List<List<V2>>();
+    for (var k = 0; k < 40; k++)
+    {
+        double j() => rng.NextDouble() * 2 - 1;
+        real.Add(Dense(At(45 + j() * 3, 15 + j() * 2), At(18 + j(), 6 + j() * 0.7), At(14 + j() * 0.5, 0), At(0, 0)));
+    }
+    var refr = TrackReference.Build("arrival", "27", real, rwy.Threshold)!;
+    Console.WriteLine($"  real: {refr.N} arrivals, 98 in 100 turn {refr.TurnP98:0}° or less within 30 nm");
+    var clean = Dense(At(45, 15), At(18.3, 6.2), At(14, 0), At(0, 0));
+    var zig = Dense(At(45, 15), At(16, 8), At(25, 5.3), At(25, 2), At(15, 0), At(0, 0));   // in, back out, in (30 Nov, WYNDE3)
+    var stray = Dense(At(40, -14), At(16, -6), At(14, 0), At(0, 0));                          // the other side, where none flew
+    var jc = refr.Judge(clean, rwy.Threshold); var jz = refr.Judge(zig, rwy.Threshold); var js = refr.Judge(stray, rwy.Threshold);
+    Console.WriteLine($"  clean: {(jc.Count == 0 ? "nothing" : string.Join("; ", jc))}");
+    Console.WriteLine($"  zigzag: {string.Join("; ", jz)}");
+    Console.WriteLine($"  other side: {string.Join("; ", js)}");
+    Check(jc.Count == 0, "a way in like real traffic's is not flagged");
+    Check(jz.Any(x => x.StartsWith("crooked")), "in, back out and in again is flagged as crooked");
+    Check(js.Any(x => x.StartsWith("strayed")), "a way in where no real traffic flies is flagged as strayed");
+
+    // The recording, read back: a world that knows those real tracks, a file of 5-second frames as LAIA writes them.
+    var prof = new AirportProfile { Icao = "TEST", Version = AirportProfile.CurrentVersion, Day = "test days" };
+    foreach (var t in real)
+        prof.Samples.Add(new AirportProfile.SampleTrack { Kind = "arrival", Runway = "27",
+            Points = t.Where((_, i) => i % 3 == 0).Select(q => { var (la, lo) = apt.Map.ToLatLon(q); return new[] { la, lo, 3000.0, 0 }; }).ToList() });
+    var world = new TrafficWorld(apt, new TestSource(), seed: 3) { Learned = prof };
+    var dir = Path.Combine(Path.GetTempPath(), "laia-rec-" + Guid.NewGuid().ToString("N")[..8]);
+    Directory.CreateDirectory(dir);
+    var file = Path.Combine(dir, "tracks-20261201-03.jsonl");
+    using (var wr = new StreamWriter(file))
+    {
+        void Fly(string cs, List<V2> path, double t0)
+        {
+            // About 250 kt: a point every 0.35 nm, 5 s apart; down to the runway at the end.
+            var pts = TrackShape.Resample(path, 0.35);
+            for (var i = 0; i < pts.Count; i++)
+            {
+                var (la, lo) = apt.Map.ToLatLon(pts[i]);
+                var alt = 33 + 9000.0 * (pts.Count - 1 - i) / pts.Count + (i == pts.Count - 1 ? 60 : 0);
+                wr.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { t = t0 + 5 * i, w = "TEST", f = new[] { new object[] { cs, "B738", "arrival", la, lo, Math.Round(alt), 250, 270, "arriving", "27", 0, "" } } }));
+            }
+        }
+        Fly("GOOD1", clean, 1_800_000_000);
+        Fly("ZIG1", zig, 1_800_000_000);
+    }
+    var found = RecordedCheck.Run(new[] { file }, icao => icao == "TEST" ? world : null);
+    foreach (var l in found) Console.WriteLine("  recorded: " + l);
+    Check(found.Count == 1 && found[0].Contains("ZIG1") && found[0].Contains("crooked"), "the recording read back: the zigzag flagged, the clean one not");
+    Check(RecordedCheck.Run(new[] { file }, icao => icao == "TEST" ? world : null).Count == 0, "and each flight judged once");
+    try { Directory.Delete(dir, true); } catch { }
+}
+
 Console.WriteLine("== Vectors from outside a learned base turn beyond 16 nm: never in, then back out (KORD WYNDE3 after FIYER, 30 Nov)");
 {
     var apt = new AirportModel(TestAirport.Build(false));

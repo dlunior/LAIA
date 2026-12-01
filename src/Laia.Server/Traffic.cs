@@ -814,6 +814,10 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
 
     private readonly HashSet<TrafficWorld> _recorded = new();
 
+    private readonly Dictionary<string, TrafficWorld> _shapeWorlds = new();
+
+    private DateTime _lastRecordedCheck = DateTime.UtcNow.AddMinutes(-15);   // the first look 5 minutes in
+
     private IEnumerable<TrafficWorld> Worlds()
     {
         if (_world is not null) yield return _world;
@@ -1599,6 +1603,30 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                             w.Log = s => { inner?.Invoke(s); TrackRecorder.Instance.Event(ww, s); };
                         }
                         TrackRecorder.Instance.Frame(Worlds().Where(w => w != _testWorld && !_retiring.Contains(w)));
+                        // The recording read back and judged against real traffic (RecordedCheck), every 20 minutes.
+                        foreach (var w in Worlds()) if (w != _testWorld) _shapeWorlds[w.Apt.Icao] = w;
+                        if (DateTime.UtcNow - _lastRecordedCheck > TimeSpan.FromMinutes(20))
+                        {
+                            _lastRecordedCheck = DateTime.UtcNow;
+                            var byIcao = new Dictionary<string, TrafficWorld>(_shapeWorlds);
+                            _ = Task.Run(() =>
+                            {
+                                try
+                                {
+                                    Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                                    var files = TrackRecorder.Files().Select(f => f.name).Where(n => n.StartsWith("tracks-")).OrderBy(n => n, StringComparer.Ordinal).TakeLast(3)
+                                        .Select(n => Path.Combine(TrackRecorder.Dir, n)).ToList();
+                                    var found = RecordedCheck.Run(files, icao => byIcao.GetValueOrDefault(icao));
+                                    foreach (var l in found) log.LogInformation("Recorded track: {line}", l);
+                                    if (found.Count > 0)
+                                    {
+                                        Directory.CreateDirectory(Paths.LogsDir);
+                                        File.AppendAllText(Path.Combine(Paths.LogsDir, $"recorded-check-{DateTime.Now:yyyy-MM-dd}.txt"), string.Join("\n", found) + "\n");
+                                    }
+                                }
+                                catch (Exception ex) { log.LogInformation("Recorded-track check failed: {msg}", ex.Message); }
+                            });
+                        }
                     }
                     try { SelfTestStep(); } catch (Exception ex) { log.LogInformation("Self-test stopped: {msg}", ex.Message); _shadow = null; _shadowDoneFor = _shadowKey; }
                     _stampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

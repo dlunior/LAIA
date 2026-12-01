@@ -2236,14 +2236,30 @@ public sealed partial class TrafficWorld
     /// </summary>
     private void WatchFlown(Flight f)
     {
-        if (f.OnGround || f.Done || f.Kind is not ("arrival" or "departure") || f.AglFt(Apt.ElevationFt) < 300) { if (f.OnGround) { f.Flown.Clear(); f.FlownOnFinal = false; } return; }
+        if (f.OnGround || f.Done || f.Kind is not ("arrival" or "departure") || f.AglFt(Apt.ElevationFt) < 300)
+        {
+            // Landed (or nearly): the way in judged against real arrivals to the runway, before the track is let go.
+            if (f.Kind == "arrival" && f.Flown.Count > 20 && f.AglFt(Apt.ElevationFt) < 300) JudgeShape(f);
+            if (f.OnGround) { f.Flown.Clear(); f.FlownOnFinal = false; }
+            return;
+        }
         if (f.Flown.Count > 0 && Time - f.Flown[^1].t < 5) return;
         if (f.Flown.Count > 0 && (f.GoAroundCount > 0 && f.FlownFaults.Add($"_reset_ga{f.GoAroundCount}") || f.BreakOffs > 0 && f.FlownFaults.Add($"_reset_bo{f.BreakOffs}")))
         { f.Flown.Clear(); f.FlownOnFinal = false; f.FlownRearm = true; }
         var nm = Geo2.MPerNm;
         var cur = (t: Time, p: f.Pos, hdg: f.Heading, alt: f.AltFt);
+        void Fault(string kind, string what) => FlownFault(f, kind, what);
+        if (f.Flown.Count > 0) WatchFlownRules(f, cur, Fault);
+        f.Flown.Add(cur);
+        if (f.Flown.Count > 400) f.Flown.RemoveRange(0, f.Flown.Count - 400);
+        // A departure 30 nm out: its way out judged against real departures off the runway.
+        if (f.Kind == "departure" && f.Rwy is { } dr && (f.Pos - dr.Threshold).Length > TrackShape.RadiusNm * nm) JudgeShape(f);
+    }
+
+    private void FlownFault(Flight f, string kind, string what)
+    {
+        var nm = Geo2.MPerNm;
         var where = (f.Rwy is { } wr ? $"{(f.Pos - wr.Threshold).Length / nm:0} nm from {wr.Ident}" : $"{f.Pos.Length / nm:0} nm from {Apt.Icao}") + $" at {f.AltFt:N0} ft";
-        void Fault(string kind, string what)
         {
             if (!f.FlownFaults.Add(kind)) return;
             UnrealisticCount++;
@@ -2258,7 +2274,11 @@ public sealed partial class TrafficWorld
             while (AllUnrealistic.Count > 3000) AllUnrealistic.TryDequeue(out _);
             AllUnrealistic.Enqueue($"{Apt.Icao} {Time,6:0} {line}\n        route: {f.Route} (rwy {f.Rwy?.Ident} {f.Rwy?.Heading:000})\n        planned: {planned}\n        flown: {flown}\n        " + string.Join("\n        ", before));
         }
-        if (f.Flown.Count > 0)
+    }
+
+    private void WatchFlownRules(Flight f, (double t, V2 p, double hdg, double alt) cur, Action<string, string> Fault)
+    {
+        var nm = Geo2.MPerNm;
         {
             var last = f.Flown[^1];
             var dh = Geo2.Diff(last.hdg, cur.hdg);
@@ -2306,8 +2326,54 @@ public sealed partial class TrafficWorld
                     Fault("offfinal", $"turned off its final once established ({hd:0}° off the runway heading, {-along:0.0} nm out)");
             }
         }
-        f.Flown.Add(cur);
-        if (f.Flown.Count > 400) f.Flown.RemoveRange(0, f.Flown.Count - 400);
+    }
+
+    // Real traffic's shape to each runway (TrackShape), from the real tracks LAIA learned here; rebuilt when they change.
+    private AirportProfile? _shapeFor;
+    private readonly Dictionary<string, TrackReference?> _shapeRef = new();
+    public int ShapeJudged { get; private set; }
+
+    public TrackReference? ShapeReference(string kind, RunwayEnd rwy)
+    {
+        var prof = Learned;
+        if (prof is null) return null;
+        var key = kind + "|" + rwy.Ident;
+        lock (_shapeRef)
+        {
+            if (!ReferenceEquals(_shapeFor, prof)) { _shapeRef.Clear(); _shapeFor = prof; }
+            if (_shapeRef.TryGetValue(key, out var hit)) return hit;
+        }
+        TrackReference? res = null;
+        try
+        {
+            List<IReadOnlyList<V2>> Real(Func<string, bool> ok) => prof.Samples.Where(x => x.Kind == kind && ok(x.Runway))
+                .Select(x => (IReadOnlyList<V2>)x.Points.Where(q => q.Length >= 2).Select(q => Apt.Map.ToXY(q[0], q[1])).ToList()).ToList();
+            res = TrackReference.Build(kind, rwy.Ident, Real(x => x == rwy.Ident), rwy.Threshold);
+            if (res is null)
+            {
+                // Too few to that runway alone: the runways of its flow (parallels) — the same way in or out.
+                var flow = Apt.Ends.Where(e => Math.Abs(Geo2.Diff(e.Heading, rwy.Heading)) < 30).Select(e => e.Ident).ToHashSet();
+                res = TrackReference.Build(kind, string.Join("/", flow.OrderBy(x => x)), Real(flow.Contains), rwy.Threshold);
+            }
+        }
+        catch { res = null; }
+        lock (_shapeRef) _shapeRef[key] = res;
+        return res;
+    }
+
+    /// <summary>The whole way in (or out) flown, judged against real traffic to (or from) that runway — once a flight.</summary>
+    private void JudgeShape(Flight f)
+    {
+        if (f.Rwy is not { } rwy || f.FlownFaults.Contains("_shape")) return;
+        f.FlownFaults.Add("_shape");
+        // After a go-around or a break-off the way back round is its own circuit (the loop rule watches that).
+        if (f.WentAround || f.GoAroundCount > 0 || f.BreakOffs > 0) return;
+        if (ShapeReference(f.Kind, rwy) is not { } refr) return;
+        ShapeJudged++;
+        var pts = f.Flown.Select(q => q.p).ToList();
+        if (f.Kind == "arrival") pts.Add(f.Pos);
+        foreach (var fault in refr.Judge(pts, rwy.Threshold))
+            FlownFault(f, fault.StartsWith("crooked") ? "crooked" : "strayed", fault);
     }
 
     private void RecordTrail(Flight f)
