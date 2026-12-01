@@ -228,6 +228,7 @@ public sealed class Flight
     public int LearnedCount;
     public bool FlownRearm;
     public string CrossNote = "";
+    public double LinedUpWaitAt = -999;
     public double CrossNoteT = double.MaxValue;
     public double AtcSlowShapeFor = double.NaN;
     public bool Frozen;
@@ -1164,6 +1165,7 @@ public sealed partial class TrafficWorld
         // downwind take the stagger from far out, as for any slot.
         var placedAll = new List<(RunwayEnd end, double slot, Flight f)>();
         _userAheadSlot = double.NaN; _userNoneAhead = false;
+        UpdateCrossWindows();
         foreach (var g in sequenced.GroupBy(f => f.Rwy!.Runway).OrderByDescending(g => UserArr is not null && g.Contains(UserArr)).ThenByDescending(g => g.Count()).ThenBy(g => g.Key))
         {
             var i = 0;
@@ -1258,6 +1260,16 @@ public sealed partial class TrafficWorld
                         Log($"{f.Callsign}: planned to land {slot - s0:0} s later on {f.Rwy.Ident}, after {after}");
                     }
                 }
+                // A gap for a departure waiting to go across this runway (30 Nov, KORD: AAL698 lined up on 22L for six
+                // minutes and more while the arrivals to the runways across it came in one after the other): the
+                // arrivals due in its window land after it, as a controller spaces the finals for a departure.
+                if (f != UserArr && f.Rwy is not null && slot - Time > 120)
+                    foreach (var (dcs, win) in _xWin)
+                    {
+                        if (win.depRwy is not { } dr || Crossing(dr, f.Rwy) is null || slot <= win.t0 - 5 || slot >= win.t1) continue;
+                        var was0 = slot; slot = win.t1 + 5;
+                        if (f.DepNote != "x" + dcs) { f.DepNote = "x" + dcs; Log($"{f.Callsign}: planned to land {slot - was0:0} s later on {f.Rwy.Ident}, leaving a gap for {dcs} departing {dr.Ident} across it"); }
+                    }
                 var outNm = f.Path is null ? 0 : (f.ThrS - f.S) / Geo2.MPerNm;
                 // Left out further in too (overload, KATL 21 Nov on a stale ATIS: break-off after break-off close in):
                 // 15 minutes late down to 60 nm out, before it's in the sequence near the field, where the only tools
@@ -3376,7 +3388,9 @@ public sealed partial class TrafficWorld
             // as the departure goes through (24 Nov, test: UAL2717 through the intersection with AAL2736 1,250 m out).
             // 35 s to spare (28 Nov: 25 left AAL1284 through the intersection with SKW534 0.8 nm from the threshold —
             // the roll took 7 s longer than worked out).
-            var tPass = RollTime(f, x.Value.alongA - d.Along(f.Pos)) + 35 + extraSec;
+            // (30 Nov: the roll's time with a sixth more for a slow start, then 25 s — 35 flat kept O'Hare's 22L
+            // departures waiting minutes between the 27R and 28C arrivals.)
+            var tPass = RollTime(f, x.Value.alongA - d.Along(f.Pos)) * 1.15 + 25 + extraSec;
             foreach (var o in Flights)
             {
                 if (o == f || o.Done || o.Rwy is null || o.Rwy.Runway != end.Runway) continue;
@@ -5827,6 +5841,39 @@ public sealed partial class TrafficWorld
     /// weather is fair (3-9-4), else lining up after it (about 45 s) — then the roll until it's airborne and 6,000 ft
     /// down the runway (about 40 s for a jet, 3-10-3), and 10 s to spare: about 110 s (4 nm at 140 kt), or 150 s.
     /// </summary>
+    /// <summary>Departures waiting to go across arrivals on another runway: the window planned for each (from, to — when
+    /// arrivals to a runway crossing its own don't land), by callsign.</summary>
+    private readonly Dictionary<string, (double t0, double t1, RunwayEnd? depRwy)> _xWin = new();
+
+    /// <summary>
+    /// A departure held (holding short first in line, or lined up) more than a minute only by arrivals to a runway that
+    /// crosses its own gets a gap planned in those arrivals two and a half minutes ahead: from when the arrival before
+    /// it has rolled through the intersection to when it has rolled through it itself (its roll, 25 s to spare, and
+    /// lining up if it's still holding short). Dropped once it's rolling, or a minute after the window.
+    /// </summary>
+    private void UpdateCrossWindows()
+    {
+        foreach (var k in _xWin.Keys.ToList())
+        {
+            var d = Flights.FirstOrDefault(o => o.Callsign == k && !o.Done);
+            if (d is null || d.Phase is not ("holding short" or "lined up" or "lining up") || Time > _xWin[k].t1 + 60) _xWin.Remove(k);
+        }
+        foreach (var d in Flights)
+        {
+            if (d.Kind != "departure" || d.Done || d.Rwy is not { } dr || _xWin.ContainsKey(d.Callsign) || _xWin.Values.Any(w => w.depRwy?.Runway == dr.Runway)) continue;
+            var held = d.Phase == "lined up" ? Time - d.PhaseTime > 40 && !CrossingRunwayClearForTakeoff(d)
+                     : d.Phase == "holding short" && Time - d.PhaseTime > 60 && d.HoldWhy?.Contains("crossing runway") == true;
+            if (!held) continue;
+            var tPass = 0.0;
+            foreach (var e in Apt.Ends)
+                if (e.Runway != dr.Runway && Crossing(dr, e) is { } x) tPass = Math.Max(tPass, RollTime(d, Math.Max(0, x.alongA - dr.Along(d.Pos))));
+            var t0 = Time + 150;
+            var t1 = t0 + 30 + tPass + 25 + (d.Phase == "holding short" ? 35 : 5);
+            _xWin[d.Callsign] = (t0, t1, dr);
+            Log($"{d.Callsign}: waiting to depart {dr.Ident} across the arrivals to a crossing runway — a gap planned in them in 2.5 min ({t1 - t0:0} s)");
+        }
+    }
+
     private double DepartureGap(double occupancy) => SafetyLogic && !LowWeather ? Math.Max(occupancy, 45) + 40 + 10 : occupancy + 45 + 40 + 10;
 
     /// <summary>Departures for this runway still to go: taxiing, waiting at it, or due off the gate within 20 minutes.</summary>
@@ -7252,9 +7299,10 @@ public sealed partial class TrafficWorld
                 f.Lights = Nav | Beacon | Logo | Taxi | Strobes | Landing;
                 f.Timer -= dt;
                 if (f.Timer <= 0 && (f.Test || TakeoffAllowed(f))) StartTakeoff(f);
-                else if (f.Timer <= 0 && Time - f.PhaseTime > 45 && !f.LinedUpWaitLogged)
+                else if (f.Timer <= 0 && Time - f.PhaseTime > 45 && (!f.LinedUpWaitLogged || Time - f.LinedUpWaitAt > 90))
                 {
-                    f.LinedUpWaitLogged = true;
+                    // Again every 90 s while it waits (30 Nov: AAL698's one line said "wake, 5 s more", then nothing for six minutes).
+                    f.LinedUpWaitLogged = true; f.LinedUpWaitAt = Time;
                     var r = f.Rwy!.Runway;
                     var why = new List<string>();
                     if (UserOnRunway(r)) why.Add("you're on the runway");
