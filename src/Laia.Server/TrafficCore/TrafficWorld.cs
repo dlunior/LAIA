@@ -222,6 +222,7 @@ public sealed class Flight
     public readonly HashSet<string> FlownFaults = new();
     public bool FlownOnFinal;
     public int GoAroundCount;
+    public bool FlownRearm;
     public string CrossNote = "";
     public double CrossNoteT = double.MaxValue;
     public double AtcSlowShapeFor = double.NaN;
@@ -2153,7 +2154,7 @@ public sealed partial class TrafficWorld
         if (f.OnGround || f.Done || f.Kind is not ("arrival" or "departure") || f.AglFt(Apt.ElevationFt) < 300) { if (f.OnGround) { f.Flown.Clear(); f.FlownOnFinal = false; } return; }
         if (f.Flown.Count > 0 && Time - f.Flown[^1].t < 5) return;
         if (f.Flown.Count > 0 && (f.GoAroundCount > 0 && f.FlownFaults.Add($"_reset_ga{f.GoAroundCount}") || f.BreakOffs > 0 && f.FlownFaults.Add($"_reset_bo{f.BreakOffs}")))
-        { f.Flown.Clear(); f.FlownOnFinal = false; }
+        { f.Flown.Clear(); f.FlownOnFinal = false; f.FlownRearm = true; }
         var nm = Geo2.MPerNm;
         var cur = (t: Time, p: f.Pos, hdg: f.Heading, alt: f.AltFt);
         var where = (f.Rwy is { } wr ? $"{(f.Pos - wr.Threshold).Length / nm:0} nm from {wr.Ident}" : $"{f.Pos.Length / nm:0} nm from {Apt.Icao}") + $" at {f.AltFt:N0} ft";
@@ -2189,7 +2190,8 @@ public sealed partial class TrafficWorld
             for (var i = f.Flown.Count - 1; i > 0 && cur.t - f.Flown[i].t < 900; i--) sum += Geo2.Diff(f.Flown[i - 1].hdg, f.Flown[i].hdg);
             sum += dh;
             // After a go-around or a break-off the way back round to the final is one circuit (about 360°): more than that is a loop.
-            if (Math.Abs(sum) >= (f.WentAround || f.BreakOffs > 0 ? 420 : 330)) Fault("loop", $"a loop: turned {Math.Abs(sum):0}° {(sum > 0 ? "right" : "left")} within 15 minutes");
+            // A loop is a full circle: 360° the same way (a way in from the far side can turn 270–330° without one).
+            if (Math.Abs(sum) >= (f.WentAround || f.BreakOffs > 0 ? 450 : 360)) Fault("loop", $"a loop: turned {Math.Abs(sum):0}° {(sum > 0 ? "right" : "left")} within 15 minutes");
             // Crossing its own track (segments a minute or more old, within 2,000 ft).
             for (var i = 1; i < f.Flown.Count - 12; i++)
             {
@@ -2201,13 +2203,19 @@ public sealed partial class TrafficWorld
             {
                 var along = r.Along(f.Pos) / nm; var off = Math.Abs(r.Offset(f.Pos)) / nm;
                 var hd = Math.Abs(Geo2.Diff(r.Heading, f.Heading));
-                if (!f.FlownOnFinal && along is > -20 and < -0.5 && off < 0.3 && hd < 20)
+                // After a go-around or a break-off it counts as on its final again only once it's been away from it (more
+                // than 1.5 nm off) — it is still on the line as the break-off turn starts.
+                if (f.FlownRearm && off > 1.5) f.FlownRearm = false;
+                if (!f.FlownOnFinal && !f.FlownRearm && along is > -20 and < -0.5 && off < 0.3 && hd < 20)
                 {
                     f.FlownOnFinal = true;
                     // The heading it was intercepting on: as it came within 1 nm of the final's line (the last such sample).
                     var near = f.Flown.Where(q => cur.t - q.t <= 90 && Math.Abs(r.Offset(q.p)) / nm is > 0.3 and < 1.0).ToList();
                     var cut = near.Count > 0 ? Math.Abs(Geo2.Diff(r.Heading, near[^1].hdg)) : 0;
-                    if (cut > 45 && cut < 135) Fault("intercept", $"joined its final at {cut:0}° ({-along:0.0} nm out) — controllers give 30° at most");
+                    // A published approach's own join (an RNAV transition onto the final at its intermediate fix may be
+                    // designed at up to 90°) is the procedure; joins LAIA vectors are held to a controller's 30° (45 here).
+                    var published = !f.Route.Contains("vectors") && f.BreakOffs == 0 && f.GoAroundCount == 0;
+                    if (cut > 45 && cut < 135 && !published) Fault("intercept", $"joined its final at {cut:0}° ({-along:0.0} nm out) — controllers give 30° at most");
                 }
                 else if (f.FlownOnFinal && along < -0.3 && hd > 45 && !f.WentAround)
                     Fault("offfinal", $"turned off its final once established ({hd:0}° off the runway heading, {-along:0.0} nm out)");
@@ -6706,7 +6714,12 @@ public sealed partial class TrafficWorld
         if (Math.Abs(newNm - baseNm) < 0.3) return Math.Abs(wantNm - newNm) * 2 * nm / gs * Math.Sign(addSec);
         var left = new V2(-rwy.Dir.Y, rwy.Dir.X);
         var thr = rwy.Threshold;
-        var endOff = Math.Clamp((newNm - joinNm) * nm * tanI, 0.8 * nm, 4 * nm);
+        // The base leg keeps room for its two turns (onto the base, then onto the intercept) at about 200 kt — as the
+        // first build of the way in does (30 Nov: the end of the base moved out with the base turn until the base was
+        // 0.9 nm long, and the aircraft flew a mile wide of it).
+        var icptDeg = Math.Atan(tanI) * 180 / Math.PI;
+        var baseRoom = 1.45 * (1 + Math.Tan((90 - icptDeg) * Math.PI / 360)) * nm;
+        var endOff = Math.Clamp(Math.Min((newNm - joinNm) * nm * tanI, dw - baseRoom), 0.8 * nm, 4 * nm);
         var nA = thr + left * (side * dw) - rwy.Dir * (newNm * nm);
         var nB = thr + left * (side * endOff) - rwy.Dir * (newNm * nm);
         var pts = new List<V2> { f.Pos };

@@ -86,7 +86,11 @@ public static class TechniqueMiner
         for (var id = 0; id < flights.Count; id++)
         {
             var fl = flights[id];
-            var last = fl[^1]; var first = fl[0];
+            var last = fl[^1];
+            // A departure's first point in the air (its track often starts at the gate or on the taxiway).
+            var fa = fl.FindIndex(q => !double.IsNaN(q.Alt) && q.Alt - elev > 300);
+            if (fa > 0) { fl = fl.Skip(fa).ToList(); flights[id] = fl; if (fl.Count < 8) { kind[id] = "other"; continue; } }
+            var first = fl[0];
             var arr = apt.Ends.Where(e => (last.P - e.Threshold).Length < 3 * nm && last.Alt - e.ElevationFt < 1500 && Math.Abs(Geo2.Diff(e.Heading, last.Trk)) < 35)
                 .OrderBy(e => (last.P - e.Threshold).Length).FirstOrDefault();
             // Departures: first seen low near the airport and climbing (ADS-B often first shows them a few miles out, already
@@ -113,7 +117,7 @@ public static class TechniqueMiner
             if (byTime.TryGetValue((long)Math.Round(p.T / 10), out var now))
                 foreach (var (oid, o) in now)
                 {
-                    if (oid == id || double.IsNaN(o.Alt)) continue;
+                    if (oid == id || double.IsNaN(o.Alt) || o.Alt - elev < 200) continue;   // not traffic on the ground
                     var d = (o.P - p.P).Length / nm; var dz = o.Alt - p.Alt;
                     if (kind[oid] == "arrival" && o.P.Length / nm < 30) arrivals30++;
                     if (d < 5 && dz < 0 && dz > -3000) { below++; dzBelow = Math.Min(dzBelow, -dz); }

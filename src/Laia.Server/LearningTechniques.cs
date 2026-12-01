@@ -25,7 +25,7 @@ namespace Laia.Server;
 /// </summary>
 public sealed partial class LearningService
 {
-    private const string TechFormat = "tech2";
+    private const string TechFormat = "tech3";
 
     private async Task MineTechniques(List<string> hubs, CancellationToken ct)
     {
