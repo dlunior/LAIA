@@ -104,6 +104,9 @@ public sealed class Flight
     /// <summary>Seconds its current delay vectors add (cleared when its route is built again); the planner counts
     /// without them. Whether the runway planner has seen it yet.</summary>
     public double DetourSec;
+    /// <summary>The real arrival flow it belongs to (the 30° sector it comes from, AirportProfile.Sector), or null.</summary>
+    public int? FlowSector;
+    public double FlowHdg = double.NaN;   // the runway heading it was measured from
     public bool Planned;
     /// <summary>A lower level to keep 1,000 ft under another of this airport's arrivals en route (NaN when none), until when.</summary>
     public double SepCeiling = double.NaN, SepUntil;
@@ -4502,10 +4505,15 @@ public sealed partial class TrafficWorld
         var names = new List<string>();
         int starIdx0 = -1, starIdx1 = -1;
         var usedModel = false; var modelNote = "";
+        // A sector measured from another way of landing (the airport turned round) means nothing for this runway.
+        if (f.FlowSector is not null && !(Math.Abs(Geo2.Diff(f.FlowHdg, rwy.Heading)) < 30)) f.FlowSector = null;
+        f.FlowHdg = rwy.Heading;
+        _flowSector = f.FlowSector;
         if (from is { } start)
         {
             route.Add(start);
-            route.AddRange(Vectors(start, rwy, ShapeFor(rwy)));
+            _flowSector = f.FlowSector ??= EntrySector(rwy, new[] { start });
+            route.AddRange(Vectors(start, rwy, ShapeFor(rwy, sector: _flowSector)));
         }
         else
         {
@@ -4754,7 +4762,7 @@ public sealed partial class TrafficWorld
             // WYNDE3 22 nm beyond O'Hare, then reversed onto its downwind).
             if (realVec is null && starPts.Count >= 2 && rwy.Along(starPts[^1].P) > 0 && Math.Abs(rwy.Offset(starPts[^1].P)) > 1 * Geo2.MPerNm)
             {
-                var baseOut = ShapeFor(rwy).BaseNm * Geo2.MPerNm;
+                var baseOut = ShapeFor(rwy, sector: _flowSector).BaseNm * Geo2.MPerNm;
                 var cut = starPts.Count;
                 while (cut > 1)
                 {
@@ -4772,8 +4780,47 @@ public sealed partial class TrafficWorld
             // The STAR's restrictions, kept before the approach join trims the STAR (the joining fix keeps its restriction).
             altFixes.AddRange(starPts.Where(p => p.AltMinFt > 0 || p.AltMaxFt > 0 || p.SpeedKt is >= 100 and < 400));
             named.AddRange(starPts.Where(p => p.Fix.Length > 0));
+            // Its real flow: where its way in crosses 40 nm (from where it is, through its STAR).
+            {
+                var way = new List<V2> { f.Pos };
+                if (entry is { } enw) { way.Add(enw); way.AddRange(via); }
+                way.AddRange(starPts.Select(p => p.P));
+                _flowSector = f.FlowSector = EntrySector(rwy, way) ?? f.FlowSector;
+            }
             var (appName, appPts) = realVec is not null ? FinalFrom(rwy, starPts[^1].P) : ApproachPoints(rwy, starPts);
             if (usedModel) appName = appName.Replace("vectors as real traffic flies them (adsb.lol)", modelNote);
+            // The published way onto the final, judged against real traffic (TrackShape): where the airport's real arrivals
+            // don't fly it like that (1 Dec, KLAX: HLYWD1 into the RNAV 24R Y and the ILS 25L from the south-east, 3 to 13 nm
+            // from anywhere real arrivals flew; IRNMN2 vectored to MERCE, a 180° swing onto the final), vectors in its real
+            // flow's technique instead — when those judge better. The yardstick is the airport's own real tracks.
+            if (realVec is null && appPts.Count > 0 && starPts.Count > 0 && !appName.StartsWith("vectors to the ") && ShapeReference("arrival", rwy) is { } jref)
+            {
+                var nmJ = Geo2.MPerNm;
+                List<V2> Whole(IEnumerable<V2> app) => starPts.Select(p => p.P).Concat(app).Append(rwy.Threshold).ToList();
+                double Turn(List<V2> w) => TrackShape.Turning(TrackShape.Resample(TrackShape.Inside(w, rwy.Threshold, true)));
+                var pub = Whole(appPts.Select(p => p.P));
+                var pubF = jref.Judge(pub, rwy.Threshold);
+                if (pubF.Count > 0)
+                {
+                    var vecJ = Vectors(starPts[^1].P, rwy, ShapeFor(rwy, sector: _flowSector));
+                    if (vecJ.Count > 0)
+                    {
+                        var joinAlong = rwy.Along(vecJ[^1]);
+                        var alt = vecJ.Select(v => new AirPoint(v, "")).ToList();
+                        alt.AddRange(appPts.Where(q => rwy.Along(q.P) > joinAlong + 0.5 * nmJ && rwy.Along(q.P) < -MinFinalNm * nmJ && Math.Abs(rwy.Offset(q.P)) < 0.3 * nmJ));
+                        var altW = Whole(alt.Select(p => p.P));
+                        var altF = jref.Judge(altW, rwy.Threshold);
+                        if (altF.Count < pubF.Count || (altF.Count == pubF.Count && Turn(altW) < Turn(pub) - 45))
+                        {
+                            appName = $"vectors to the final, not the {appName} (real arrivals here don't fly that: {pubF[0].Split(" — ")[0]})";
+                            appPts = alt;
+                        }
+                    }
+                }
+            }
+            if (realVec is null && FlowFor(rwy, _flowSector) is { } flw && (appPts.Count == 0 || appName.StartsWith("vectors")))
+                appName += $" (as {flw.Count} real arrivals from the {Compass(Geo2.Norm(rwy.Heading + 180 + flw.SectorDeg))} were: joined about {flw.JoinP50:0} nm out" +
+                           (double.IsNaN(flw.BaseNm) ? "" : $", base {flw.BaseNm:0} nm, downwind {flw.DownwindNm:0.0} nm off") + ")";
             if (appName.Length > 0) names.Add(appName);
             if (entry is { } en1)
             {
@@ -4798,9 +4845,9 @@ public sealed partial class TrafficWorld
             route.AddRange(starPts.Select(p => p.P));
             speeds.AddRange(starPts.Select(p => p.SpeedKt));
             if (appPts.Count > 0) { route.AddRange(appPts.Select(p => p.P)); speeds.AddRange(appPts.Select(p => p.SpeedKt)); }
-            else route.AddRange(Vectors(route[^1], rwy, ShapeFor(rwy)));
+            else route.AddRange(Vectors(route[^1], rwy, ShapeFor(rwy, sector: _flowSector)));
             while (speeds.Count < route.Count) speeds.Add(0);
-            if (realVec is null) ShapeFinal(route, speeds, rwy, ShapeFor(rwy));   // real vectors are flown as real traffic flew them
+            if (realVec is null) ShapeFinal(route, speeds, rwy, ShapeFor(rwy, sector: _flowSector));   // real vectors are flown as real traffic flew them
         }
         var thrIndex = route.Count;
         route.Add(rwy.Threshold);
@@ -5359,7 +5406,7 @@ public sealed partial class TrafficWorld
             if (join is null && starPts.Count > 0 && app.Type is 4 or 5 or 7)
             {
                 var lbl = $"{typeLabel} {rwy.Ident}{(app.Suffix.Length > 0 ? " " + app.Suffix : "")}";
-                var sh = ShapeFor(rwy);
+                var sh = ShapeFor(rwy, sector: _flowSector);
                 var vec = Vectors(starPts[^1].P, rwy, sh);
                 if (vec.Count > 0)
                 {
@@ -5776,19 +5823,57 @@ public sealed partial class TrafficWorld
     /// they join the final — a different place for each flight, within the middle half of the real spread — the base
     /// turn, the downwind's distance and the intercept angle), or the generic numbers until the airport is learned.
     /// </summary>
-    private VectorShape ShapeFor(RunwayEnd rwy, double? fixedJoin = null)
+    private VectorShape ShapeFor(RunwayEnd rwy, double? fixedJoin = null, int? sector = null)
     {
         if (Learned?.Arrivals.TryGetValue(rwy.Ident, out var a) != true || a!.Count < 5 || double.IsNaN(a.JoinP50))
         {
             var g = GeneralShape ?? VectorShape.Default;
             return fixedJoin is { } fj0 ? g with { JoinNm = fj0, BaseNm = Math.Max(g.BaseNm, fj0 + 2) } : g;
         }
-        var join = fixedJoin ?? Math.Clamp(a.JoinP25 + (a.JoinP75 - a.JoinP25) * Rng.NextDouble(), 6, 16);
-        var bas = double.IsNaN(a.BaseNm) ? join + 3 : Math.Clamp(a.BaseNm, join + 1.5, join + 10);
-        var dw = double.IsNaN(a.DownwindNm) ? double.NaN : Math.Clamp(a.DownwindNm, 2, 10);
-        var icpt = double.IsNaN(a.InterceptDeg) ? 28 : Math.Clamp(a.InterceptDeg, 15, 45);
+        // The flow it comes in with, when the airport's real traffic from that direction is known: that flow's own
+        // technique; what the flow doesn't show (no downwinds seen in it, say) from the runway's as a whole.
+        var fl = FlowFor(rwy, sector);
+        double P(double flowV, double rwyV) => fl is not null && !double.IsNaN(flowV) ? flowV : rwyV;
+        var j25 = P(fl?.JoinP25 ?? double.NaN, a.JoinP25); var j75 = P(fl?.JoinP75 ?? double.NaN, a.JoinP75);
+        var join = fixedJoin ?? Math.Clamp(j25 + (j75 - j25) * Rng.NextDouble(), 6, fl is null ? 16 : 25);
+        var baseNm = P(fl?.BaseNm ?? double.NaN, a.BaseNm);
+        var bas = double.IsNaN(baseNm) ? join + 3 : Math.Clamp(baseNm, join + 1.5, join + 10);
+        var dwNm = P(fl?.DownwindNm ?? double.NaN, a.DownwindNm);
+        var dw = double.IsNaN(dwNm) ? double.NaN : Math.Clamp(dwNm, 2, 10);
+        var icNm = P(fl?.InterceptDeg ?? double.NaN, a.InterceptDeg);
+        var icpt = double.IsNaN(icNm) ? 28 : Math.Clamp(icNm, 15, 45);
         return new VectorShape(join, bas, dw, icpt);
     }
+
+    /// <summary>The airport's real arrivals to a runway from the sector given (or the next one, if that has more), with
+    /// at least 8 of them; null if none.</summary>
+    internal AirportProfile.ArrivalFlow? FlowFor(RunwayEnd rwy, int? sector)
+    {
+        if (sector is not { } sc || Learned?.Arrivals.TryGetValue(rwy.Ident, out var a) != true || a!.Flows is not { Count: > 0 } fl) return null;
+        var exact = fl.FirstOrDefault(x => x.SectorDeg == sc && x.Count >= 8);
+        if (exact is not null) return exact;
+        return fl.Where(x => x.Count >= 8 && Math.Abs(Geo2.Diff(x.SectorDeg, sc)) <= 30.5).OrderByDescending(x => x.Count).FirstOrDefault();
+    }
+
+    /// <summary>The flow sector of a way in: where it crosses 40 nm from the threshold (or its first point, if that's
+    /// between 15 and 40 nm out) — as the learner measures real arrivals. Null if it's never seen beyond 15 nm.</summary>
+    internal static int? EntrySector(RunwayEnd rwy, IReadOnlyList<V2> way)
+    {
+        var r40 = 40 * Geo2.MPerNm;
+        if (way.Count == 0) return null;
+        double D(V2 p) => (p - rwy.Threshold).Length;
+        if (D(way[0]) <= r40) return D(way[0]) > 15 * Geo2.MPerNm ? AirportProfile.Sector(AirportProfile.FromDeg(rwy, way[0])) : null;
+        for (var i = 1; i < way.Count; i++)
+        {
+            if (D(way[i]) > r40) continue;
+            // Where the leg crosses 40 nm.
+            V2 a = way[i - 1], b = way[i];
+            for (var k = 0; k < 30; k++) { var m = (a + b) * 0.5; if (D(m) > r40) a = m; else b = m; }
+            return AirportProfile.Sector(AirportProfile.FromDeg(rwy, b));
+        }
+        return null;
+    }
+    private int? _flowSector;
 
     /// <summary>
     /// Radar vectors to final the way a controller gives them (7110.65 5-9-2): a downwind, a base leg at right angles
@@ -6176,7 +6261,7 @@ public sealed partial class TrafficWorld
             if (r.Runway == cur.Runway || r.LengthM < f.P.MinRunwayM || RarelyLanded(r)) continue;
             // Nearer that final than its own, and still outside it (not turning back to it).
             if (Math.Abs(r.Offset(p)) >= Math.Abs(cur.Offset(p)) || r.Along(p) > -6 * nm) continue;
-            var after = Vectors(p, r, ShapeFor(r));
+            var after = Vectors(p, r, ShapeFor(r, sector: f.FlowSector));
             if (after.Count == 0) continue;
             var pts = WithTurn(p, dir, after, f.Ias, f.AltFt).pts;
             double len = 0; for (var k = 1; k < pts.Count; k++) len += (pts[k] - pts[k - 1]).Length;
@@ -6232,7 +6317,7 @@ public sealed partial class TrafficWorld
         // Back round to the final well behind where it broke off — a circuit out to a base 5 nm further out and an
         // intercept 3 nm further out, not straight back to the spot it left (28 Nov: break-offs 10 nm out turned back
         // onto the final at 10 nm, crossing their own track).
-        var sh0 = ShapeFor(rwy);
+        var sh0 = ShapeFor(rwy, sector: f.FlowSector);
         var outNm = -rwy.Along(p) / Geo2.MPerNm;
         var joinB = Math.Max(sh0.JoinNm, outNm + 3);
         var shB = sh0 with { JoinNm = joinB, BaseNm = Math.Max(sh0.BaseNm, joinB + Math.Max(2, sh0.BaseNm - sh0.JoinNm)) };
@@ -6976,7 +7061,9 @@ public sealed partial class TrafficWorld
         // Ground speed over the stretch it changes: downwind and final speeds.
         var gs = Math.Max(140, (Math.Min(f.Gs, 230) + f.P.Vapp + 20) / 2) * Kt;
         var minNm = Math.Max(joinNm + 1.5, -rwy.Along(f.Pos) / nm + 1.0);
-        var maxNm = 25.0;
+        // As far as controllers really stretch this flow's base (its 90th percentile, and a little more), when known;
+        // else 25 nm.
+        var maxNm = FlowFor(rwy, f.FlowSector) is { BaseP90: var p90 } && !double.IsNaN(p90) ? Math.Clamp(p90 + 2, 12, 30) : 25.0;
         var wantNm = baseNm + addSec * gs / 2 / nm;
         if (minNm > maxNm) return double.NaN;   // still further out than any base turn could be: nothing to move yet
         // Out a step at a time (4 nm an update, every 8 s or more) — a single odd reading can't throw an aircraft 12 nm

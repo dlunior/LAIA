@@ -25,8 +25,14 @@ public sealed class AirportProfile
     public List<TaxiTrack> Taxi { get; set; } = new();
     /// <summary>What the profile holds: 2 = with taxi tracks; 3 = airline passenger jets only; 4 = three days. Older ones are learned again.</summary>
     public int Version { get; set; }
-    public const int CurrentVersion = 11;  // 11: close parallels told apart (nearest centreline); 10: arrivals counted by the direction they came from; 9: seen only well above the runway (KGPI)
+    public const int CurrentVersion = 12;  // 12: arrival flows (by the direction they come from); 11: close parallels told apart (nearest centreline); 10: arrivals counted by the direction they came from; 9: seen only well above the runway (KGPI)
     // 8: thin flows;   // 7: more days when one flow wasn't seen (KATL);   // 5: landings seen only down to a few hundred feet count (KMCI); 6: arrival samples kept (KMCI)
+
+    /// <summary>Where a point lies seen from a runway's threshold, measured from the extended final (degrees, -180…180;
+    /// + clockwise from the final, which is the pilot's left on it).</summary>
+    public static double FromDeg(RunwayEnd r, V2 p) => Geo2.Diff(r.Heading + 180, (p - r.Threshold).Bearing);
+    /// <summary>The 30° sector (its centre) a direction falls in.</summary>
+    public static int Sector(double fromDeg) { var c = (int)Math.Round(fromDeg / 30) * 30; return c == -180 ? 180 : c; }
 
     public sealed class TaxiTrack
     {
@@ -56,6 +62,32 @@ public sealed class AirportProfile
         /// arrivals land on which runways and they should weigh into LAIA's calculations").
         /// </summary>
         public int[] FromBearing { get; set; } = new int[12];
+        /// <summary>
+        /// The ways in, apart (user, 1 Dec: "How do we get LAIA to learn this from the data instead of doing tiny individual
+        /// fix for each field?"): real arrivals grouped by where they came from relative to the runway, each group with its
+        /// own technique — where it joins the final, at what angle, how far off its downwind is, where it turns base and how
+        /// far controllers stretch that when busy. One shape per runway had mixed them: at KLAX the north downwind, the
+        /// east straight-ins and the south joins averaged into one that fitted none.
+        /// </summary>
+        public List<ArrivalFlow> Flows { get; set; } = new();
+    }
+
+    /// <summary>Real arrivals to a runway from one direction (a 30° sector of the bearing from the threshold to where they
+    /// were 40 nm out, measured from the extended final: 0 straight in, ±90 abeam, 180 from beyond the field; + is left of
+    /// the final as the pilot sees it).</summary>
+    public sealed class ArrivalFlow
+    {
+        public int SectorDeg { get; set; }   // centre of the sector
+        public int Count { get; set; }
+        public int Vectored { get; set; }    // flew a downwind
+        public double JoinP25 { get; set; }
+        public double JoinP50 { get; set; }
+        public double JoinP75 { get; set; }
+        public double InterceptDeg { get; set; }
+        public double DownwindNm { get; set; }
+        public double BaseNm { get; set; }
+        /// <summary>How far out the base turn goes when controllers stretch it (90th percentile).</summary>
+        public double BaseP90 { get; set; }
     }
 
     public sealed class RunwayDepartures
@@ -257,6 +289,24 @@ public static class TrackLearner
                 LeftDownwinds = vec.Count(x => x.left), RightDownwinds = vec.Count(x => !x.left),
                 AltAt = Enumerable.Range(0, 3).Select(k => Median(l.Select(x => x.alt[k]).Where(v => !double.IsNaN(v)))).ToArray(),
                 FromBearing = fromBin.TryGetValue(rw, out var fbin) ? fbin : new int[12],
+                Flows = l.Where(x => !double.IsNaN(x.from)).GroupBy(x => AirportProfile.Sector(x.from))
+                    .Where(g => g.Count() >= 8).OrderBy(g => g.Key)
+                    .Select(g =>
+                    {
+                        var gl = g.ToList();
+                        var gj = gl.Select(x => x.join).Where(x => !double.IsNaN(x)).OrderBy(x => x).ToList();
+                        var gv = gl.Where(x => !double.IsNaN(x.dw)).ToList();
+                        var gb = gv.Select(x => x.bas).Where(x => !double.IsNaN(x)).OrderBy(x => x).ToList();
+                        return new AirportProfile.ArrivalFlow
+                        {
+                            SectorDeg = g.Key, Count = gl.Count, Vectored = gv.Count,
+                            JoinP25 = Pct(gj, 0.25), JoinP50 = Pct(gj, 0.5), JoinP75 = Pct(gj, 0.75),
+                            InterceptDeg = Median(gl.Select(x => x.icpt)),
+                            DownwindNm = gv.Count >= 5 ? Median(gv.Select(x => x.dw)) : double.NaN,
+                            BaseNm = gb.Count >= 5 ? Pct(gb, 0.5) : double.NaN,
+                            BaseP90 = gb.Count >= 5 ? Pct(gb, 0.9) : double.NaN,
+                        };
+                    }).ToList(),
             };
         }
         foreach (var (rw, paths) in dep)
@@ -336,10 +386,18 @@ public static class TrackLearner
         return -1;
     }
 
-    private static (double join, double icpt, double dw, double bas, bool left, double[] alt)? Arrival(IReadOnlyList<TrackPoint> tr, List<V2> xy, int land, RunwayEnd r, double elevFt)
+    private static (double join, double icpt, double dw, double bas, bool left, double[] alt, double from)? Arrival(IReadOnlyList<TrackPoint> tr, List<V2> xy, int land, RunwayEnd r, double elevFt)
     {
         var start = Back(tr, land, 1800);
         if (start < 0) start = 0;
+        // Where it came from: the bearing from the threshold to where it was 40 nm out (or first seen, if closer), from
+        // the extended final (+ left of it as the pilot sees it). NaN if first seen within 15 nm.
+        var from = double.NaN;
+        {
+            var e = start;
+            while (e < land && (xy[e] - r.Threshold).Length > 40 * Nm) e++;
+            if ((xy[e] - r.Threshold).Length > 15 * Nm) from = AirportProfile.FromDeg(r, xy[e]);
+        }
         // Established on the final: going back from the landing, the first point that is no longer within 0.35 nm of
         // the extended centreline and within 8° of the runway heading.
         var k = land;
@@ -387,7 +445,7 @@ public static class TrackLearner
             }
             alt[m] = best;
         }
-        return (join, icpt, dw, bas, left, alt);
+        return (join, icpt, dw, bas, left, alt, from);
     }
 
     private static List<V2> Resample(List<V2> p, int nmMax)

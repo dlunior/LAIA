@@ -2323,6 +2323,62 @@ Console.WriteLine("== Vectors to final without a zigzag (MCO GRNCH5 for 36L: DOR
     Check(!zig, "no cutting in towards the final and back out again");
 }
 
+Console.WriteLine("== Arrival flows: real arrivals grouped by where they come from, each with its own technique (user, 1 Dec)");
+{
+    var nm = Geo2.MPerNm;
+    var apt = new AirportModel(TestAirport.Build(false));
+    var map = apt.Map;
+    var r27 = apt.Ends.First(e => e.Ident == "27");
+    var left = new V2(-r27.Dir.Y, r27.Dir.X);
+    V2 At(double along, double off) => r27.Threshold + r27.Dir * (along * nm) + left * (off * nm);
+    var rng = new Random(9);
+    var tracks = new List<IReadOnlyList<TrackPoint>>();
+    List<TrackPoint> Fly(List<(V2 p, double? alt)> poly, double t0)
+    {
+        var res = new List<TrackPoint>(); var t = t0;
+        for (var i = 0; i + 1 < poly.Count; i++)
+        {
+            var a = poly[i]; var b = poly[i + 1]; var len = (b.p - a.p).Length; var brg = (b.p - a.p).Bearing;
+            var n = Math.Max(1, (int)(len / (0.2 * nm)));
+            for (var k = 0; k < n; k++)
+            {
+                var u = (double)k / n; var q = a.p + (b.p - a.p) * u;
+                double? alt = a.alt is null || b.alt is null ? (u < 0.5 ? a.alt : b.alt) : a.alt + (b.alt - a.alt) * u;
+                var (la, lo) = map.ToLatLon(q);
+                res.Add(new TrackPoint(t, la, lo, alt, brg)); t += 3.6;
+            }
+        }
+        return res;
+    }
+    for (var i = 0; i < 14; i++)
+    {
+        // From the north (abeam, left of the final): a downwind 7 nm off, base at 18 nm, joining at about 14.
+        var dw = 6.6 + rng.NextDouble() * 0.8; var bas = 17 + rng.NextDouble() * 2;
+        tracks.Add(Fly(new() { (At(2, 46), 11000), (At(2, dw), 7000), (At(-bas, dw), 5000), (At(-bas, 2), 4200), (At(-14, 0), 4000), (At(0, 0), 60), (At(0.6, 0), null), (At(1.2, 0), null) }, i * 2000));
+    }
+    for (var i = 0; i < 14; i++)
+    {
+        // From the south-east (right of the final, far out): straight onto a long final at 20 nm, a 30° intercept.
+        var j = 19 + rng.NextDouble() * 2;
+        tracks.Add(Fly(new() { (At(-44, -22), 11000), (At(-j - 6, -3.5), 7000), (At(-j, 0), 6000), (At(0, 0), 60), (At(0.6, 0), null), (At(1.2, 0), null) }, 100000 + i * 2000));
+    }
+    var prof = TrackLearner.Learn("TEST", map, apt.ElevationFt, apt.Ends, tracks, "test", "2026-12-01");
+    var fl = prof.Arrivals.TryGetValue("27", out var a27) ? a27.Flows : new();
+    foreach (var x in fl) Console.WriteLine($"  flow from {x.SectorDeg:+0;-0;0}°: {x.Count} arrivals, join {x.JoinP50:0.0} nm, intercept {x.InterceptDeg:0}°, downwind {x.DownwindNm:0.0} nm, base {x.BaseNm:0.0} nm (stretched to {x.BaseP90:0.0})");
+    var north = fl.FirstOrDefault(x => !double.IsNaN(x.DownwindNm));
+    var south = fl.FirstOrDefault(x => double.IsNaN(x.DownwindNm));
+    Check(fl.Count == 2 && north is not null && south is not null, "two flows told apart: one with a downwind, one without");
+    Check(north is not null && Math.Abs(north.DownwindNm - 7) < 1 && Math.Abs(north.BaseNm - 18) < 1.5, "the north flow keeps its own downwind (7 nm off) and base (18 nm)");
+    Check(south is not null && Math.Abs(south.JoinP50 - 20) < 1.5, "the south-east flow keeps its own long final (joined about 20 nm out)");
+    Check(a27 is not null && Math.Abs(Math.Abs(north?.SectorDeg ?? 0) - Math.Abs(south?.SectorDeg ?? 0)) >= 30, "from different directions");
+    // Flown: an arrival coming from the north is matched to the north flow, one from the south-east to that one.
+    var w = new TrafficWorld(apt, new TestSource(), seed: 3) { Learned = prof };
+    var sn = TrafficWorld.EntrySector(r27, new List<V2> { At(2, 60), At(2, 30) });
+    var ss = TrafficWorld.EntrySector(r27, new List<V2> { At(-55, -27), At(-30, -10) });
+    Console.WriteLine($"  a way in from the north: sector {sn}; from the south-east: sector {ss}");
+    Check(w.FlowFor(r27, sn) == north && w.FlowFor(r27, ss) == south, "each new arrival gets the flow of the real traffic from its direction");
+}
+
 Console.WriteLine("== A departure that turns back on itself: a flyable turn, then direct (KONT POM1 off 08L, 1 Dec)");
 {
     var nm = Geo2.MPerNm;
