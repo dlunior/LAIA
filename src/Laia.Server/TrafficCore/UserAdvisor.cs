@@ -494,25 +494,27 @@ public sealed partial class TrafficWorld
         var dThr = me.Rwy is { } mr ? (u - mr.Threshold).Length / Geo2.MPerNm : double.PositiveInfinity;
         if (dThr <= 40 && UserAltFt <= Apt.ElevationFt + 8050) _userInSeq = true;
         var onArrival = _userInSeq;
-        // Delay is what the traffic ahead imposes: the earliest it lets the user land against when they would land on
-        // their own — none when nobody is ahead (user, 27 Nov, KPIT: "expect about 8 min of delay for 28L" as number 1
-        // with nobody ahead: it was the held place in the sequence against a newer, earlier estimate).
-        var delayMin = _userNoneAhead || double.IsNaN(_userAheadSlot) || double.IsNaN(me.EtaSec) ? 0 : Math.Max(0, (_userAheadSlot - (Time + me.EtaSec)) / 60);
         if (!onArrival)
         {
-            // Spacing in the user's stream: the nearest of LAIA's arrivals ahead on the same STAR to the same runway.
+            // Spacing before the arrival (user, 2 Dec: "Spacing should also be considered for the aircraft in front of me
+            // or at a merge, my sequence for the arrival shouldnt be considered that far out" — the notice had said "106 nm
+            // behind JBU1578 on JFUND2; expect about 2 min of delay", JBU1578 the nearest on the user's own STAR, landing 17
+            // min before them, while DAL626 merging from ROBUC3 landed 102 s ahead): the aircraft just ahead of the user in
+            // the stream to this runway, whatever its arrival — the difference in flying miles to go is the spacing they'll
+            // have where their ways meet. No runway delay until the landing sequence.
             var star = UserStar ?? "";
             var ahead0 = Flights.Where(o => o.Kind == "arrival" && !o.Done && !o.OnGround && o.Path is not null && o.Rwy?.Runway == me.Rwy?.Runway
-                    && star.Length > 0 && string.Equals(o.StarPick?.p.Name, star, StringComparison.OrdinalIgnoreCase) && (o.ThrS - o.S) / Geo2.MPerNm < toGoNm)
+                    && (o.ThrS - o.S) / Geo2.MPerNm < toGoNm)
                 .OrderByDescending(o => (o.ThrS - o.S)).FirstOrDefault();
             var bits = new List<string>();
             if (ahead0 is not null)
             {
                 var gapNm = toGoNm - (ahead0.ThrS - ahead0.S) / Geo2.MPerNm;
+                var theirs = ahead0.StarPick?.p.Name ?? "";
+                var merging = theirs.Length > 0 && star.Length > 0 && !string.Equals(theirs, star, StringComparison.OrdinalIgnoreCase);
                 var mit = me.Rwy is { } rr && _mit.TryGetValue(rr.Runway, out var mt) && mt.nm > 0 ? mt.nm : 0;
-                bits.Add($"spacing: {gapNm:0} nm behind {ahead0.Callsign} ({ahead0.Type}) on {star}" + (mit > 0 ? $" — {mit:0} nm in trail asked into {Apt.Icao}{(gapNm < mit - 1 ? $", about {Math.Ceiling((mit - gapNm) * 3600 / Math.Max(200, UserGs) / 60):0} min to lose" : "")}" : ""));
+                bits.Add($"spacing: {gapNm:0} nm behind {ahead0.Callsign} ({ahead0.Type}){(merging ? $" merging from {theirs}" : theirs.Length > 0 ? $" on {theirs}" : "")}" + (mit > 0 ? $" — {mit:0} nm in trail asked into {Apt.Icao}{(gapNm < mit - 1 ? $", about {Math.Ceiling((mit - gapNm) * 3600 / Math.Max(200, UserGs) / 60):0} min to lose" : "")}" : ""));
             }
-            if (delayMin >= 2) bits.Add($"expect about {Math.Round(delayMin):0} min of delay for {me.Rwy?.Ident} — LAIA will take it in the descent and on the arrival");
             advice = bits.Count == 0 ? null : string.Join("; ", bits);
         }
         else if (ahead is not null && !double.IsNaN(ahead.EtaSec) && !double.IsNaN(me.EtaSec) && me.EtaSec - ahead.EtaSec < 0)

@@ -6918,7 +6918,10 @@ public sealed partial class TrafficWorld
             // With the runway planner on, only straight after a planning pass (it runs just before), so the runway is the
             // one the plan has just confirmed — the planner won't move it once it's on a delay vector.
             var planOk = !Planner || ArrRwys.Count < 2 || Time == _lastPlan;
-            if (!tactical && !f.InSeq && dv >= 40 && dth > 40 && Time - f.LastVector > 180 && f.DelayVectors < 2 && planOk)   // before its sequence only, two at most (user, 25 Nov: vectors "way over used")
+            // Not while it's still on one: a second, the other way, three minutes into the first is no controller's
+            // technique (2 Dec, KBOS: DAL1608 right heading 066, then left heading 039 three minutes later).
+            var onOne = f.DelayVectors > 0 && f.S < f.VectorRejoinS;
+            if (!tactical && !f.InSeq && dv >= 40 && dth > 40 && Time - f.LastVector > 180 && f.DelayVectors < 2 && planOk && !onOne)   // before its sequence only, two at most (user, 25 Nov: vectors "way over used")
             {
                 var bySpeed = EtaToThreshold(f, dth) - base0;
                 var tromb = Trombone(f, 0, "");
@@ -6927,7 +6930,9 @@ public sealed partial class TrafficWorld
                 var byFan = f.Fan is { Count: >= 3 } fn ? Math.Max(0, fn.Max(x => x.lenNm) - fn[Math.Clamp(f.FanIdx, 0, fn.Count - 1)].lenNm) * 3600 / 200 : 0;
                 var left = f.Delay - bySpeed - byTrombone - byFan;
                 if (left > 90)
-                    if (Vector(f, Math.Min(left, 300), rejoinNm: Math.Clamp(dth - 30, 25, 45), why: $"{f.Delay:0} s delay for the sequence (number {f.Seq} for {f.Rwy.Ident}), {bySpeed:0} s of it by speed")) f.DelayVectors++;
+                    // Far out, as a controller stretches traffic there: 30° off course at most, over a longer leg
+                    // (2 Dec, KBOS: four arrivals 150 nm out turned up to 57° off course at once for 60-nm doglegs).
+                    if (Vector(f, Math.Min(left, 300), rejoinNm: Math.Clamp(dth - 30, 25, 80), maxOffDeg: 30, why: $"{f.Delay:0} s delay for the sequence (number {f.Seq} for {f.Rwy.Ident}), {bySpeed:0} s of it by speed")) f.DelayVectors++;
             }
         }
         // Not slowed again for a small delay just after being let go (a delay wavering around 5–10 s turned it off and on).
@@ -6949,7 +6954,7 @@ public sealed partial class TrafficWorld
     /// time it must lose — the controller's tool before a hold. Turned away from the airport side, never more than
     /// 70° off, rejoining at least 9.5 nm from the runway. False when there's not enough route left to do it.
     /// </summary>
-    private bool Vector(Flight f, double addSec, string why, double rejoinNm = 25)
+    private bool Vector(Flight f, double addSec, string why, double rejoinNm = 25, double maxOffDeg = 60)
     {
         var path = f.Path!;
         var (p, dir, _) = path.At(f.S);
@@ -6976,7 +6981,7 @@ public sealed partial class TrafficWorld
             var d = Math.Sqrt(Math.Pow((L + addM) / 2, 2) - Math.Pow(L / 2, 2));
             if (Math.Atan2(d, L / 2) * 180 / Math.PI > 70) continue;
             var m = p + (rj - p) * 0.5 + axis.Perp * (right ? 1 : -1) * d;
-            if (Math.Abs(Geo2.Diff((m - p).Bearing, dir)) > 60) continue;
+            if (Math.Abs(Geo2.Diff((m - p).Bearing, dir)) > maxOffDeg) continue;
             // Flyable: the turn back at the dogleg's corner, and the turn onto its route again, each fit their legs at
             // the speed it flies (25° of bank) — not a turn squeezed tighter (28 Nov: DAL509 41° in 5 s at 210 kt).
             var vt = Wind.Tas(Math.Max(f.Ias, 230), f.AltFt) * Kt;
