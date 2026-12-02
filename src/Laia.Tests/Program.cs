@@ -2377,6 +2377,11 @@ Console.WriteLine("== Arrival flows: real arrivals grouped by where they come fr
     var ss = TrafficWorld.EntrySector(r27, new List<V2> { At(-55, -27), At(-30, -10) });
     Console.WriteLine($"  a way in from the north: sector {sn}; from the south-east: sector {ss}");
     Check(w.FlowFor(r27, sn) == north && w.FlowFor(r27, ss) == south, "each new arrival gets the flow of the real traffic from its direction");
+    // A new arrival (its route built before it's put in place — 2 Dec, KBOS: none got a flow): its flow is found.
+    w.SelectRunways(true);
+    var na = w.SpawnArrival(60, false, new Laia.Common.Airports.ScheduleLeg { Airline = "DAL", Operator = "DAL", Type = "A321", Reg = "N1608", Flight = "1608", Dep = "KXXX", Arr = "TEST" });
+    Console.WriteLine($"  a new arrival 60 nm out: flow sector {na?.FlowSector?.ToString() ?? "none"}; route {na?.Route}");
+    Check(na?.FlowSector is not null, "a new arrival has its flow from the start, not only once its route is rebuilt");
 }
 
 Console.WriteLine("== A departure that turns back on itself: a flyable turn, then direct (KONT POM1 off 08L, 1 Dec)");

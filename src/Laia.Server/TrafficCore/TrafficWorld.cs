@@ -4782,7 +4782,8 @@ public sealed partial class TrafficWorld
             named.AddRange(starPts.Where(p => p.Fix.Length > 0));
             // Its real flow: where its way in crosses 40 nm (from where it is, through its STAR).
             {
-                var way = new List<V2> { f.Pos };
+                var way = new List<V2>();
+                if (f.Pos.Length > 1) way.Add(f.Pos);   // not yet placed (a new arrival): its route alone
                 if (entry is { } enw) { way.Add(enw); way.AddRange(via); }
                 way.AddRange(starPts.Select(p => p.P));
                 _flowSector = f.FlowSector = EntrySector(rwy, way) ?? f.FlowSector;
@@ -5859,19 +5860,21 @@ public sealed partial class TrafficWorld
     /// between 15 and 40 nm out) — as the learner measures real arrivals. Null if it's never seen beyond 15 nm.</summary>
     internal static int? EntrySector(RunwayEnd rwy, IReadOnlyList<V2> way)
     {
+        // Where the way in first comes inside 40 nm (2 Dec, KBOS: a new arrival's route was built before it was put
+        // where it is, so its first point was the airport itself — inside 15 nm, and no flow was found for any of them);
+        // a way that starts inside 40 nm: its farthest point out, if beyond 15 nm.
         var r40 = 40 * Geo2.MPerNm;
         if (way.Count == 0) return null;
         double D(V2 p) => (p - rwy.Threshold).Length;
-        if (D(way[0]) <= r40) return D(way[0]) > 15 * Geo2.MPerNm ? AirportProfile.Sector(AirportProfile.FromDeg(rwy, way[0])) : null;
         for (var i = 1; i < way.Count; i++)
         {
-            if (D(way[i]) > r40) continue;
-            // Where the leg crosses 40 nm.
+            if (!(D(way[i - 1]) > r40 && D(way[i]) <= r40)) continue;
             V2 a = way[i - 1], b = way[i];
             for (var k = 0; k < 30; k++) { var m = (a + b) * 0.5; if (D(m) > r40) a = m; else b = m; }
             return AirportProfile.Sector(AirportProfile.FromDeg(rwy, b));
         }
-        return null;
+        var far = way.Where(p => D(p) <= r40).OrderByDescending(D).FirstOrDefault();
+        return way.Any(p => D(p) <= r40) && D(far) > 15 * Geo2.MPerNm ? AirportProfile.Sector(AirportProfile.FromDeg(rwy, far)) : null;
     }
     private int? _flowSector;
 
