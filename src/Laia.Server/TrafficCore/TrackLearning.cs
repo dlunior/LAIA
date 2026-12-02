@@ -156,7 +156,7 @@ public static class TrackLearner
     public static AirportProfile Learn(string icao, LocalMap map, double elevFt, IReadOnlyList<RunwayEnd> ends, IEnumerable<IReadOnlyList<TrackPoint>> tracks,
         string source = "", string day = "")
     {
-        var arr = new Dictionary<string, List<(double join, double icpt, double dw, double bas, bool left, double[] alt)>>();
+        var arr = new Dictionary<string, List<(double join, double icpt, double dw, double bas, bool left, double[] alt, double from)>>();
         var fromBin = new Dictionary<string, int[]>();
         var dep = new Dictionary<string, List<List<V2>>>();
         var firstTurn = new Dictionary<string, List<double>>();
