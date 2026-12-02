@@ -1899,7 +1899,7 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>A neighbour's departure, lined up on the runway for its SID's side (runway-only fields).</summary>
-    private Flight? SpawnLinedUp(ScheduleLeg l)
+    internal Flight? SpawnLinedUp(ScheduleLeg l)
     {
         if (DepRwy is null) SelectRunways(true);
         if (DepRwy is null) return null;

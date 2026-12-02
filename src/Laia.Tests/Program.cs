@@ -3126,6 +3126,41 @@ Console.WriteLine("== M8 Smart traffic notices: the user's place in the sequence
     Check(fin is not null && fin.Contains("DAL73") && fin.Contains("don't line up"), "holding short with traffic on final: a notice, not an instruction to the AI");
 }
 
+Console.WriteLine("== Stopped at a runway's hold line to cross it: \"hold short\" until the departure has gone by (2 Dec, KBOS)");
+{
+    var world = new TrafficWorld(new AirportModel(TestAirport.Build(false)), new TestSource(), seed: 21) { Automatic = false, Wind = new Wind(270, 10) };
+    world.SelectRunways(true);
+    var dep = world.SpawnLinedUp(new Laia.Common.Airports.ScheduleLeg { Airline = "JBU", Operator = "JBU", Type = "A320", Reg = "N391", Flight = "391", Dep = "TEST", Arr = "KXXX" });
+    Check(dep is not null, "a departure lined up");
+    if (dep is not null)
+    {
+        var r = dep.Rwy!;
+        // The user stopped 80 m beside the runway, halfway down it, facing it (taxiing across, as after landing).
+        var side = new V2(-r.Dir.Y, r.Dir.X);
+        var mid = r.Threshold + r.Dir * (r.LengthM * 0.5);
+        world.UserOnGround = true; world.UserGs = 0;
+        world.UserPos = mid + side * 80;
+        world.UserTrack = (mid - world.UserPos).Bearing;
+        var userAlong = r.Along(world.UserPos);
+        string? holdWhile = null, clearBefore = null; var holdAfter = false; var passedAt = -1.0;
+        for (var t = 0.0; t < 240; t += 0.5)
+        {
+            world.Step(0.5);
+            var passed = r.Along(dep.Pos) > userAlong + 150;
+            if (passed && passedAt < 0) passedAt = world.Time;
+            var hs = world.Notices.FirstOrDefault(n => n.Id.StartsWith("hs-"))?.Text;
+            var clear = world.Notices.FirstOrDefault(n => n.Id == "clear-taxi")?.Text;
+            if (!passed && dep.Phase is "takeoff roll" or "climbing" or "lined up") { holdWhile ??= hs; if (clear is not null) clearBefore ??= clear; }
+            if (passed && world.Time > passedAt + 3 && hs is not null) holdAfter = true;
+            if (passed && world.Time > passedAt + 20) break;
+        }
+        Console.WriteLine($"  while it comes: {holdWhile ?? "nothing"}; a 'clear' before it passed: {clearBefore ?? "none"}; still held after: {holdAfter}");
+        Check(holdWhile is not null && holdWhile.Contains("Hold short") && holdWhile.Contains("JBU391"), "stopped at the line: told to hold short for the departure");
+        Check(clearBefore is null, "never told it's clear before the departure has gone by — even once airborne over the runway");
+        Check(!holdAfter, "and no longer held once it has");
+    }
+}
+
 Console.WriteLine("== The user's place holds while they slow to keep their spacing (23 Nov, KBOS: the SWA behind was put ahead and sped up)");
 {
     var nm = Geo2.MPerNm;

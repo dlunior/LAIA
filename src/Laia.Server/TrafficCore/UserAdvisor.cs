@@ -666,23 +666,28 @@ public sealed partial class TrafficWorld
                     list.Add(new Notice("cross-" + o.Id, $"Traffic crossing {r.Ident} downfield: {o.Callsign} ({o.Type})", true));
             }
         }
-        // Taxiing towards a runway about to be busy, or a taxiway with crossing traffic.
-        if (UserGs > 3)
+        // Taxiing towards a runway about to be busy — or stopped at its hold line — or a taxiway with crossing traffic.
+        // Stopped at the line it's still worked out (2 Dec, KBOS: stopping at 22R's hold line ended the "Hold short" —
+        // it was only worked out while moving — and "Clear — continue taxi (JBU391 has passed)" came up as JBU391 lifted
+        // off 0.3 nm away, 5 s before it passed).
         {
             var fwd = V2.FromBearing(UserTrack);
             foreach (var r in Apt.Ends.GroupBy(e => e.Runway).Select(g => g.First()))
             {
                 var off = r.Offset(u); var along = r.Along(u);
-                if (Math.Abs(off) < 40 || Math.Abs(off) > 200 || along < -100 || along > r.LengthM + 100) continue;
-                // Heading towards the centreline.
-                if (Math.Sign(V2.Dot(fwd, new V2(-r.Dir.Y, r.Dir.X))) != -Math.Sign(off)) continue;
-                var busy = Flights.FirstOrDefault(o => !o.Done && o.Rwy?.Runway == r.Runway &&
-                    ((o.Kind == "arrival" && !o.OnGround && (o.ThrS - o.S) / nm < 3) || (o.OnGround && o.Phase is "takeoff roll" or "landing roll" or "lined up")));
+                if (Math.Abs(off) < 40 || Math.Abs(off) > (UserGs > 3 ? 200 : 120) || along < -100 || along > r.LengthM + 100) continue;
+                // Heading towards the centreline (moving), or facing it within 100° (stopped at the line).
+                var toward = new V2(-r.Dir.Y, r.Dir.X) * -Math.Sign(off);
+                if (UserGs > 3 ? V2.Dot(fwd, toward) <= 0 : V2.Dot(fwd, toward) < -0.17) continue;
+                // Stopped near a runway's end on the way out: that's the user's departure runway, which UserRunway
+                // advises on (line up, wait, take off) — not a crossing.
+                if (UserGs <= 3 && !_userLandedHere && (along < r.LengthM / 3 || along > r.LengthM * 2 / 3)) continue;
+                var busy = Flights.FirstOrDefault(o => !o.Done && o.Rwy?.Runway == r.Runway && RunwayTrafficNotPast(o, u));
                 if (busy is not null)
-                    list.Add(new Notice("hs-" + r.Runway, $"Hold short of {r.Ident}{RunwayPair(r)}{(TaxiwayAt(u, UserTrack) is { } onTw ? $" on {onTw}" : "")}: {busy.Callsign} ({busy.Type}) {(busy.Kind == "arrival" && !busy.OnGround ? "landing" : busy.Phase == "lined up" ? "lined up to depart" : busy.Phase == "takeoff roll" ? "departing" : "on the runway")}", true));
+                    list.Add(new Notice("hs-" + r.Runway, $"Hold short of {r.Ident}{RunwayPair(r)}{(TaxiwayAt(u, UserTrack) is { } onTw ? $" on {onTw}" : "")}: {busy.Callsign} ({busy.Type}) {(busy.Kind == "arrival" && !busy.OnGround ? "landing" : busy.Phase == "lined up" ? "lined up to depart" : busy.Phase == "takeoff roll" ? "departing" : busy.Kind == "departure" && !busy.OnGround ? "taking off" : "on the runway")}", true));
             }
-            GiveWay(u, list);
         }
+        if (UserGs > 3) GiveWay(u, list);
         else PushNearby(u, list);
         DepartureQueue(u, list);
         // Traffic waiting for the user.
@@ -776,6 +781,21 @@ public sealed partial class TrafficWorld
     /// within 6 nm on final and nothing crossing it — "Runway 27C clear — safe to take off" / "— safe to line up".
     /// Advice from what LAIA's traffic is doing, not a clearance.
     /// </summary>
+    /// <summary>Traffic on a runway the user would cross that hasn't yet gone by the crossing point: an arrival within 3 nm
+    /// or rolling out, a departure lined up or rolling — or just airborne, low over the runway — still short of where the
+    /// user crosses (going its own way along the runway).</summary>
+    private bool RunwayTrafficNotPast(Flight o, V2 u)
+    {
+        if (o.Rwy is not { } orw) return false;
+        var nm = Geo2.MPerNm;
+        var passed = orw.Along(o.Pos) > orw.Along(u) + 150;
+        if (o.Kind == "arrival" && !o.OnGround) return (o.ThrS - o.S) / nm < 3;
+        if (o.OnGround && o.Phase is "takeoff roll" or "landing roll") return !passed;
+        if (o.OnGround && o.Phase == "lined up") return !passed;
+        if (o.Kind == "departure" && !o.OnGround && o.AglFt(Apt.ElevationFt) < 1500 && Math.Abs(orw.Offset(o.Pos)) < 300) return !passed;
+        return false;
+    }
+
     private void AllClear(V2 u, List<Notice> list)
     {
         static bool Taxiway(Notice n) => n.Id.StartsWith("gw-") || n.Id.StartsWith("headon-") || n.Id.StartsWith("tw-") || n.Id.StartsWith("push-") || n.Id.StartsWith("hs-");
