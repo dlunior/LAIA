@@ -3144,9 +3144,10 @@ Console.WriteLine("== Stopped at a runway's hold line to cross it: \"hold short\
         var side = new V2(-r.Dir.Y, r.Dir.X);
         var mid = r.Threshold + r.Dir * (r.LengthM * 0.5);
         world.UserOnGround = true; world.UserGs = 0;
-        world.UserPos = mid + side * 80;
-        world.UserTrack = (mid - world.UserPos).Bearing;
-        var userAlong = r.Along(world.UserPos);
+        var up = mid + side * 80;
+        world.UserPos = up;
+        world.UserTrack = (mid - up).Bearing;
+        var userAlong = r.Along(up);
         string? holdWhile = null, clearBefore = null; var holdAfter = false; var passedAt = -1.0;
         for (var t = 0.0; t < 240; t += 0.5)
         {
