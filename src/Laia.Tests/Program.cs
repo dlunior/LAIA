@@ -2323,6 +2323,22 @@ Console.WriteLine("== Vectors to final without a zigzag (MCO GRNCH5 for 36L: DOR
     Check(!zig, "no cutting in towards the final and back out again");
 }
 
+Console.WriteLine("== A departure that turns back on itself: a flyable turn, then direct (KONT POM1 off 08L, 1 Dec)");
+{
+    var nm = Geo2.MPerNm;
+    // Ahead (east) to 2.8 nm, then direct to a point 6.6 nm west on the same line, then on to the north-west.
+    var pts = new List<V2> { new(0, 0), new(1.8 * nm, 0), new(2.8 * nm, 0), new(-6.6 * nm, 0), new(-8.4 * nm, 1.3 * nm), new(-23.8 * nm, 14 * nm) };
+    var r = 3500.0;
+    var (p2, r2) = TrafficWorld.TurnBacks(pts, pts.Select(_ => r).ToList());
+    var pg = new PathGeom(p2, i => r2[Math.Clamp(i, 0, r2.Count - 1)], 9.81 * Math.Tan(25 * Math.PI / 180), flyBy: true);
+    var maxK = 0.0; var minY = 0.0; var maxY = 0.0;
+    for (var d = 0.0; d < pg.Length; d += 100) { var a = pg.At(d); maxK = Math.Max(maxK, Math.Abs(a.k)); }
+    foreach (var q in p2) { minY = Math.Min(minY, q.Y); maxY = Math.Max(maxY, q.Y); }
+    Console.WriteLine($"  {pts.Count} points became {p2.Count}; tightest radius {1 / maxK / nm:0.00} nm (flyable {r / nm:0.00}); turns out to {maxY / nm:0.0} nm north, {-minY / nm:0.0} south");
+    Check(1 / maxK >= r * 0.85, "no part of the path turns tighter than the aircraft can fly");
+    Check(maxY > r * 1.5 && minY > -300, "it turns left, the side the route goes on to (north), never folding back on the spot");
+}
+
 Console.WriteLine("== Flown and recorded tracks judged against real traffic (user, 30 Nov: \"track recording need to be part of evals always going forward\")");
 {
     var apt = new AirportModel(TestAirport.Build(false));

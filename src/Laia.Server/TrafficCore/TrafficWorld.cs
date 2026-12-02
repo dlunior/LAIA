@@ -1910,6 +1910,8 @@ public sealed partial class TrafficWorld
         if (rwy is null) return null;
         // Only one at a time on the runway; the next one appears when it's free.
         if (Flights.Any(o => !o.Done && o.Rwy?.Runway == rwy.Runway && o.OnGround) || ArrivalEta(rwy.Runway) < 60) return null;
+        // The same gates as any line-up: nothing landing the other way, nothing going around over it, no user on it.
+        if (OppositeArrival(rwy) is not null || UserOnRunway(rwy.Runway)) return null;
         f.Pos = rwy.Threshold + rwy.Dir * 60;
         f.Heading = rwy.Heading;
         f.AltFt = rwy.ElevationFt;
@@ -3299,6 +3301,13 @@ public sealed partial class TrafficWorld
         return ((f.Pos - hold).Length + (hold - onCl).Length + 90) / 4.0 + 7;
     }
 
+    /// <summary>An arrival still coming in the opposite way (on this runway or a parallel, within 30° of the reciprocal)
+    /// within 30 nm: no departure lines up facing it — whoever puts it on the runway (1 Dec, KSNA: DAL2006, a neighbour
+    /// field's departure that appears lined up, was put on 20R facing SWA3359 landing 02L 9 nm out; it went around).</summary>
+    private Flight? OppositeArrival(RunwayEnd rwy) =>
+        Flights.FirstOrDefault(a => a.Kind == "arrival" && !a.Done && !a.OnGround && a.Rwy is { } ar && Math.Abs(Geo2.Diff(ar.Heading, rwy.Heading)) > 150
+            && (a.ThrS - a.S) < 30 * Geo2.MPerNm);
+
     private bool LineUpAllowed(Flight f)
     {
         var r = f.Rwy!.Runway;
@@ -3323,8 +3332,7 @@ public sealed partial class TrafficWorld
         // Only the opposite way on this runway or a parallel (within 30° of the reciprocal): a crossing runway's
         // arrivals are the crossing rule's (20 Nov, KLAS landing 26L, departing 01R — 110° apart — every 01R departure
         // waited while any 26L arrival was within 30 nm).
-        if (Flights.FirstOrDefault(a => a.Kind == "arrival" && !a.Done && !a.OnGround && a.Rwy is { } ar && Math.Abs(Geo2.Diff(ar.Heading, f.Rwy.Heading)) > 150
-                && (a.ThrS - a.S) < 30 * Geo2.MPerNm) is { } opp) { f.HoldWhy = $"{opp.Callsign} still landing the opposite way ({opp.Rwy!.Ident})"; return false; }
+        if (OppositeArrival(f.Rwy) is { } opp) { f.HoldWhy = $"{opp.Callsign} still landing the opposite way ({opp.Rwy!.Ident})"; return false; }
         if (!Released(f)) { f.HoldWhy = "waiting for its release (traffic on its departure route)"; return false; }
         // Only line up if the takeoff can follow without delaying the next arrival.
         var eta = ArrivalEta(r);
@@ -4263,7 +4271,7 @@ public sealed partial class TrafficWorld
     {
         var cum = new double[pts.Count];
         for (var i = 1; i < pts.Count; i++) cum[i] = cum[i - 1] + (pts[i] - pts[i - 1]).Length / Geo2.MPerNm;
-        return new PathGeom(pts, i =>
+        double R(int i)
         {
             if (i <= 1) return 30;
             var dNm = cum[Math.Clamp(i, 0, cum.Length - 1)];
@@ -4271,7 +4279,53 @@ public sealed partial class TrafficWorld
             var ias = dNm < 3 ? 190 : dNm < 8 ? 230 : alt < 10000 ? 250 : 290;
             var v = Wind.Tas(ias, alt) * Kt;
             return Math.Max(600, v * v / (G * Math.Tan(25 * Math.PI / 180)));
-        }, G * Math.Tan(25 * Math.PI / 180), flyBy: true);
+        }
+        var radii = Enumerable.Range(0, pts.Count).Select(R).ToList();
+        var (p2, r2) = TurnBacks(pts, radii);
+        return new PathGeom(p2, i => r2[Math.Clamp(i, 0, r2.Count - 1)], G * Math.Tan(25 * Math.PI / 180), flyBy: true);
+    }
+
+    /// <summary>
+    /// A corner that turns back on itself (more than 110°) flown as a pilot flies it: the turn at its own radius towards
+    /// the side the route goes on to, then direct to the next point (1 Dec, KONT: POM1 climbs ahead to 2.8 nm east of
+    /// 08L, then goes direct to a fix 6.6 nm west on the same line — a 180° corner no radius fits, so the path folded
+    /// into a hairpin and every departure flew more than a mile wide of it).
+    /// </summary>
+    internal static (List<V2> pts, List<double> radii) TurnBacks(List<V2> pts, List<double> radii)
+    {
+        var op = new List<V2>(); var or = new List<double>();
+        for (var i = 0; i < pts.Count; i++)
+        {
+            op.Add(pts[i]); or.Add(radii[i]);
+            if (i < 1 || i + 1 >= pts.Count) continue;
+            var inLeg = pts[i] - (op.Count >= 2 ? op[op.Count - 2] : pts[i - 1]);
+            var outLeg = pts[i + 1] - pts[i];
+            if (inLeg.Length < 50 || outLeg.Length < 50) continue;
+            var turn = Geo2.Diff(outLeg.Bearing, inLeg.Bearing);
+            if (Math.Abs(turn) <= 110) continue;
+            // Which way: towards where the route goes on to (the point after next), else the shorter way.
+            var ahead = pts[Math.Min(i + 2, pts.Count - 1)] - pts[i];
+            var cross = V2.Cross(inLeg.Unit, ahead);
+            var side = Math.Abs(cross) > 100 ? Math.Sign(cross) : Math.Sign(turn);   // +1: left (counter-clockwise); Diff(out, in) > 0 is a left turn
+            var r = Math.Max(600, radii[i]);
+            var hdg = inLeg.Bearing;
+            var pos = pts[i];
+            // Bearing grows clockwise: a left turn takes it down.
+            for (var k = 0; k < 24; k++)
+            {
+                var toNext = (pts[i + 1] - pos).Bearing;
+                if (Math.Abs(Geo2.Diff(toNext, hdg)) < 15) break;
+                var step = 15.0;
+                var newHdg = Geo2.Norm(hdg - side * step);
+                // Chord of the arc for a 15° change of heading.
+                var chord = 2 * r * Math.Sin(step / 2 * Math.PI / 180);
+                pos = pos + V2.FromBearing(Geo2.Norm(hdg - side * step / 2)) * chord;
+                hdg = newHdg;
+                if ((pts[i + 1] - pos).Length < r) break;   // the point is inside the turn: no closer to aim from
+                op.Add(pos); or.Add(r);
+            }
+        }
+        return (op, or);
     }
 
     // ------------------------------------------------------------------ arrivals
