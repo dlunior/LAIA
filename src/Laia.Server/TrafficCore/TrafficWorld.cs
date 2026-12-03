@@ -6208,7 +6208,9 @@ public sealed partial class TrafficWorld
     private (List<V2> pts, int added, int dropped) WithTurn(V2 p, double dir, List<V2> rest, double ias, double altFt)
     {
         var v = Wind.Tas(Math.Max(ias, 140), altFt) * Kt;
-        var r = Math.Max(1200, v * v / (G * Math.Tan(25 * Math.PI / 180)));
+        // Drawn at 22° of bank, a little wider than the 25° it can fly: rolling in and the wind need the margin (2 Dec, CI:
+        // DAL515's turn round after a break-off, drawn at exactly what it could bank, flown a mile wide).
+        var r = Math.Max(1200, v * v / (G * Math.Tan(22 * Math.PI / 180)));
         var res = new List<V2> { p };
         var drop = 0;
         // A point inside the circle it turns on can't be pointed at: go on to the next.
