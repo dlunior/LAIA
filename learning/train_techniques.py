@@ -45,6 +45,9 @@ def main():
     import numpy as np
     import torch
     import torch.nn as nn
+    # The same data gives the same model (2 Dec: a fresh random start each run made the tests that use it flicker).
+    import random
+    random.seed(7); np.random.seed(7); torch.manual_seed(7)
 
     raw = np.fromfile(os.path.join(a.data, "tech_rows.bin"), dtype="<f4")
     if raw.size % COLS:
