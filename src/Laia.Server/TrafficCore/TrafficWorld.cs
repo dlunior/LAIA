@@ -6932,11 +6932,14 @@ public sealed partial class TrafficWorld
                 if (left > 90)
                 {
                     // Far out, as a controller stretches traffic there: 30° off course when a dogleg that wide over a
-                    // longer leg covers it, else up to 45° (2 Dec, KBOS: four arrivals 150 nm out turned up to 57° off
-                    // course at once for 60-nm doglegs).
+                    // longer leg covers it, else 45° (2 Dec, KBOS: four arrivals 150 nm out turned up to 57° off course
+                    // at once for 60-nm doglegs, for delays a gentler one would have taken).
                     var legNm = Math.Clamp(dth - 30, 25, 80);
-                    var by30 = legNm * (1 / Math.Cos(30 * Math.PI / 180) - 1) * 3600 / Math.Max(200, f.Gs);
-                    if (Vector(f, Math.Min(left, 300), rejoinNm: legNm, maxOffDeg: Math.Min(left, 300) * 0.8 <= by30 ? 30 : 45, why: $"{f.Delay:0} s delay for the sequence (number {f.Seq} for {f.Rwy.Ident}), {bySpeed:0} s of it by speed")) f.DelayVectors++;
+                    double By(double deg) => legNm * (1 / Math.Cos(deg * Math.PI / 180) - 1) * 3600 / Math.Max(200, f.Gs);
+                    var needV = Math.Min(left, 300) * 0.8;
+                    // With no holds, a big delay still needs the wide dogleg: 60° only when nothing gentler covers it.
+                    var offDeg = needV <= By(30) ? 30 : needV <= By(45) ? 45 : 60;
+                    if (Vector(f, Math.Min(left, 300), rejoinNm: legNm, maxOffDeg: offDeg, why: $"{f.Delay:0} s delay for the sequence (number {f.Seq} for {f.Rwy.Ident}), {bySpeed:0} s of it by speed")) f.DelayVectors++;
                 }
             }
         }
