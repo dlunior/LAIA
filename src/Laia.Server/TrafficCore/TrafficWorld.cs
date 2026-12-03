@@ -6325,11 +6325,14 @@ public sealed partial class TrafficWorld
         var joinB = Math.Max(sh0.JoinNm, outNm + 3);
         var shB = sh0 with { JoinNm = joinB, BaseNm = Math.Max(sh0.BaseNm, joinB + Math.Max(2, sh0.BaseNm - sh0.JoinNm)) };
         var back = Vectors(outPt, rwy, shB);
-        var pts = back.Count > 0 ? first.Concat(WithTurn(outPt, dirOut, back, 200, f.AltFt).pts.Skip(1)).ToList() : first;
+        // Its turns at the speed it's flying, not less (2 Dec, CI: DAL515's turn round drawn for 200 kt, flown faster, a
+        // mile wide).
+        var kB = Math.Max(200, f.Ias);
+        var pts = back.Count > 0 ? first.Concat(WithTurn(outPt, dirOut, back, kB, f.AltFt).pts.Skip(1)).ToList() : first;
         // A corner of the way back round that turns back on itself, flown as a turn at its own radius (2 Dec, CI: DAL515
         // broken off to the north-east, then round 127° onto its base — flown more than a mile wide of the folded corner).
         {
-            var vb = Wind.Tas(200, f.AltFt) * Kt;
+            var vb = Wind.Tas(kB, f.AltFt) * Kt;
             var rb = vb * vb / (G * Math.Tan(25 * Math.PI / 180));
             pts = TurnBacks(pts, pts.Select(_ => rb).ToList()).pts;
         }
