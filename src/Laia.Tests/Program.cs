@@ -3191,7 +3191,7 @@ Console.WriteLine("== The user's place holds while they slow to keep their spaci
         if (r.Along(u) >= 0) userLand = world.Time;
         world.UserPos = u;
         world.Step(0.5);
-        if (world.Sequence is { } sq && t > 15) { if (seqs.Count == 0 || seqs[^1] != sq.Number) seqs.Add(sq.Number); advice ??= sq.SpeedAdvice; }
+        if (world.Sequence is { } sq && t > 15) { if (seqs.Count == 0 || seqs[^1] != sq.Number) seqs.Add(sq.Number); if (sq.SpeedAdvice is { } sa && (sa.Contains("kt keeps your spacing") || sa.Contains("no speed change needed"))) advice ??= sa; }
         if (!b.OnGround && !double.IsNaN(prevIas)) maxUp = Math.Max(maxUp, (b.Ias - prevIas) / 0.5);
         prevIas = b.Ias;
     }

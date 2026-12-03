@@ -6932,7 +6932,10 @@ public sealed partial class TrafficWorld
                 if (left > 90)
                     // Far out, as a controller stretches traffic there: 30° off course at most, over a longer leg
                     // (2 Dec, KBOS: four arrivals 150 nm out turned up to 57° off course at once for 60-nm doglegs).
-                    if (Vector(f, Math.Min(left, 300), rejoinNm: Math.Clamp(dth - 30, 25, 80), maxOffDeg: 30, why: $"{f.Delay:0} s delay for the sequence (number {f.Seq} for {f.Rwy.Ident}), {bySpeed:0} s of it by speed")) f.DelayVectors++;
+                    // 30° when a dogleg that wide over the leg covers it, else up to 45°.
+                    var legNm = Math.Clamp(dth - 30, 25, 80);
+                    var by30 = legNm * (1 / Math.Cos(30 * Math.PI / 180) - 1) * 3600 / Math.Max(200, f.Gs);
+                    if (Vector(f, Math.Min(left, 300), rejoinNm: legNm, maxOffDeg: Math.Min(left, 300) * 0.8 <= by30 ? 30 : 45, why: $"{f.Delay:0} s delay for the sequence (number {f.Seq} for {f.Rwy.Ident}), {bySpeed:0} s of it by speed")) f.DelayVectors++;
             }
         }
         // Not slowed again for a small delay just after being let go (a delay wavering around 5–10 s turned it off and on).
