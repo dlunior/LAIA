@@ -93,6 +93,52 @@ public sealed class TrackDb
     }
 
     /// <summary>Saves a collected day in one go (replacing it if it was collected before).</summary>
+    /// <summary>The airports that have any day stored.</summary>
+    public HashSet<string> AirportsWithDays()
+    {
+        using var c = Open();
+        using var q = c.CreateCommand();
+        q.CommandText = "SELECT DISTINCT icao FROM airport_days";
+        using var r = q.ExecuteReader();
+        var res = new HashSet<string>();
+        while (r.Read()) res.Add(r.GetString(0));
+        return res;
+    }
+
+    /// <summary>Some airports' tracks for a day already stored, added (or replaced) without touching the others'.</summary>
+    public void AddAirports(string day, IReadOnlyList<Row> rows, IReadOnlyCollection<string> icaos)
+    {
+        lock (_write)
+        {
+            using var c = Open();
+            using var tx = c.BeginTransaction();
+            foreach (var t in new[] { "airport_days", "tracks" })
+                foreach (var i in icaos)
+                {
+                    using var del = c.CreateCommand();
+                    del.Transaction = tx;
+                    del.CommandText = $"DELETE FROM {t} WHERE day = $d AND icao = $i";
+                    del.Parameters.AddWithValue("$d", day); del.Parameters.AddWithValue("$i", i);
+                    del.ExecuteNonQuery();
+                }
+            foreach (var r in rows)
+            {
+                using var a = c.CreateCommand();
+                a.Transaction = tx;
+                a.CommandText = "INSERT INTO airport_days(icao, day, tracks, landings, bytes) VALUES($i, $d, $n, $l, $b)";
+                a.Parameters.AddWithValue("$i", r.Icao); a.Parameters.AddWithValue("$d", day); a.Parameters.AddWithValue("$n", r.Tracks);
+                a.Parameters.AddWithValue("$l", JsonSerializer.Serialize(r.Landings)); a.Parameters.AddWithValue("$b", r.Data.Length);
+                a.ExecuteNonQuery();
+                using var t2 = c.CreateCommand();
+                t2.Transaction = tx;
+                t2.CommandText = "INSERT INTO tracks(icao, day, data) VALUES($i, $d, $x)";
+                t2.Parameters.AddWithValue("$i", r.Icao); t2.Parameters.AddWithValue("$d", day); t2.Parameters.AddWithValue("$x", r.Data);
+                t2.ExecuteNonQuery();
+            }
+            tx.Commit();
+        }
+    }
+
     public void SaveDay(string day, IReadOnlyList<Row> rows, long aircraft, double seconds)
     {
         lock (_write)

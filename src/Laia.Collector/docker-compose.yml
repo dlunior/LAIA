@@ -12,4 +12,4 @@ services:
       - TZ=America/New_York
       - KEEP_DAYS=90
       - FIRST_DAYS=14
-      - COUNTRIES=US,CA
+      - COUNTRIES=US,CA,CARIBBEAN

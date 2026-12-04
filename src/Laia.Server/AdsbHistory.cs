@@ -55,7 +55,10 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
             if (_running is { IsCompleted: false }) return;
             var need = airports.Where(a => Profile(a.Icao) is not { } p || p.Version < AirportProfile.CurrentVersion || DateTime.UtcNow - p.LearnedUtc > TimeSpan.FromDays(60)).ToList();
             // A week old: refreshed from the collector's newer days (only from it — never a download for this).
-            var refresh = airports.Where(a => !need.Contains(a) && Profile(a.Icao) is { } p && DateTime.UtcNow - p.LearnedUtc > TimeSpan.FromDays(7)).ToList();
+            // One that learned nothing (no real tracks seen — the Caribbean before the collector watched it, 3 Dec: MDPC)
+            // asks the collector again after a day, not a week.
+            var refresh = airports.Where(a => !need.Contains(a) && Profile(a.Icao) is { } p
+                && DateTime.UtcNow - p.LearnedUtc > TimeSpan.FromDays(p.Samples.Count == 0 ? 1 : 7)).ToList();
             if (need.Count == 0 && refresh.Count == 0) return;
             var refreshOnly = refresh.Select(a => a.Icao).ToHashSet(StringComparer.OrdinalIgnoreCase);
             need.AddRange(refresh);

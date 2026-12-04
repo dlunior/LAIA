@@ -16,7 +16,7 @@ var options = new CollectorOptions(
     FirstDays: Env("FIRST_DAYS", 14),
     // The US includes its territories with airline service — Puerto Rico and the US Virgin Islands are their own
     // countries in OurAirports' list (27 Nov: San Juan, a JetBlue and Delta focus city, had no tracks).
-    Countries: WithTerritories((Environment.GetEnvironmentVariable("COUNTRIES") ?? "US,CA").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+    Countries: WithTerritories(CountriesSetting().Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         .Select(c => c.ToUpperInvariant()).ToHashSet());
 var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion?.Split('+')[0] ?? "?";
 
@@ -102,7 +102,23 @@ app.MapGet("/", () =>
 
 app.Run();
 
-static IEnumerable<string> WithTerritories(string[] countries) =>
-    countries.Any(c => c.Equals("US", StringComparison.OrdinalIgnoreCase)) ? countries.Concat(new[] { "PR", "VI" }) : countries;
+// The countries watched: "US,CA,CARIBBEAN" unless set otherwise. The shipped compose file said "US,CA", so that is taken
+// as the default too, and the Caribbean comes with it without editing the container (user, 3 Dec: "please add all
+// Caribbean destinations that have scheduled airline service to the list" — MDPC had no days, and the 10 GB worldwide
+// download found nothing usable).
+static string CountriesSetting()
+{
+    var v = (Environment.GetEnvironmentVariable("COUNTRIES") ?? "").Trim();
+    return v.Length == 0 || v.Replace(" ", "").Equals("US,CA", StringComparison.OrdinalIgnoreCase) ? "US,CA,CARIBBEAN" : v;
+}
+
+// The Caribbean: every island country and territory (with the Bahamas and the Turks and Caicos), by ISO code.
+static IEnumerable<string> WithTerritories(string[] countries)
+{
+    var caribbean = new[] { "AG", "AI", "AW", "BB", "BL", "BQ", "BS", "CU", "CW", "DM", "DO", "GD", "GP", "HT", "JM", "KN", "KY", "LC", "MF", "MQ", "MS", "PR", "SX", "TC", "TT", "VC", "VG", "VI" };
+    var res = countries.SelectMany(c => c.Equals("CARIBBEAN", StringComparison.OrdinalIgnoreCase) ? caribbean : new[] { c }).ToList();
+    if (res.Any(c => c.Equals("US", StringComparison.OrdinalIgnoreCase))) res.AddRange(new[] { "PR", "VI" });
+    return res.Distinct(StringComparer.OrdinalIgnoreCase);
+}
 
 public sealed record CollectorOptions(string DataDir, int KeepDays, int FirstDays, HashSet<string> Countries);

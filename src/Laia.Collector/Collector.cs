@@ -46,6 +46,7 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
                 if (back.Count > 0) log.LogInformation("{n} day(s) to read again for their flights: {days}", back.Count, string.Join(", ", back.Select(t => t.Day)));
                 for (var i = 0; i < back.Count && !ct.IsCancellationRequested; i++)
                     await CollectDay(http, back[i], i + 1, back.Count, ct, legsOnly: true);
+                await CatchUpNewAirports(http, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception ex)
@@ -59,6 +60,26 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
     }
 
     // ---------------------------------------------------------------- airports
+
+    /// <summary>
+    /// Airports newly added to those watched (the Caribbean, 3 Dec) get the newest days already stored read again for
+    /// them alone — up to FIRST_DAYS of them — so LAIA can learn them at once instead of after weeks. What has been caught
+    /// up is kept in watched.txt; the first time, every airport with no day stored is caught up.
+    /// </summary>
+    private async Task CatchUpNewAirports(HttpClient http, CancellationToken ct)
+    {
+        var file = Path.Combine(opt.DataDir, "watched.txt");
+        var seen = File.Exists(file) ? File.ReadAllLines(file).Select(l => l.Trim()).Where(l => l.Length > 0).ToHashSet() : db.AirportsWithDays();
+        var fresh = _airports.Where(a => !seen.Contains(a.Icao)).ToList();
+        if (fresh.Count == 0) { if (!File.Exists(file)) File.WriteAllLines(file, _airports.Select(a => a.Icao)); return; }
+        var have = db.Days().ToHashSet();
+        var days = (await Releases(http, opt.FirstDays, ct)).Where(r => have.Contains(r.Day)).OrderByDescending(r => r.Day, StringComparer.Ordinal).Take(opt.FirstDays).ToList();
+        log.LogInformation("{n} airports newly watched ({list}): the newest {d} stored days read again for them", fresh.Count,
+            string.Join(" ", fresh.Take(40).Select(a => a.Icao)) + (fresh.Count > 40 ? " …" : ""), days.Count);
+        for (var i = 0; i < days.Count && !ct.IsCancellationRequested; i++)
+            await CollectDay(http, days[i], i + 1, days.Count, ct, only: fresh);
+        if (!ct.IsCancellationRequested) File.WriteAllLines(file, _airports.Select(a => a.Icao).Concat(seen).Distinct());
+    }
 
     /// <summary>
     /// The airports watched: every airport in the chosen countries with scheduled airline service (OurAirports' open
@@ -171,15 +192,16 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
         public void Dispose() { W.Dispose(); Gz.Dispose(); Ms.Dispose(); }
     }
 
-    private async Task CollectDay(HttpClient http, Release rl, int n, int of, CancellationToken ct, bool legsOnly = false)
+    private async Task CollectDay(HttpClient http, Release rl, int n, int of, CancellationToken ct, bool legsOnly = false, List<Airport>? only = null)
     {
         var started = DateTime.UtcNow;
         var total = rl.Parts.Sum(p => p.size);
-        log.LogInformation("Collecting adsb.lol {day} ({gb:0.0} GB, streamed) for {apts} airports — day {n} of {of}", rl.Day, total / 1e9, _airports.Count, n, of);
+        var apts = only ?? _airports;
+        log.LogInformation("Collecting adsb.lol {day} ({gb:0.0} GB, streamed) for {apts} airports{what} — day {n} of {of}", rl.Day, total / 1e9, apts.Count, only is null ? "" : " newly watched", n, of);
         // Airports by 1° square, each listed in every square within 45 nm of it, so each point is checked only against
         // the airports that could be near it.
         var cells = new Dictionary<(int, int), List<Airport>>();
-        foreach (var a in _airports)
+        foreach (var a in apts)
         {
             var dLat = 0.8; var dLon = Math.Min(10, 0.8 / Math.Max(0.1, Math.Cos(a.Lat * Math.PI / 180)));
             for (var la = (int)Math.Floor(a.Lat - dLat); la <= (int)Math.Floor(a.Lat + dLat); la++)
@@ -189,7 +211,7 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
                     l.Add(a);
                 }
         }
-        var maxAlt = (_airports.Count == 0 ? 0 : _airports.Max(a => a.ElevFt)) + TrackStore.AboveFt;
+        var maxAlt = (apts.Count == 0 ? 0 : apts.Max(a => a.ElevFt)) + TrackStore.AboveFt;
         var outs = new Dictionary<string, Out>();
         long aircraft = 0, kept = 0;
         // The day's real flights: each aircraft's take-offs and landings at the airports watched (TraceLegs).
@@ -224,7 +246,7 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
                 List<TrackPoint>? pts;
                 try { pts = AdsbTrace.Parse(bytes, passengerJetsOnly: true); } catch { continue; }
                 if (pts is null || pts.Count < 5) continue;
-                try { foreach (var lg in TraceLegs.Extract(bytes, Near)) { TraceLegs.Write(legW, lg); legCount++; } } catch { }
+                if (only is null) try { foreach (var lg in TraceLegs.Extract(bytes, Near)) { TraceLegs.Write(legW, lg); legCount++; } } catch { }
                 if (legW.BytesPending > 1 << 16) legW.Flush();
                 if (legsOnly) { Now = $"reading {rl.Day} again for its flights (day {n} of {of}): {legCount:N0} flights"; continue; }
                 near.Clear();
@@ -253,6 +275,15 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
             }
             Now = $"saving {rl.Day}";
             legW.WriteEndArray(); legW.Flush(); legW.Dispose(); legGz.Dispose();
+            if (only is not null)
+            {
+                // Newly watched airports, added to a day already stored: the others' tracks and the day's flights untouched.
+                var addRows = outs.Select(kv => new TrackDb.Row(kv.Key, kv.Value.Tracks, kv.Value.Landings, kv.Value.Finish())).ToList();
+                db.AddAirports(rl.Day, addRows, only.Select(a => a.Icao).ToList());
+                Last = $"{rl.Day}: {kept:N0} tracks added at {addRows.Count} newly watched airports, took {(DateTime.UtcNow - started).TotalMinutes:0} min";
+                log.LogInformation("Collected {last}", Last);
+                return;
+            }
             db.SaveLegs(rl.Day, legCount, legMs.ToArray());
             log.LogInformation("Flights on {day}: {n:N0} take-offs and landings kept for the timetable", rl.Day, legCount);
             if (legsOnly) return;
