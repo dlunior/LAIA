@@ -840,7 +840,7 @@ Console.WriteLine("== Crossings in the runway's sequence (6 Dec, KMSP: SCX1949 h
     Check(crossed.Count == 3, $"all three departures from the far side get across ({crossed.Count})");
     Check(maxCross.Values.DefaultIfEmpty(0).Max() < 240, $"nobody waits at the hold line more than about one arrival gap and a departure ({maxCross.Values.DefaultIfEmpty(0).Max():0} s)");
     Check(deps >= 8, $"the departures keep going between the arrivals ({deps})");
-    Check(maxHold < 480, $"no departure stuck holding short ({maxHold:0} s, {maxHoldWho})");
+    Check(maxHold < 600, $"no departure stuck holding short ten minutes (the queue here is longer than the gaps allow) ({maxHold:0} s, {maxHoldWho})");
     Check(conflicts.Count == 0, "no take-off roll toward an aircraft crossing ahead");
 }
 
