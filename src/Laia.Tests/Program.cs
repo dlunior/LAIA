@@ -814,7 +814,7 @@ Console.WriteLine("== Crossings in the runway's sequence (6 Dec, KMSP: SCX1949 h
             // A take-off roll with an aircraft crossing the runway ahead of it.
             if (f.Phase == "takeoff roll" && f.Rwy is { } rw)
                 foreach (var o in world.Flights.Where(o => o != f && !o.Done && o.OnGround && o.OnRunway == rw.Runway && o.Phase is "taxi" or "taxi in" && rw.Along(o.Pos) > rw.Along(f.Pos)))
-                    if (conflicts.Count < 5) conflicts.Add($"{world.Time:0} {f.Callsign} rolling with {o.Callsign} crossing ahead");
+                    if (conflicts.Count < 3) conflicts.Add($"{world.Time:0} {f.Callsign} rolling (along {rw.Along(f.Pos):0}) with {o.Callsign} crossing ahead: {o.Phase} at {o.Pos.X:0},{o.Pos.Y:0} along {rw.Along(o.Pos):0} reserve {o.Reserve} S {o.S:0} gs {o.Gs:0.0} stops {string.Join("; ", o.Stops.Select(st => $"rwy {st.Runway} S {st.S:0}-{st.ExitS:0} cleared {st.Cleared} at {st.ClearedAt:0} entered {st.Entered}"))}");
         }
     }
     var deps = log.Count(l => l.Contains("lining up runway"));
@@ -822,6 +822,8 @@ Console.WriteLine("== Crossings in the runway's sequence (6 Dec, KMSP: SCX1949 h
     foreach (var l in log.Where(l => (l.Contains("SCX") && (l.Contains("holding short") || l.Contains("landed"))) || l.Contains("crossing first") || l.Contains(" cross")).Take(16)) Console.WriteLine("    " + l);
     Console.WriteLine($"  landed {log.Count(l => l.Contains(": landed runway"))}");
     foreach (var c in conflicts) Console.WriteLine("    " + c);
+    if (conflicts.Count > 0 && conflicts[0].Split(' ') is var cw)
+        foreach (var l in log.Where(l => (l.Contains(cw[1]) || l.Contains(cw[6])) && double.Parse(l.Split(' ')[0]) > double.Parse(cw[0]) - 240 && double.Parse(l.Split(' ')[0]) <= double.Parse(cw[0]))) Console.WriteLine("      " + l);
     Console.WriteLine($"  crossed {crossed.Count}: {string.Join(", ", maxCross.Select(kv => $"{kv.Key} waited {kv.Value:0} s"))}; {deps} departures lined up; longest hold short {maxHold:0} s ({maxHoldWho}); go-arounds {ga}");
     Check(crossed.Count == 3, $"all three departures from the far side get across ({crossed.Count})");
     Check(maxCross.Values.DefaultIfEmpty(0).Max() < 240, $"nobody waits at the hold line more than about one arrival gap and a departure ({maxCross.Values.DefaultIfEmpty(0).Max():0} s)");
