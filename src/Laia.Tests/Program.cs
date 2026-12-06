@@ -789,10 +789,10 @@ Console.WriteLine("== Crossings in the runway's sequence (6 Dec, KMSP: SCX1949 h
     // Departures queued for the runway, arrivals to it about every 2.5 minutes, and three arrivals for the far side.
     for (var i = 0; i < 12; i++)
         sched.Legs.Add(new() { Airline = "DAL", Operator = "DAL", Title = "T", Type = "B739", Reg = $"N{i}XD", Flight = $"{500 + i}", Dep = "TEST", Arr = "KYYY", DepMin = start + 2 + i, ArrMin = start + 150 });
-    for (var i = 0; i < 10; i++)
-        sched.Legs.Add(new() { Airline = "DAL", Operator = "DAL", Title = "T", Type = "A321", Reg = $"N{i}DA", Flight = $"{700 + i}", Dep = "KXXX", Arr = "TEST", DepMin = start - 120, ArrMin = (int)(start + 6 + i * 2.5) });
+    for (var i = 0; i < 14; i++)
+        sched.Legs.Add(new() { Airline = "DAL", Operator = "DAL", Title = "T", Type = "A321", Reg = $"N{i}DA", Flight = $"{700 + i}", Dep = "KXXX", Arr = "TEST", DepMin = start - 120, ArrMin = start + 6 + i * 2 });
     for (var i = 0; i < 3; i++)
-        sched.Legs.Add(new() { Airline = "SCX", Operator = "SCX", Title = "S", Type = "B738", Reg = $"N{i}SY", Flight = $"{560 + i}", Dep = "KXXX", Arr = "TEST", DepMin = start - 120, ArrMin = start + 7 + i * 5 });
+        sched.Legs.Add(new() { Airline = "SCX", Operator = "SCX", Title = "S", Type = "B738", Reg = $"N{i}SY", Flight = $"{560 + i}", Dep = "KXXX", Arr = "TEST", DepMin = start - 120, ArrMin = start + 7 + i * 6 });
     var world = new TrafficWorld(apt, new TestSource(), seed: 5) { Level = TrafficLevel.RealWorld, Wind = new Wind(270, 8), Schedule = sched, WeekMinute = start, SafetyLogic = true, LocalMinuteOverride = 12 * 60 };
     var log = new List<string>(); world.Log = l => log.Add($"{world.Time:0} {l}");
     var maxCross = new Dictionary<string, double>(); var crossed = new HashSet<string>();
@@ -818,7 +818,8 @@ Console.WriteLine("== Crossings in the runway's sequence (6 Dec, KMSP: SCX1949 h
     }
     var deps = log.Count(l => l.Contains("lining up runway"));
     var ga = log.Count(l => l.Contains("going around"));
-    foreach (var l in log.Where(l => l.Contains("SCX") && (l.Contains("holding short") || l.Contains("cross"))).Take(10)) Console.WriteLine("    " + l);
+    foreach (var l in log.Where(l => (l.Contains("SCX") && (l.Contains("holding short") || l.Contains("landed"))) || l.Contains("crossing first") || l.Contains(" cross")).Take(16)) Console.WriteLine("    " + l);
+    Console.WriteLine($"  landed {log.Count(l => l.Contains(": landed runway"))}");
     foreach (var c in conflicts) Console.WriteLine("    " + c);
     Console.WriteLine($"  crossed: {string.Join(", ", maxCross.Select(kv => $"{kv.Key} waited {kv.Value:0} s"))}; {deps} departures lined up; longest hold short {maxHold:0} s ({maxHoldWho}); go-arounds {ga}");
     Check(crossed.Count == 3, $"all three arrivals for the far side get across ({crossed.Count})");
