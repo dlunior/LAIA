@@ -437,6 +437,19 @@ public sealed class AirportModel
                     break;
                 case 12 or 13 or 14 or 16: // holds and procedure turns: skip
                     break;
+                case 17 when hasFix && l.Turn is 1 or 2 && l.DistanceM > 0 && !(l.Fix is { Length: > 0 } rf && skip.Contains(rf))
+                                     && RfArc(cur, Map.ToXY(l.Lat, l.Lon), l.DistanceM, l.Turn == 1) is { Count: > 0 } arc:
+                {
+                    // RF ("radius to fix"): the published arc, not the straight chord (5 Dec, CYWG RNAV 18 Y: BEVEX → URVEV →
+                    // IKNAX → VIPNU → PIGNI is arcs; drawn straight, the way in was ~3 nm short, URVEV's "at or above
+                    // 4,900" looked above the glidepath and was dropped). Arc points every ~10°, the fix's restrictions
+                    // at its end.
+                    foreach (var q in arc.Take(arc.Count - 1)) pts.Add(new AirPoint(q, "", 0, 0, 0));
+                    cur = arc[^1];
+                    if (maxA > 0) alt = Math.Min(Math.Max(alt, minA), maxA); else if (minA > 0) alt = Math.Max(alt, minA);
+                    pts.Add(new AirPoint(cur, l.Fix, minA, maxA, l.SpeedKt));
+                    break;
+                }
                 default:
                     if (!hasFix || (l.Fix is { Length: > 0 } lf && skip.Contains(lf))) break;
                     cur = Map.ToXY(l.Lat, l.Lon);
@@ -446,6 +459,36 @@ public sealed class AirportModel
             }
         }
         return pts;
+    }
+
+    /// <summary>
+    /// Points along a published arc from <paramref name="a"/> to <paramref name="b"/> whose length along the arc is
+    /// <paramref name="arcM"/>, turning left or right; empty when the length is no longer than the straight line (nothing
+    /// to bend). The arc's angle is found from chord / arc length = sin(θ/2) / (θ/2).
+    /// </summary>
+    internal static List<V2> RfArc(V2 a, V2 b, double arcM, bool left)
+    {
+        var res = new List<V2>();
+        var c = (b - a).Length;
+        if (c < 50 || arcM <= c * 1.003) return res;
+        double lo = 1e-6, hi = 2 * Math.PI - 1e-6;
+        for (var k = 0; k < 60; k++) { var m = (lo + hi) / 2; if (Math.Sin(m / 2) / (m / 2) > c / arcM) lo = m; else hi = m; }
+        var th = (lo + hi) / 2;
+        var r = arcM / th;
+        var u = (b - a) * (1 / c);
+        var leftN = new V2(-u.Y, u.X);
+        var mid = (a + b) * 0.5;
+        var d = r * Math.Cos(th / 2);                  // negative past a half circle: the centre is on the other side
+        var centre = mid + leftN * (left ? d : -d);
+        var a0 = Math.Atan2(a.Y - centre.Y, a.X - centre.X);
+        var sign = left ? 1.0 : -1.0;                  // left: counter-clockwise (x east, y north)
+        var n = Math.Max(2, (int)Math.Ceiling(th / (10 * Math.PI / 180)));
+        for (var k = 1; k <= n; k++)
+        {
+            var ang = a0 + sign * th * k / n;
+            res.Add(k == n ? b : new V2(centre.X + r * Math.Cos(ang), centre.Y + r * Math.Sin(ang)));
+        }
+        return res;
     }
 }
 

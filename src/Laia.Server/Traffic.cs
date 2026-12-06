@@ -366,6 +366,22 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         // Traffic off is all traffic off (user, 15 Nov: "if the traffic is off, why do I see traffic?").
         if (Level == TrafficLevel.Off) return new();
         var worlds = Worlds().ToList();
+        // Departures that have just climbed out: the whole sky takes them on from where they are, and they're drawn from
+        // then on — not hidden as the airport's for its 200 nm, nor below 8,000 ft (5 Dec, MDPC: DAL1919 vanished at
+        // 8,800 ft, 25 nm out, 3.5 nm from the user).
+        foreach (var w0 in worlds)
+        {
+            List<(string Callsign, double Lat, double Lon, double AltFt)> outs;
+            lock (w0.ClimbedOut) { outs = w0.ClimbedOut.ToList(); w0.ClimbedOut.Clear(); }
+            foreach (var o in outs)
+            {
+                var fit = network.Adopt(o.Callsign, w0.Apt.Icao, o.Lat, o.Lon, NetClock);
+                _handedOut[o.Callsign] = DateTime.UtcNow;
+                log.LogInformation("{cs}: climbed out of {apt} at {alt:N0} ft — {what}", o.Callsign, w0.Apt.Icao, o.AltFt,
+                    fit is { } nmOff ? (nmOff < 15 ? $"carried on by the whole sky from there ({nmOff:0.0} nm from its schedule's place)" : $"the whole sky's flight is {nmOff:0} nm away; not carried on") : "not in the whole sky's schedules; not carried on");
+            }
+        }
+        foreach (var k in _handedOut.Where(kv => DateTime.UtcNow - kv.Value > TimeSpan.FromMinutes(30)).Select(kv => kv.Key).ToList()) _handedOut.Remove(k);
         var exclude = new HashSet<string>(worlds.SelectMany(x => x.Flights).Select(f => f.Reg).Where(r => r.Length > 0), StringComparer.OrdinalIgnoreCase);
         var callsigns = worlds.SelectMany(x => x.Flights).Where(f => !f.Done).Select(f => f.Callsign).ToHashSet();
         var cand = new List<(Laia.Server.TrafficCore.NetLeg l, bool keep, bool near)>();
@@ -373,10 +389,12 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         foreach (var p in network.Around(NetClock, sim.Lat, sim.Lon, DrawRadiusNm + 40, exclude, 400))
         {
             var l = p.Leg;
-            if (p.AltFt < 8000 || TrafficWorld.IsCargo(l.Airline) || TrafficWorld.IsCargo(l.Operator) || Perf.For(l.Type).Family == "turboprop") continue;
+            var handed = _handedOut.ContainsKey(l.Callsign);
+            if ((p.AltFt < 8000 && !handed) || TrafficWorld.IsCargo(l.Airline) || TrafficWorld.IsCargo(l.Operator) || Perf.For(l.Type).Family == "turboprop") continue;
             var keep = TrafficWorld.KeepAtLevel(Level, l.Reg.Length > 0 ? l.Reg : l.Callsign);   // the level thins it, as at the airports
             if (callsigns.Contains(l.Callsign)) continue;
             var owned = false;
+            if (!handed)
             foreach (var wd in worlds)
             {
                 var d = Geo2.DistanceNm(p.Lat, p.Lon, wd.Apt.Data.Lat, wd.Apt.Data.Lon);
@@ -747,6 +765,8 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     /// PSA). LAIA Sim had been given only the operator, found nothing, and drew any airline's livery of the type (5 Dec,
     /// CYWG: Jazz, Endeavor and PSA CRJ-900s all in SAS colours).
     /// </summary>
+    private readonly Dictionary<string, DateTime> _handedOut = new();
+
     private string LiveryAirline(string op, string? brand, string type)
     {
         brand ??= "";

@@ -28,6 +28,8 @@ public sealed class NetLeg
     /// clock minute, turned VecAngle degrees (+ right) for VecOutMin, then back the same way onto its route.
     /// </summary>
     public double SepLagMin, SpdKt, VecStart = double.NaN, VecOutMin, VecAngle;
+    /// <summary>Minutes its timing is moved to carry on from where an airport's departure really left (NetworkStore.Adopt).</summary>
+    public double AdoptMin;
     /// <summary>
     /// Its route (user, 18 Nov: "would adding the real world routes to our sim traffic help?" — "yes"): points from the
     /// departure airport to the arrival airport (both included) along its FAA preferred route and, into an airport LAIA
@@ -143,7 +145,7 @@ public static class NetworkModel
     {
         if (!l.Located || l.DistNm < 15) return null;
         var clock = weekMin;
-        weekMin -= l.MeterMin + l.SepLagMin;
+        weekMin -= l.MeterMin + l.SepLagMin + l.AdoptMin;
         var block = l.BlockMin;
         if (block < 10) return null;
         var e = ((weekMin - l.DepMin) % 10080 + 10080) % 10080;

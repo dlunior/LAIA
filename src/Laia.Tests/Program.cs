@@ -2384,6 +2384,21 @@ Console.WriteLine("== Arrival flows: real arrivals grouped by where they come fr
     Check(na?.FlowSector is not null, "a new arrival has its flow from the start, not only once its route is rebuilt");
 }
 
+Console.WriteLine("== Curved (RF) legs drawn as their published arc, not the chord (5 Dec, CYWG RNAV 18 Y)");
+{
+    // A quarter circle of radius 2 nm turning right from heading north: from (0,0) to (2,2) nm, 3.14 nm along the arc.
+    var nm = Geo2.MPerNm; var r = 2 * nm;
+    var arc = AirportModel.RfArc(new V2(0, 0), new V2(r, r), r * Math.PI / 2, left: false);
+    var len = 0.0; var prev = new V2(0, 0); var worst = 0.0;
+    foreach (var q in arc) { len += (q - prev).Length; prev = q; worst = Math.Max(worst, Math.Abs((q - new V2(r, 0)).Length - r)); }
+    Console.WriteLine($"  {arc.Count} points, {len / nm:0.00} nm along them (published {Math.PI:0.00}, chord {Math.Sqrt(8):0.00}); furthest off the circle {worst:0} m");
+    Check(arc.Count >= 8 && Math.Abs(len / nm - Math.PI) < 0.05, "the arc is as long as published, not the straight line");
+    Check(worst < 5, "and on the circle round its centre (to the right, turning right)");
+    var arcL = AirportModel.RfArc(new V2(0, 0), new V2(-r, r), r * Math.PI / 2, left: true);
+    Check(arcL.All(q => (q - new V2(-r, 0)).Length - r is > -5 and < 5), "a left turn's arc curves the other way");
+    Check(AirportModel.RfArc(new V2(0, 0), new V2(r, r), r * 1.414, left: false).Count == 0, "no arc when the length is the straight line's");
+}
+
 Console.WriteLine("== A departure that turns back on itself: a flyable turn, then direct (KONT POM1 off 08L, 1 Dec)");
 {
     var nm = Geo2.MPerNm;

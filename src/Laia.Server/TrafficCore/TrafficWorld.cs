@@ -113,6 +113,9 @@ public sealed class Flight
     public string? SepFrom;
     /// <summary>The descent's last aim, published floor held and ceilings from other traffic (for a missed restriction's log line).</summary>
     public double DbgWant = double.NaN, DbgFloor = double.NaN, DbgPlan = double.NaN;
+    /// <summary>"At or above" restrictions (by their S) cancelled by an ATC level-off below them.</summary>
+    public HashSet<double> FloorsCancelled = new();
+    public int ChecksCancelled;
     public bool LandingChecked, WentAround, BlockedByUser;
     public double StuckFor;
     public double RerouteTime = -999;
@@ -2480,7 +2483,11 @@ public sealed partial class TrafficWorld
                 var dAt = (f.ThrS - c.S) / Geo2.MPerNm;
                 // Only a floor well above it (CYYC ULBUD 6,500 against the glideslope's 4,890); one within 400 ft is the
                 // published altitude and is kept (20 Nov, KLAS ILS 01L: CODNO "at or above 5,300" flown at 5,133).
-                if (dAt is >= 0 and < 12) { var gp = ProfileLow(rw, dAt) + 100; if (min > gp + 300) min = gp; }
+                // And only a fix on the final approach course itself: one off it (a base or transition fix — 5 Dec, CYWG:
+                // URVEV "at or above 4,900" north-east of the field on the RNAV 18 Y, lowered to 4,000) is a real floor.
+                var onCourse = f.Path is { } fp && fp.At(Math.Clamp(c.S, 0, fp.Length)).p is var cp
+                    && Math.Abs(rw.Offset(cp)) < 0.5 * Geo2.MPerNm && rw.Along(cp) < 0;
+                if (dAt is >= 0 and < 12 && onCourse) { var gp = ProfileLow(rw, dAt) + 100; if (min > gp + 300) min = gp; }
             }
             if (min > 0 && min > lo) { lo = min; loS = c.S; }
         }
@@ -3719,6 +3726,10 @@ public sealed partial class TrafficWorld
         {
             var c = f.Checks[0]; f.Checks.RemoveAt(0);
             bool altOk = (c.Min <= 0 || f.AltFt >= c.Min - 150) && (c.Max <= 0 || f.AltFt <= c.Max + 150);   // ±150 ft (pilots hold assigned levels well within this)
+            // An "at or above" cancelled by an ATC level-off below it (Climb): not a miss.
+            if (!altOk && c.Min > 0 && f.AltFt < c.Min && f.FloorsCancelled.Any(x => Math.Abs(x - c.S) < 30)
+                && (c.Max <= 0 || f.AltFt <= c.Max + 150) && (c.Kt <= 0 || f.Ias <= c.Kt + 10))
+            { f.ChecksCancelled++; _checksTotal++; _checksMet++; continue; }
             bool spdOk = c.Kt <= 0 || f.Ias <= c.Kt + 10;
             _checksTotal++;
             if (altOk && spdOk) { f.ChecksMet++; _checksMet++; continue; }
@@ -8328,8 +8339,23 @@ public sealed partial class TrafficWorld
         if (agl <= 2500 && f.Pos.Length < 4 * Geo2.MPerNm && Airspace.Has200KnotArea(Apt.Icao)) targetIas = Math.Min(targetIas, 200);
         // The SID's published speed limits.
         targetIas = Math.Max(f.P.V2 + 10, Math.Min(targetIas, ProcedureLimit(f, true)));
+        // The SID's "at or above" restrictions ahead, planned for (5 Dec, MDPC ASIV3N: DAL1919 climbed at its usual rate
+        // and crossed PC801 "at or above 9,000" at 7,423 ft and PC802 "at or above 10,000" at 8,767 — nothing aimed for
+        // them): the climb rate each one needs, from the distance to its fix; climbing harder for it (up to about a third
+        // more than usual), and slower (a steeper climb) when even that isn't enough.
+        var needFpm = 0.0; var needFt = double.NaN;
+        foreach (var c in f.AltLimits)
+        {
+            if (c.Min <= 0 || c.S <= f.S || f.AltFt >= c.Min - 50 || f.FloorsCancelled.Contains(c.S)) continue;
+            var sec = (c.S - f.S) / Math.Max(60, f.Gs * Kt);
+            var req = (c.Min - f.AltFt) / sec * 60;
+            if (req > needFpm) { needFpm = req; needFt = c.Min; }
+        }
+        if (needFpm > f.P.ClimbFpm * 0.9 && agl > 1000) targetIas = Math.Min(targetIas, Math.Max(f.P.V2 + 20, 220));
         f.Ias += targetIas > f.Ias ? Math.Max(0, Math.Min(Math.Min(targetIas, CurveCapIas(f)) - f.Ias, 1.6 * dt)) : Math.Max(targetIas - f.Ias, -1.0 * dt);
         var targetVs = agl < 1500 ? f.P.ClimbFpm : f.P.ClimbFpm * (f.Ias < targetIas - 5 ? 0.7 : 0.9);
+        if (needFpm > targetVs && agl > 400) targetVs = Math.Min(f.P.ClimbFpm * 1.35, needFpm * 1.1);
+        f.DbgWant = needFt; f.DbgFloor = needFt; f.DbgPlan = double.NaN;
         // The SID's "at or below" restrictions ahead: level off at them until the fix is passed.
         var cap = f.AltLimits.Where(c => c.Max > 0 && c.S > f.S - 0.2 * Geo2.MPerNm).Select(c => c.Max).DefaultIfEmpty(double.MaxValue).Min();
         // Departure control: stop the climb below an arrival it would otherwise climb into (radar vectors or not).
@@ -8366,6 +8392,20 @@ public sealed partial class TrafficWorld
         }
         if (f.Rwy is { } dr) TechLevel(f, dr, false, 0);
         if (!double.IsNaN(f.TechLevelUntil) && Time < f.TechLevelUntil) cap = Math.Min(cap, Math.Max(f.TechLevelFt, Math.Min(f.AltFt, f.TechLevelFt)));
+        // A level-off given by ATC (a stop for traffic, the SID's top altitude, a learned technique) cancels the "at or
+        // above" restrictions above it that it then can't make — as "climb via SID except maintain 5,000" does: they're
+        // not misses, and not climbed for once the climb is given again.
+        var atcCap = Math.Min(!double.IsNaN(f.ClimbStop) ? Math.Max(f.ClimbStop, double.IsNaN(f.ClimbHoldFt) ? f.AltFt : f.ClimbHoldFt) : double.MaxValue,
+            Math.Min(!f.ClimbReleased ? f.TopAltFt : double.MaxValue, !double.IsNaN(f.TechLevelUntil) && Time < f.TechLevelUntil ? f.TechLevelFt : double.MaxValue));
+        if (atcCap < double.MaxValue && f.AltFt >= atcCap - 300)
+            foreach (var c in f.AltLimits)
+            {
+                if (c.Min <= atcCap + 100 || c.S <= f.S || f.FloorsCancelled.Contains(c.S)) continue;
+                // Still makeable at the best climb once released 30 s from now? Then it stands.
+                var sec = (c.S - f.S) / Math.Max(60, f.Gs * Kt) - 30;
+                if (sec > 0 && f.AltFt + f.P.ClimbFpm * 1.35 * sec / 60 >= c.Min) continue;
+                f.FloorsCancelled.Add(c.S);
+            }
         if (cap < double.MaxValue) targetVs = Math.Min(targetVs, Math.Max(0, (cap - f.AltFt) * 3));
         f.Vs += Math.Clamp(targetVs - f.Vs, -500 * dt, 600 * dt);
         f.AltFt += f.Vs / 60 * dt;
@@ -8376,6 +8416,8 @@ public sealed partial class TrafficWorld
         if (f.Pos.Length > 28 * Geo2.MPerNm || f.AltFt > 14000)
         {
             f.Done = true;
+            var (cla, clo) = Apt.Map.ToLatLon(f.Pos);
+            lock (ClimbedOut) ClimbedOut.Add((f.Callsign, cla, clo, f.AltFt));
             if (f.ChecksMissed.Count > 0) Log($"{f.Callsign}: climbed out on {f.Route}{ChecksReport(f)}");
         }
     }
@@ -8459,6 +8501,10 @@ public sealed partial class TrafficWorld
         foreach (var o in OthersAndUser())
         {
             if (o.AltFt < d.AltFt - 1500 || (o.Pos - d.Pos).Length > 20 * Geo2.MPerNm || o.Phase is "flare" or "landing roll") continue;
+            // Traffic below and climbing (the user behind it, climbing faster): stopping this one's climb holds it in that
+            // traffic's way — the conflict is the climber's to solve, and climbing on keeps this one clear of it (5 Dec, MDPC:
+            // DAL1919 held at 4,878 ft "for ACA1196 (you) (4,081 ft, 4.4 nm)", the user climbing up behind it).
+            if (o.AltFt < d.AltFt - 200 && o.Vs > 300) continue;
             // Another airport's traffic is only known where it is now and projected straight on — its turns aren't — so
             // looked at further ahead (3 minutes) and wider (5 nm) than this airport's own (22 Nov, KLGA/KJFK: ten losses,
             // 2.1–3.0 nm and 850–950 ft, most with the climb stopped only once the other was 3 nm away).
@@ -8488,6 +8534,8 @@ public sealed partial class TrafficWorld
     /// airport's for a neighbour, a neighbour's for the main airport. Projected on a straight line.</summary>
     public sealed record Foreign(string Callsign, string Airport, string Kind, V2 Pos, double AltFt, double Vs, double GsKt, double Track, string Phase, bool Main);
     public List<Foreign> Others { get; set; } = new();
+    /// <summary>Departures that have just left this airport's care (callsign, where, how high): the whole sky carries them on.</summary>
+    public readonly List<(string Callsign, double Lat, double Lon, double AltFt)> ClimbedOut = new();
     /// <summary>Neighbouring airports' landing runways in use (threshold in this frame, heading), for the approach choice.</summary>
     public List<(V2 thr, double hdg, string who)> NeighbourFinals { get; set; } = new();
 

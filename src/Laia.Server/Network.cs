@@ -332,6 +332,35 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
     {
         lock (_gate) return _legs.FirstOrDefault(l => l.Id == id);
     }
+
+    /// <summary>
+    /// An airport's departure that has climbed out, carried on by the whole sky from where it really is (5 Dec, MDPC:
+    /// DAL1919 left the airport 25 nm out at 8,800 ft and vanished — its whole-sky flight ran on the schedule's times,
+    /// somewhere else): its leg's timing moved so that it is there now. Returns how far off the best fit is (nm), or
+    /// null when the whole sky hasn't that flight.
+    /// </summary>
+    public double? Adopt(string callsign, string dep, double lat, double lon, double weekMin)
+    {
+        lock (_gate)
+        {
+            double? best = null;
+            foreach (var l in _legs)
+            {
+                if (!l.Located || l.Callsign != callsign || !l.Dep.Equals(dep, StringComparison.OrdinalIgnoreCase)) continue;
+                var keep = l.AdoptMin; double bestLag = keep, bestD = double.MaxValue;
+                for (var lag = -360.0; lag <= 360; lag += 0.25)
+                {
+                    l.AdoptMin = lag;
+                    if (NetworkModel.At(l, weekMin) is not { } p) continue;
+                    var d = Geo2.DistanceNm(lat, lon, p.Lat, p.Lon);
+                    if (d < bestD) { bestD = d; bestLag = lag; }
+                }
+                l.AdoptMin = bestD < 15 ? bestLag : keep;
+                if (best is null || bestD < best) best = bestD;
+            }
+            return best;
+        }
+    }
 }
 
 public sealed class NetworkUpdater(WorldAirports world, NetworkStore net) : BackgroundService
