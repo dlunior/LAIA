@@ -2384,6 +2384,14 @@ Console.WriteLine("== Arrival flows: real arrivals grouped by where they come fr
     Check(na?.FlowSector is not null, "a new arrival has its flow from the start, not only once its route is rebuilt");
 }
 
+Console.WriteLine("== Live runways from airline traffic only (6 Dec, KMLB: trainers on 09L)");
+{
+    var cases = new (string cat, string type, bool want)[] { ("A1", "C172", false), ("A1", "", false), ("A7", "R44", false), ("A3", "B738", true), ("A5", "B77W", true),
+        ("A2", "CRJ2", true), ("A2", "E145", true), ("A2", "PC12", false), ("", "A320", true), ("", "C172", false), ("A2", "C208", false) };
+    foreach (var (cat, type, want) in cases)
+        Check(Laia.Server.LiveRunways.Airliner(cat, type) == want, $"{(cat.Length > 0 ? cat : "no category")} {(type.Length > 0 ? type : "(no type)")}: {(want ? "counted" : "not counted")}");
+}
+
 Console.WriteLine("== Curved (RF) legs drawn as their published arc, not the chord (5 Dec, CYWG RNAV 18 Y)");
 {
     // A quarter circle of radius 2 nm turning right from heading north: from (0,0) to (2,2) nm, 3.14 nm along the arc.

@@ -56,6 +56,25 @@ public sealed class LiveRunways(ILogger<LiveRunways> log)
         }
     }
 
+    /// <summary>
+    /// An airline-sized aircraft by its ADS-B emitter category (A3 large, A4 757, A5 heavy), or a small one (A2) of a
+    /// regional airliner type; with no category, a known airliner type. Light aircraft (A1), rotorcraft and the rest don't
+    /// say which runways the airlines are using.
+    /// </summary>
+    internal static bool Airliner(string category, string type)
+    {
+        var t = type.ToUpperInvariant();
+        var regional = Perf.For(t) is var pf && (pf == Perf.RegionalJet || pf == Perf.LargeRegional || pf == Perf.Turboprop) && t != "C208";
+        var jet = t.Length >= 3 && (t.StartsWith("A3") || t.StartsWith("A2") || t.StartsWith("B7") || t.StartsWith("MD") || t.StartsWith("BCS") || t.StartsWith("E1") || t.StartsWith("E2") || t.StartsWith("CRJ") || t.StartsWith("DC"));
+        return category.ToUpperInvariant() switch
+        {
+            "A3" or "A4" or "A5" => true,
+            "A2" => regional || jet,
+            "" => regional || jet,
+            _ => false,
+        };
+    }
+
     private async Task PollAsync(AirportModel apt)
     {
         try
@@ -75,17 +94,26 @@ public sealed class LiveRunways(ILogger<LiveRunways> log)
                 var rate = a.TryGetProperty("baro_rate", out var br) && br.ValueKind == JsonValueKind.Number ? br.GetDouble()
                          : a.TryGetProperty("geom_rate", out var gr) && gr.ValueKind == JsonValueKind.Number ? gr.GetDouble() : 0;
                 var hex = a.TryGetProperty("hex", out var hx) ? hx.GetString() ?? "" : "";
+                // Airline traffic only (6 Dec, KMLB: two trainers in the pattern on 09L, the 6,000 ft runway, turned every
+                // LAIA airliner — and the user's expected approach — to it, while real airline arrivals land 09R/27L).
+                var cat = a.TryGetProperty("category", out var ca) ? ca.GetString() ?? "" : "";
+                var typ = a.TryGetProperty("t", out var ty) ? ty.GetString() ?? "" : "";
+                if (!Airliner(cat, typ)) continue;
                 var p = apt.Map.ToXY(la.GetDouble(), lo.GetDouble());
+                // The runway it's nearest the line of, among those it fits (close parallels both fit a 0.6 nm corridor:
+                // KMLB's 09L and 09R are 420 m apart, and the first one checked had taken it).
+                (bool landing, string id, double off)? best = null;
                 foreach (var e in apt.Ends)
                 {
                     var along = e.Along(p); var off = Math.Abs(e.Offset(p)); var dTrk = Math.Abs(Geo2.Diff(trk, e.Heading));
                     // Landing: on the final within 8 nm, low, not climbing.
                     if (along > -8 * nm && along < 300 && off < 0.6 * nm && dTrk < 15 && alt < apt.ElevationFt + 3000 && rate < 300)
-                    { found.Add((DateTime.UtcNow, hex, true, e.Ident)); break; }
+                    { if (best is null || off < best.Value.off) best = (true, e.Ident, off); }
                     // Departing: past the middle of the runway, climbing away aligned with it, within 6 nm of the end.
-                    if (along > e.LengthM * 0.5 && along < e.LengthM + 6 * nm && off < 0.8 * nm && dTrk < 20 && alt < apt.ElevationFt + 5000 && rate > 300)
-                    { found.Add((DateTime.UtcNow, hex, false, e.Ident)); break; }
+                    else if (along > e.LengthM * 0.5 && along < e.LengthM + 6 * nm && off < 0.8 * nm && dTrk < 20 && alt < apt.ElevationFt + 5000 && rate > 300)
+                    { if (best is null || off < best.Value.off) best = (false, e.Ident, off); }
                 }
+                if (best is { } b) found.Add((DateTime.UtcNow, hex, b.landing, b.id));
             }
             lock (_seen)
             {

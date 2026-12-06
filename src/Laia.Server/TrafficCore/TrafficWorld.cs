@@ -688,8 +688,18 @@ public sealed partial class TrafficWorld
     private (List<RunwayEnd> arr, List<RunwayEnd> dep, string why)? RealConfig(List<RunwayEnd> usable)
     {
         List<RunwayEnd> Map(IEnumerable<string> ids) => ids.Select(id => usable.FirstOrDefault(e => e.Ident == id)).Where(e => e is not null).Select(e => e!).Distinct().ToList();
-        var la = Level == TrafficLevel.Peak ? new List<RunwayEnd>() : Map(LiveLanding);
-        var ld = Level == TrafficLevel.Peak ? new List<RunwayEnd>() : Map(LiveDeparting);
+        // Only a runway LAIA's airliners can use and real airline traffic does (6 Dec, KMLB: live traffic on 09L, 6,000 ft
+        // — 0 of 123 learned airline arrivals — took the airport there): long enough for a narrowbody, and, where the
+        // learned days know 30 or more arrivals (departures), one that had at least 3% of them.
+        bool Fit(RunwayEnd e, Dictionary<string, AirportProfile.RunwayArrivals>? arrs, IReadOnlyDictionary<string, AirportProfile.RunwayDepartures>? deps)
+        {
+            if (e.LengthM < Perf.Narrowbody.MinRunwayM) return false;
+            if (arrs is not null) { var tot = arrs.Values.Sum(v => v.Count); if (tot >= 30 && (arrs.TryGetValue(e.Ident, out var r) ? r.Count : 0) < tot * 0.03) return false; }
+            if (deps is not null) { var tot = deps.Values.Sum(v => v.Count); if (tot >= 30 && (deps.TryGetValue(e.Ident, out var r) ? r.Count : 0) < tot * 0.03) return false; }
+            return true;
+        }
+        var la = Level == TrafficLevel.Peak ? new List<RunwayEnd>() : Map(LiveLanding).Where(e => Fit(e, Learned?.Arrivals, null)).ToList();
+        var ld = Level == TrafficLevel.Peak ? new List<RunwayEnd>() : Map(LiveDeparting).Where(e => Fit(e, null, Learned?.Departures)).ToList();
         // Tailwind up to 5 kt (7 for one already in use, so the wind wavering at the limit doesn't turn the airport round
         // and back: 21 Nov, KATL Peak flipped west → east → west at 060–070° 10–12 kt with a 10 kt limit, each flip
         // followed by break-offs and a ground jam).
