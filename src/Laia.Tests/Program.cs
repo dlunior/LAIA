@@ -786,13 +786,14 @@ Console.WriteLine("== Crossings in the runway's sequence (6 Dec, KMSP: SCX1949 h
     foreach (var sp in apt.Spots) if (sp.P.Y > 0) sp.Airlines = new() { "SCX" };
     var sched = new Laia.Common.Airports.ScheduleData { Airport = "TEST", Source = "AIG" };
     const int start = 2 * 1440 + 600;
-    // Departures queued for the runway, arrivals to it about every 2.5 minutes, and three arrivals for the far side.
+    // Departures queued for the runway, arrivals to it about every 2 minutes, and three departures from the far side
+    // that have to cross it on the way to its end.
     for (var i = 0; i < 12; i++)
         sched.Legs.Add(new() { Airline = "DAL", Operator = "DAL", Title = "T", Type = "B739", Reg = $"N{i}XD", Flight = $"{500 + i}", Dep = "TEST", Arr = "KYYY", DepMin = start + 2 + i, ArrMin = start + 150 });
     for (var i = 0; i < 14; i++)
         sched.Legs.Add(new() { Airline = "DAL", Operator = "DAL", Title = "T", Type = "A321", Reg = $"N{i}DA", Flight = $"{700 + i}", Dep = "KXXX", Arr = "TEST", DepMin = start - 120, ArrMin = start + 6 + i * 2 });
     for (var i = 0; i < 3; i++)
-        sched.Legs.Add(new() { Airline = "SCX", Operator = "SCX", Title = "S", Type = "B738", Reg = $"N{i}SY", Flight = $"{560 + i}", Dep = "KXXX", Arr = "TEST", DepMin = start - 120, ArrMin = start + 7 + i * 6 });
+        sched.Legs.Add(new() { Airline = "SCX", Operator = "SCX", Title = "S", Type = "B738", Reg = $"N{i}SY", Flight = $"{560 + i}", Dep = "TEST", Arr = "KYYY", DepMin = start + 6 + i * 6, ArrMin = start + 150 });
     var world = new TrafficWorld(apt, new TestSource(), seed: 5) { Level = TrafficLevel.RealWorld, Wind = new Wind(270, 8), Schedule = sched, WeekMinute = start, SafetyLogic = true, LocalMinuteOverride = 12 * 60 };
     var log = new List<string>(); world.Log = l => log.Add($"{world.Time:0} {l}");
     var maxCross = new Dictionary<string, double>(); var crossed = new HashSet<string>();
@@ -803,11 +804,11 @@ Console.WriteLine("== Crossings in the runway's sequence (6 Dec, KMSP: SCX1949 h
         world.Step(0.5);
         foreach (var f in world.Flights.Where(f => !f.Done))
         {
-            if (f.Callsign.StartsWith("SCX") && f.OnGround && f.Kind == "arrival")
+            if (f.Callsign.StartsWith("SCX") && f.OnGround)
             {
                 foreach (var st in f.Stops.Where(st => st.Runway >= 0 && !double.IsNaN(st.WaitSince) && !st.Cleared))
                     maxCross[f.Callsign] = Math.Max(maxCross.GetValueOrDefault(f.Callsign), world.Time - st.WaitSince);
-                if (f.Pos.Y > 100) crossed.Add(f.Callsign);
+                if (f.Pos.Y < -100) crossed.Add(f.Callsign);
             }
             if (f.Kind == "departure" && f.Phase == "holding short" && world.Time - f.PhaseTime > maxHold) { maxHold = world.Time - f.PhaseTime; maxHoldWho = f.Callsign; }
             // A take-off roll with an aircraft crossing the runway ahead of it.
@@ -821,8 +822,8 @@ Console.WriteLine("== Crossings in the runway's sequence (6 Dec, KMSP: SCX1949 h
     foreach (var l in log.Where(l => (l.Contains("SCX") && (l.Contains("holding short") || l.Contains("landed"))) || l.Contains("crossing first") || l.Contains(" cross")).Take(16)) Console.WriteLine("    " + l);
     Console.WriteLine($"  landed {log.Count(l => l.Contains(": landed runway"))}");
     foreach (var c in conflicts) Console.WriteLine("    " + c);
-    Console.WriteLine($"  crossed: {string.Join(", ", maxCross.Select(kv => $"{kv.Key} waited {kv.Value:0} s"))}; {deps} departures lined up; longest hold short {maxHold:0} s ({maxHoldWho}); go-arounds {ga}");
-    Check(crossed.Count == 3, $"all three arrivals for the far side get across ({crossed.Count})");
+    Console.WriteLine($"  crossed {crossed.Count}: {string.Join(", ", maxCross.Select(kv => $"{kv.Key} waited {kv.Value:0} s"))}; {deps} departures lined up; longest hold short {maxHold:0} s ({maxHoldWho}); go-arounds {ga}");
+    Check(crossed.Count == 3, $"all three departures from the far side get across ({crossed.Count})");
     Check(maxCross.Values.DefaultIfEmpty(0).Max() < 240, $"nobody waits at the hold line more than about one arrival gap and a departure ({maxCross.Values.DefaultIfEmpty(0).Max():0} s)");
     Check(deps >= 8, $"the departures keep going between the arrivals ({deps})");
     Check(maxHold < 480, $"no departure stuck holding short ({maxHold:0} s, {maxHoldWho})");
