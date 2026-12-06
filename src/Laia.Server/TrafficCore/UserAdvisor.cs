@@ -311,14 +311,40 @@ public sealed partial class TrafficWorld
     public string? ExpectedRunway { get; private set; }
     public string? ExpectedApproach { get; private set; }
     private RunwayEnd? _expected;
+    private string _expectedFor = "";
+
+    /// <summary>
+    /// The user's landing runway, chosen as an AI arrival's is (user, 5 Dec, KMSP: "why was i assigned 12R instead of 12L
+    /// as my STAR goes right into 12L?" — real BAINY4 arrivals: 12L 42%, 12R 12%; the user's had been the shortest flying
+    /// distance from where they were): the runways their STAR serves, the airport's published rule for it, then the one
+    /// real arrivals on that STAR (or from that direction) land on most; the shortest flying distance only to break a tie
+    /// or with nothing learned. No queue balancing: the user gets no priority, and none against them either.
+    /// </summary>
+    private RunwayEnd UserRunwayChoice(List<RunwayEnd> arrs, V2 u)
+    {
+        if (arrs.Count == 1) return arrs[0];
+        var serving = arrs;
+        var star = UserStar is { Length: > 0 } sn ? Apt.Data.Arrivals.FirstOrDefault(a => a.Name.Equals(sn, StringComparison.OrdinalIgnoreCase)) : null;
+        if (star is not null && arrs.Where(r => ServesStar(star, r)).ToList() is { Count: > 0 } s2) serving = s2;
+        if (star is not null && Rules?.ForStar(star.Name, LocalMinuteNow) is { } rule && serving.Where(r => rule.Runways.Contains(r.Ident)).ToList() is { Count: > 0 } ruled) serving = ruled;
+        if (serving.Count == 1) return serving[0];
+        double? brg = star is not null && EntryFix(star, null) is { } ef ? Apt.Map.ToXY(ef.Lat, ef.Lon).Bearing : u.Bearing;
+        if (RealWeights(serving, star?.Name, brg) is { } w && w.Values.Sum() > 0)
+            return serving.OrderByDescending(r => w.GetValueOrDefault(r)).ThenBy(r => UserTrackNm(r, u)).First();
+        return serving.OrderBy(r => UserTrackNm(r, u)).First();
+    }
 
     private void UpdateExpected()
     {
         if (UserPos is not { } u || UserOnGround || UserDestination is not { Length: > 0 } d || !d.Equals(Apt.Icao, StringComparison.OrdinalIgnoreCase))
         { _expected = null; ExpectedRunway = ExpectedApproach = null; return; }
         var arrs = ArrRwys.Count > 0 ? ArrRwys : ArrRwy is null ? new List<RunwayEnd>() : new() { ArrRwy };
+        // Chosen again whenever the runways in use change, until the user is given one (5 Dec, KMSP: picked 2 s before
+        // the ATIS came in, when 12R alone was in use by the wind, and kept once the ATIS said 12R and 12L).
+        var inUse = string.Join(",", arrs.Select(r => r.Ident));
         if (UserArr?.Rwy is { } given) _expected = given;
-        else if (_expected is null || !arrs.Contains(_expected)) _expected = arrs.Count == 0 ? null : arrs.OrderBy(r => UserTrackNm(r, u)).First();
+        else if (_expected is null || !arrs.Contains(_expected) || inUse != _expectedFor) _expected = arrs.Count == 0 ? null : UserRunwayChoice(arrs, u);
+        _expectedFor = inUse;
         ExpectedRunway = _expected?.Ident;
         ExpectedApproach = _expected is null ? null : ApproachFor(_expected) is { } a ? ApproachLabel(a) : "vectors to final";
     }
@@ -345,11 +371,11 @@ public sealed partial class TrafficWorld
         // The runway: given once, on the user's side of the field. Changed at most once, and never below 10,000 ft
         // (user, 13 Nov: changed "at the last moment … no more than one runway change and never below 10000ft"):
         // otherwise the user keeps it even if the airport has stopped landing there, and LAIA's traffic works around them.
-        if (f.Rwy is null) f.Rwy = _expected is { } ex && arrs.Contains(ex) ? ex : arrs.OrderBy(r => UserTrackNm(r, u)).First();
+        if (f.Rwy is null) f.Rwy = _expected is { } ex && arrs.Contains(ex) ? ex : UserRunwayChoice(arrs, u);
         else if (!arrs.Contains(f.Rwy) && UserAltFt >= 10000 && _userRwyChanges < 1)
         {
             var old = f.Rwy;
-            f.Rwy = arrs.OrderBy(r => UserTrackNm(r, u)).First();
+            f.Rwy = UserRunwayChoice(arrs, u);
             _userRwyChanges++;
             _userSlot = double.NaN;
             Log($"{f.Callsign} (you): runway changed from {old.Ident} to {f.Rwy.Ident} (the only change; none below 10,000 ft)");
