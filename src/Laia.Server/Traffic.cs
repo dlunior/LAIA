@@ -741,6 +741,24 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
 
     private string? UserCallsignOf(AircraftState sim) => _world?.UserCallsign is { Length: > 0 } c ? c : simBrief.Plan?.Callsign;
 
+    /// <summary>
+    /// The airline code LAIA Sim picks the livery by: the one a livery was found for when the flight was kept — the
+    /// operator's own (JZA, EDV, JIA) if installed, else its brand's (Air Canada for Jazz, Delta for Endeavor, American for
+    /// PSA). LAIA Sim had been given only the operator, found nothing, and drew any airline's livery of the type (5 Dec,
+    /// CYWG: Jazz, Endeavor and PSA CRJ-900s all in SAS colours).
+    /// </summary>
+    private string LiveryAirline(string op, string? brand, string type)
+    {
+        brand ??= "";
+        if (DateTime.UtcNow - _liveryAt > TimeSpan.FromMinutes(5)) { _liveryPick.Clear(); _liveryAt = DateTime.UtcNow; }   // a new catalog
+        return _liveryPick.GetOrAdd((op, brand, type), k =>
+            k.op.Length > 0 && source.HasLivery(k.op, k.type) ? k.op
+            : k.brand.Length > 0 && source.HasLivery(k.brand, k.type) ? k.brand
+            : k.op.Length > 0 ? k.op : k.brand);
+    }
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(string op, string brand, string type), string> _liveryPick = new();
+    private DateTime _liveryAt = DateTime.UtcNow;
+
     private TrafficAircraft? EnRouteAircraft(Laia.Server.TrafficCore.NetLeg l, double clock)
     {
         if (NetworkModel.At(l, clock) is not { } p) return null;
@@ -749,7 +767,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         var gs = p.GsKt + l.SpdKt;
         return new TrafficAircraft
         {
-            Id = l.Id, Callsign = l.Callsign, Airline = l.Operator.Length > 0 ? l.Operator : l.Airline, Type = l.Type, Model = l.Title,
+            Id = l.Id, Callsign = l.Callsign, Airline = LiveryAirline(l.Operator, l.Airline, l.Type), Type = l.Type, Model = l.Title,
             Lat = p.Lat, Lon = p.Lon, AltFt = p.AltFt + FlCorrection(p.AltFt), AglFt = p.AltFt, OnGround = false, TimeMs = _stampMs, Heading = p.Heading,
             Pitch = Math.Clamp(2.5 + Math.Atan2(vs / 60, Math.Max(gs, 120) * 1.688) * 180 / Math.PI, -3, 12), Bank = 0,
             GroundSpeed = gs, VerticalSpeed = vs, GearDown = false, Phase = p.Phase,
@@ -840,7 +858,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         if (!f.OnGround && f.Rwy is not null && (f.Phase is "final" or "flare" or "climbing" or "takeoff roll")) ground = f.Rwy.ElevationFt;
         return new TrafficAircraft
         {
-            Id = f.Id, Callsign = f.Callsign, Airline = f.Airline, Type = f.Type, Model = f.Title, Lat = lat, Lon = lon, AltFt = f.AltFt,
+            Id = f.Id, Callsign = f.Callsign, Airline = LiveryAirline(f.Airline, f.Brand, f.Type), Type = f.Type, Model = f.Title, Lat = lat, Lon = lon, AltFt = f.AltFt,
             AglFt = f.OnGround ? 0 : Math.Max(0, f.AltFt - ground), OnGround = f.OnGround, TimeMs = _stampMs, Heading = f.Heading,
             Pitch = f.Pitch, Bank = f.Bank, GroundSpeed = f.Gs, VerticalSpeed = f.Vs, GearDown = f.Gear, Phase = f.Phase, Lights = w.ShownLights(f),
         };
