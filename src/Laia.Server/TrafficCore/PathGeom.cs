@@ -296,9 +296,18 @@ public sealed class PathGeom
         KeptS = keptS;
         PointS = map.Select(k => keptS[k]).ToArray();
         // Points smoothed away: their distance along the path is where the path passes closest to them.
+        // Searched from the kept point before it to the kept point after it (a long straight run of dropped points —
+        // a taxi route straight across a runway — reaches well past 150 m: 6 Dec, a crossing's "clear of the runway"
+        // came out 150 m short, on the near side of the runway, so the crossing gave the runway back before it was on
+        // it), and never before the point ahead of it on the route.
         if (dropped.Count > 0)
             for (var j = 0; j < pts.Count; j++)
-                if ((pts[j] - p[map[j]]).Length > 0.5) PointS[j] = ProjectNear(pts[j], PointS[j]);
+                if ((pts[j] - p[map[j]]).Length > 0.5)
+                {
+                    var lo = Math.Max(PointS[j] - 150, j > 0 ? PointS[j - 1] : 0);
+                    var hi = Math.Min((map[j] + 1 < keptS.Length ? keptS[map[j] + 1] : Length) + 150, PointS[j] + 5000);
+                    PointS[j] = ProjectNear(pts[j], Math.Max(lo, Math.Min(PointS[j], hi)), lo, hi);
+                }
     }
 
     /// <summary>Douglas–Peucker: the indices of the points to keep so the line stays within tol metres of the original.</summary>
@@ -345,10 +354,10 @@ public sealed class PathGeom
     }
 
     /// <summary>Distance along the path closest to q, searched around a first guess.</summary>
-    private double ProjectNear(V2 q, double guess)
+    private double ProjectNear(V2 q, double guess, double lo, double hi)
     {
         double best = guess, bestD = (At(guess).p - q).Length;
-        for (var s = Math.Max(0, guess - 150); s <= Math.Min(Length, guess + 150); s += 2)
+        for (var s = Math.Max(0, lo); s <= Math.Min(Length, hi); s += 2)
         {
             var d = (At(s).p - q).Length;
             if (d < bestD) { bestD = d; best = s; }

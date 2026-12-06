@@ -765,6 +765,15 @@ Console.WriteLine("== Crossing a runway between departures (23 Nov, KATL: JBU179
 
 Console.WriteLine("== Crossings in the runway's sequence (6 Dec, KMSP: SCX1949 held short of 30L 11 min 'letting SCX568 cross', SCX568 waiting for a gap)");
 {
+    {
+        // A taxi path that turns, runs 400 m straight across a runway through several points, then turns again: each
+        // point's distance along it is where the path passes it (SCX562's crossing came out 150 m short).
+        var pts = new List<V2> { new(261, 200), new(292, 192), new(300, 95), new(300, 0), new(300, -95), new(300, -200), new(600, -200), new(900, -200) };
+        var pg = new PathGeom(pts, _ => 40, 1.0, ease: true);
+        var errs = pts.Select((q, k) => (pg.At(pg.PointS[k]).p - q).Length).ToList();
+        Console.WriteLine($"  straight run: points off by {string.Join(" ", errs.Select(e => e.ToString("0")))} m");
+        Check(errs.Skip(2).Take(3).All(e => e < 5), "points along a long straight run of a taxi path are found where they are");
+    }
     Check(TrafficWorld.CrossTime(150, 0) is > 20 and < 40, $"a 150 m crossing from a stop takes about half a minute ({TrafficWorld.CrossTime(150, 0):0} s)");
     var data = TestAirport.Build(false);
     int Find(double x, double y) => data.Points.FindIndex(q => Math.Abs(q.BiasX - x) < 1 && Math.Abs(q.BiasZ - y) < 1);
