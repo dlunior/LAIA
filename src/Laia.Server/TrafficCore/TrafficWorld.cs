@@ -122,6 +122,9 @@ public sealed class Flight
     public double RerouteTime = -999;
     public double LastOrbit = -999;
     public string Route = "";               // procedure names for the control page
+    /// <summary>The ways in inside the real-data cone (shortest first), and how far inside the one flown is.</summary>
+    internal List<TrafficWorld.ConeWay>? ConeWays;
+    public double ConeInside = double.NaN;
     public string Reg = "";                 // registration (scheduled flights: the same airframe flies on)
     public string Title = "";               // exact model/livery (scheduled flights)
     public string? Brand;                   // the airline whose flight it is (DAL for a Delta Connection flight), when known
@@ -364,7 +367,9 @@ public sealed partial class TrafficWorld
     /// <summary>The one approach every arrival to the landing runway flies (never a mix), e.g. "RNAV Y 31".</summary>
     public string? ApproachInUse { get; private set; }
     private readonly Dictionary<RunwayEnd, (Approach? app, string key, string? label)> _apps = new();
-    private const double MinFinalNm = 1.2; // LGA's RNAV X 31 turns onto its final only 1.6 nm out
+    // An approach is flown to the runway if its last point is on the final at least this far out (LGA's RNAV X 31 turns
+    // onto its final only 1.6 nm out; KSLC's RNAV 35 ends at FORXS, about a mile out, and was refused at 1.2 nm — 6 Dec).
+    private const double MinFinalNm = 0.3;
     public RunwayEnd? DepRwy { get; private set; }
     public V2? UserPos { get; set; }
     public bool UserOnGround { get; set; }
@@ -4632,7 +4637,10 @@ public sealed partial class TrafficWorld
             // Many STARs run on to a fix at or near the airport and end in "expect radar vectors" (LaGuardia's VADDR1
             // ends right over the field). Real controllers turn the traffic off them well before that, onto a downwind
             // or base, so the STAR is only flown until it's about 8 nm from the airport.
-            var near0 = starPts.FindIndex(p => p.P.Length < 8 * Geo2.MPerNm);
+            // With the real-data cone (user, 6 Dec: "the ADSB data should be the main source of truth"), the STAR is kept
+            // whole: where real traffic leaves it, the cone shows it, and the way in is chosen against the cone below.
+            var cone = !_noRealWay && f != UserArr ? ConeFor(rwy) : null;
+            var near0 = cone is null ? starPts.FindIndex(p => p.P.Length < 8 * Geo2.MPerNm) : -1;
             if (near0 >= 0) starPts.RemoveRange(near0, starPts.Count - near0);
             // The chart's "Expect radar vectors to final approach course after PAPPI" (WYNDE3 landing west, user 21 Nov):
             // without real tracks for this STAR and runway to follow, the STAR is flown to that fix and the vectors
@@ -4641,7 +4649,7 @@ public sealed partial class TrafficWorld
                 && vexp.Where(e => e.how == "vectors after" && ExpectApplies(e.when, rwy.Ident, rwy.Heading)).OrderBy(e => e.when.Length == 0).ToList() is [var vAfter, ..])
             {
                 var vi = starPts.FindIndex(p => p.Fix.Equals(vAfter.fix, StringComparison.OrdinalIgnoreCase));
-                if (vi >= 0 && vi < starPts.Count - 1 && RealFan(rwy, starPts) is not { Count: >= 3 })
+                if (cone is null && vi >= 0 && vi < starPts.Count - 1 && RealFan(rwy, starPts) is not { Count: >= 3 })
                 {
                     starPts.RemoveRange(vi + 1, starPts.Count - vi - 1);
                     if (_vecNoteLogged.Add($"{star.Name}|{rwy.Ident}")) Log($"{star.Name} for {rwy.Ident}: vectors to final after {vAfter.fix} (the chart), no real tracks to follow");
@@ -4780,8 +4788,28 @@ public sealed partial class TrafficWorld
                     }
                 }
             }
-            var starOnly = starPts.Count;
-            if (realVec is { } rv)
+            // The way in chosen against the real-data cone: the STAR as charted into the approach, off the STAR after each
+            // of its points with vectors to the final joined at a range of distances, and the learned model's way — the one
+            // inside the cone (the charted one when it is), else the one most inside.
+            ConeWay? coneWay = null;
+            if (cone is not null)
+            {
+                {
+                    var way0 = new List<V2>();
+                    if (f.Pos.Length > 1) way0.Add(f.Pos);
+                    if (entry is { } enw0) { way0.Add(enw0); way0.AddRange(via); }
+                    way0.AddRange(starPts.Select(p => p.P));
+                    _flowSector = f.FlowSector = EntrySector(rwy, way0) ?? f.FlowSector;
+                }
+                coneWay = ConeWayIn(f, rwy, starPts, realVec, entry, via, cone);
+                if (coneWay is not null)
+                {
+                    starPts = coneWay.Star.ToList();
+                    realVec = null;
+                }
+            }
+            var starOnly = coneWay?.StarOnly ?? starPts.Count;
+            if (coneWay is null && realVec is { } rv)
             {
                 starOnly = rv.pts.Count == 0 ? 0 : rv.cut + 1;   // joined a real track: no STAR left
                 starPts.RemoveRange(rv.cut + 1, starPts.Count - rv.cut - 1);
@@ -4794,7 +4822,7 @@ public sealed partial class TrafficWorld
             // STAR round the east side and a built pattern back — SWA2522's loop — while real arrivals from there are
             // turned straight in): from the STAR's end back towards its start, the first point real arrivals to this
             // runway passed going its way, and the STAR is left there.
-            if (realVec is null && starPts.Count > 0 && !_noRealWay)
+            if (coneWay is null && realVec is null && starPts.Count > 0 && !_noRealWay)
             {
                 for (var k = starPts.Count - 1; k >= 0; k--)
                 {
@@ -4811,8 +4839,8 @@ public sealed partial class TrafficWorld
             // arrivals" — at O'Hare real WYNDE3 arrivals are vectored off after FIYER): the STAR is flown to the last
             // fix real arrivals on it still pass, then vectors to the final from there — LAIA's own downwind, base and
             // intercept, never the real tracks themselves. Only where enough real arrivals flew it (8 or more).
-            var turnOffNote = "";
-            if (realVec is null && star is not null && starPts.Count > 1 && StarTurnOff(star, rwy) is { } to)
+            var turnOffNote = coneWay?.Note ?? "";
+            if (coneWay is null && realVec is null && star is not null && starPts.Count > 1 && StarTurnOff(star, rwy) is { } to)
             {
                 var k = starPts.FindLastIndex(q => q.Fix == to.lastFix);
                 if (k >= 0 && k < starPts.Count - 1)
@@ -4832,7 +4860,7 @@ public sealed partial class TrafficWorld
             // opposite runway) when vectors take it from there: the part beside and beyond the field going that way is
             // left out — a controller turns it off before, never past the field and back (30 Nov, KORD: ENY3575 flew
             // WYNDE3 22 nm beyond O'Hare, then reversed onto its downwind).
-            if (realVec is null && starPts.Count >= 2 && rwy.Along(starPts[^1].P) > 0 && Math.Abs(rwy.Offset(starPts[^1].P)) > 1 * Geo2.MPerNm)
+            if (coneWay is null && realVec is null && starPts.Count >= 2 && rwy.Along(starPts[^1].P) > 0 && Math.Abs(rwy.Offset(starPts[^1].P)) > 1 * Geo2.MPerNm)
             {
                 var baseOut = ShapeFor(rwy, sector: _flowSector).BaseNm * Geo2.MPerNm;
                 var cut = starPts.Count;
@@ -4860,13 +4888,13 @@ public sealed partial class TrafficWorld
                 way.AddRange(starPts.Select(p => p.P));
                 _flowSector = f.FlowSector = EntrySector(rwy, way) ?? f.FlowSector;
             }
-            var (appName, appPts) = realVec is not null ? FinalFrom(rwy, starPts[^1].P) : ApproachPoints(rwy, starPts);
+            var (appName, appPts) = coneWay is { } cwy ? (cwy.AppName, cwy.App) : realVec is not null ? FinalFrom(rwy, starPts[^1].P) : ApproachPoints(rwy, starPts);
             if (usedModel) appName = appName.Replace("vectors as real traffic flies them (adsb.lol)", modelNote);
             // The published way onto the final, judged against real traffic (TrackShape): where the airport's real arrivals
             // don't fly it like that (1 Dec, KLAX: HLYWD1 into the RNAV 24R Y and the ILS 25L from the south-east, 3 to 13 nm
             // from anywhere real arrivals flew; IRNMN2 vectored to MERCE, a 180° swing onto the final), vectors in its real
             // flow's technique instead — when those judge better. The yardstick is the airport's own real tracks.
-            if (realVec is null && appPts.Count > 0 && starPts.Count > 0 && !appName.StartsWith("vectors to the ") && ShapeReference("arrival", rwy) is { } jref)
+            if (coneWay is null && realVec is null && appPts.Count > 0 && starPts.Count > 0 && !appName.StartsWith("vectors to the ") && ShapeReference("arrival", rwy) is { } jref)
             {
                 var nmJ = Geo2.MPerNm;
                 List<V2> Whole(IEnumerable<V2> app) => starPts.Select(p => p.P).Concat(app).Append(rwy.Threshold).ToList();
@@ -4891,7 +4919,9 @@ public sealed partial class TrafficWorld
                     }
                 }
             }
-            if (realVec is null && FlowFor(rwy, _flowSector) is { } flw && (appPts.Count == 0 || appName.StartsWith("vectors")))
+            // A way in with no approach of its own is named for what it is (6 Dec, KSLC: "JAZZZ1 →  (as 175 real arrivals…)").
+            if (appName.Length == 0) appName = "vectors to final";
+            if (coneWay is null && realVec is null && FlowFor(rwy, _flowSector) is { } flw && (appPts.Count == 0 || appName.StartsWith("vectors")))
                 appName += $" (as {flw.Count} real arrivals from the {Compass(Geo2.Norm(rwy.Heading + 180 + flw.SectorDeg))} were: joined about {flw.JoinP50:0} nm out" +
                            (double.IsNaN(flw.BaseNm) ? "" : $", base {flw.BaseNm:0} nm, downwind {flw.DownwindNm:0.0} nm off") + ")";
             if (appName.Length > 0) names.Add(appName);
@@ -4920,7 +4950,9 @@ public sealed partial class TrafficWorld
             if (appPts.Count > 0) { route.AddRange(appPts.Select(p => p.P)); speeds.AddRange(appPts.Select(p => p.SpeedKt)); }
             else route.AddRange(Vectors(route[^1], rwy, ShapeFor(rwy, sector: _flowSector)));
             while (speeds.Count < route.Count) speeds.Add(0);
-            if (realVec is null) ShapeFinal(route, speeds, rwy, ShapeFor(rwy, sector: _flowSector));   // real vectors are flown as real traffic flew them
+            // Real vectors are flown as real traffic flew them; a way in chosen against the cone is left as chosen (the
+            // fixed "far-out join" reshaping overruled real traffic — 6 Dec, KSLC 34R).
+            if (realVec is null && coneWay is null) ShapeFinal(route, speeds, rwy, ShapeFor(rwy, sector: _flowSector));
         }
         var thrIndex = route.Count;
         route.Add(rwy.Threshold);
@@ -5916,6 +5948,118 @@ public sealed partial class TrafficWorld
         var icNm = P(fl?.InterceptDeg ?? double.NaN, a.InterceptDeg);
         var icpt = double.IsNaN(icNm) ? 28 : Math.Clamp(icNm, 15, 45);
         return new VectorShape(join, bas, dw, icpt);
+    }
+
+    /// <summary>The real-data cone for arrivals to this runway: 30 or more real tracks (its own, or its parallels'), else null.</summary>
+    internal ArrivalCone? ConeFor(RunwayEnd rwy) => ShapeReference("arrival", rwy) is { N: >= 30, Cone: { } c } ? c : null;
+
+    /// <summary>A way in to choose from: the STAR part (and any vectors after it), the approach, and how it fits the cone.</summary>
+    internal sealed record ConeWay(List<AirPoint> Star, int StarOnly, string Note, string AppName, List<AirPoint> App,
+                                   double Inside, double OutNm, double FirstOutNm, double LenNm, string Kind, double JoinNm);
+
+    /// <summary>The approach in use from just inside a join on its final: its own fixes there (with their restrictions).</summary>
+    private (string label, List<AirPoint> pts) ApproachInside(RunwayEnd rwy, V2 join)
+    {
+        var nm = Geo2.MPerNm;
+        var app = ApproachFor(rwy);
+        if (app is null) return ($"vectors to final", new List<AirPoint>());
+        var joinAlong = rwy.Along(join);
+        var fin = Apt.LegsToPoints(app.FinalLegs, join, 3000, out _);
+        TrimAtRunway(fin, rwy);
+        var typeLabel = app.Type switch { 4 => "ILS", 10 => "RNAV", 1 => "GPS", 5 => "LOC", 2 => "VOR", 7 => "LDA", _ => "approach" };
+        var inside = fin.Where(q => rwy.Along(q.P) > joinAlong + 0.5 * nm && rwy.Along(q.P) < -MinFinalNm * nm && Math.Abs(rwy.Offset(q.P)) < 0.3 * nm).ToList();
+        return ($"vectors to the {typeLabel} {rwy.Ident}{(app.Suffix.Length > 0 ? " " + app.Suffix : "")}", inside);
+    }
+
+    /// <summary>
+    /// The way in, chosen against the real-data cone (user, 6 Dec: "What i expect is flights to follow the ADSB data cone.
+    /// It doesnt have to pick a specific line of the ADSB data. In most cases ADSB data follows charted STARs anyways. So
+    /// if real data vectors off a star for a given operation at an airport, LAIA should too"). The candidates: the STAR
+    /// as charted into the approach; off the STAR after each of its points within 60 nm (or from where the aircraft is),
+    /// with vectors to the final joined at a range of distances (the airport's own spread, and 6–25 nm); the learned
+    /// model's way. Each must be flyable (no loop, no crossing itself, not leaving its final). The one most inside the
+    /// cone is used — the charted one when it's as far inside as any, else the typical one among those inside (the
+    /// middle length): the shorter and longer ones inside are what spacing may switch to. All of them are kept on the
+    /// flight for that.
+    /// </summary>
+    private ConeWay? ConeWayIn(Flight f, RunwayEnd rwy, List<AirPoint> starPts, (int cut, List<V2> pts)? model, V2? entry, List<V2> via, ArrivalCone cone)
+    {
+        var nm = Geo2.MPerNm;
+        var lead = new List<V2>();
+        if (f.Pos.Length > 1) lead.Add(f.Pos);
+        if (entry is { } en) { lead.Add(en); lead.AddRange(via); }
+        var cands = new List<ConeWay>();
+        void Add(List<AirPoint> star, int starOnly, string note, string appName, List<AirPoint> app, string kind, double joinNm)
+        {
+            var pts = lead.Concat(star.Select(p => p.P)).Concat(app.Select(p => p.P)).ToList();
+            for (var i = pts.Count - 1; i > 0; i--) if ((pts[i] - pts[i - 1]).Length < 1) pts.RemoveAt(i);
+            if (pts.Count == 0) return;
+            var thrIndex = pts.Count;
+            pts.Add(rwy.Threshold);
+            if (pts.Count >= 3 && RouteProblem(pts, thrIndex, rwy) is not null) return;
+            var (inside, outNm, firstOut) = cone.Score(pts);
+            double len = 0;
+            for (var i = 1; i < pts.Count; i++) len += (pts[i] - pts[i - 1]).Length;
+            cands.Add(new ConeWay(star, starOnly, note, appName, app, inside, outNm, firstOut, len / nm, kind, joinNm));
+        }
+        // 1. As charted: the STAR into the approach (joined where they share a fix, else as ApproachPoints does it).
+        if (starPts.Count > 0)
+        {
+            var sp = starPts.ToList();
+            var (an, ap) = ApproachPoints(rwy, sp);
+            if (ap.Count > 0) Add(sp, sp.Count, "", an, ap, "charted", double.NaN);
+        }
+        // 2. Off the STAR after one of its points (or straight from where it is), vectors to the final.
+        var joins = new List<double> { 6, 8, 10, 12, 14, 16, 18, 20, 25 };
+        if (Learned?.Arrivals.TryGetValue(rwy.Ident, out var la) == true && !double.IsNaN(la!.JoinP50))
+            joins.AddRange(new[] { la.JoinP25, la.JoinP50, la.JoinP75 }.Where(j => j is >= 4 and <= 30));
+        if (FlowFor(rwy, _flowSector) is { } fl0 && !double.IsNaN(fl0.JoinP50)) joins.AddRange(new[] { fl0.JoinP25, fl0.JoinP50, fl0.JoinP75 }.Where(j => j is >= 4 and <= 30));
+        joins = joins.Select(j => Math.Round(j * 2) / 2).Distinct().OrderBy(j => j).ToList();
+        for (var k = starPts.Count - 1; k >= -1; k--)
+        {
+            V2 from;
+            if (k >= 0)
+            {
+                from = starPts[k].P;
+                if ((from - rwy.Threshold).Length > 60 * nm) continue;
+            }
+            else if (lead.Count > 0 && (lead[^1] - rwy.Threshold).Length <= 60 * nm) from = lead[^1];
+            else continue;
+            var fixName = k >= 0 && starPts[k].Fix.Length > 0 ? starPts[k].Fix : "";
+            var note = k == starPts.Count - 1 || starPts.Count == 0 ? "" : k < 0 ? " (vectored before it, as real traffic is)" : $" (vectored off {(fixName.Length > 0 ? "after " + fixName : "along it")}, as real traffic is)";
+            foreach (var j in joins)
+            {
+                var vec = Vectors(from, rwy, ShapeFor(rwy, fixedJoin: j, sector: _flowSector));
+                if (vec.Count == 0) continue;
+                var (lbl, inside) = ApproachInside(rwy, vec[^1]);
+                var st = starPts.Take(k + 1).ToList();
+                st.AddRange(vec.Select(v => new AirPoint(v, "")));
+                Add(st, k + 1, note, lbl, inside, "vectors", j);
+            }
+        }
+        // 3. The learned model's way (Step 6), finished down the final.
+        if (model is { } rv && rv.pts.Count > 0)
+        {
+            var st = starPts.Take(Math.Max(0, rv.cut + 1)).ToList();
+            st.AddRange(rv.pts.Select(q => new AirPoint(q, "")));
+            var (an, ap) = FinalFrom(rwy, st[^1].P);
+            Add(st, Math.Max(0, rv.cut + 1), " (the learned way)", an, ap, "model", double.NaN);
+        }
+        if (cands.Count == 0) return null;
+        var best = cands.Max(c => c.Inside);
+        var ok = cands.Where(c => c.Inside >= best - 0.02).ToList();
+        ConeWay pick;
+        if (ok.FirstOrDefault(c => c.Kind == "charted") is { } ch) pick = ch;
+        else
+        {
+            var byLen = ok.OrderBy(c => c.LenNm).ToList();
+            pick = byLen[byLen.Count / 2];
+        }
+        f.ConeWays = ok.OrderBy(c => c.LenNm).ToList();
+        f.ConeInside = pick.Inside;
+        if (pick.Inside < 0.9)
+            Log($"{f.Callsign}: no way in to {rwy.Ident} fully inside the real cone — the best is {pick.Inside:0%} inside (outside {pick.OutNm:0.0} nm, from {pick.FirstOutNm:0} nm out); flies that");
+        return pick;
     }
 
     /// <summary>The airport's real arrivals to a runway from the sector given (or the next one, if that has more), with

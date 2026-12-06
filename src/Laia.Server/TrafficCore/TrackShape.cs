@@ -77,13 +77,16 @@ public sealed class TrackReference
     public required string Runway { get; init; }
     public int N { get; init; }
     public double TurnP98 { get; init; }
+    /// <summary>The real-data cone (arrivals): where real traffic to the runway regularly flies.</summary>
+    public ArrivalCone? Cone { get; init; }
     private readonly Dictionary<(int, int), int> _cells = new();
     private const double Cell = 0.5 * Geo2.MPerNm;
     private static (int, int) Key(V2 p) => ((int)Math.Floor(p.X / Cell), (int)Math.Floor(p.Y / Cell));
 
     /// <summary>From real tracks (points in the airport's frame, whole tracks); null with fewer than 12 usable ones.</summary>
-    public static TrackReference? Build(string kind, string runway, IEnumerable<IReadOnlyList<V2>> real, V2 centre)
+    public static TrackReference? Build(string kind, string runway, IEnumerable<IReadOnlyList<V2>> real0, V2 centre)
     {
+        var real = real0.ToList();
         var arrival = kind == "arrival";
         var turns = new List<double>();
         var cells = new Dictionary<(int, int), int>();
@@ -97,7 +100,8 @@ public sealed class TrackReference
         }
         if (turns.Count < 12) return null;
         turns.Sort();
-        var r = new TrackReference { Kind = kind, Runway = runway, N = turns.Count, TurnP98 = turns[Math.Min(turns.Count - 1, (int)(turns.Count * 0.98))] };
+        var r = new TrackReference { Kind = kind, Runway = runway, N = turns.Count, TurnP98 = turns[Math.Min(turns.Count - 1, (int)(turns.Count * 0.98))],
+                                     Cone = arrival ? ArrivalCone.Build(real, centre) : null };
         foreach (var (k, n) in cells) if (n >= 2) r._cells[k] = n;   // flown by two or more real aircraft
         return r;
     }
@@ -133,11 +137,120 @@ public sealed class TrackReference
         var turn = TrackShape.Turning(TrackShape.Resample(ins));
         if (turn > TurnP98 + 45)
             res.Add($"crooked: turned {turn:0}° in all within {TrackShape.RadiusNm:0} nm of the runway — {who} turn {TurnP98:0}° or less (98 in 100 of {N})");
-        var rs = TrackShape.Resample(ins, 0.5);
-        var worst = 0.0;
-        foreach (var p in rs) worst = Math.Max(worst, StrayNm(p));
-        if (worst > 3 && N >= 30)   // where real traffic went needs enough of it to say
-            res.Add($"strayed {worst:0.0} nm from anywhere {who} flew (within {TrackShape.RadiusNm:0} nm)");
+        if (N >= 30 && Cone is { } cone)
+        {
+            // Outside the real-data cone for 1.5 nm or more (user, 6 Dec: the cone, not a fixed 3-nm tube, is the yardstick).
+            var (inside, outNm, firstOut) = cone.Score(ins, TrackShape.RadiusNm);
+            if (outNm >= 1.5)
+                res.Add($"outside the real cone for {outNm:0.0} nm (from {firstOut:0} nm out; {inside:0%} of its way in is where {who} fly)");
+        }
+        else if (N >= 30)
+        {
+            var rs = TrackShape.Resample(ins, 0.5);
+            var worst = 0.0;
+            foreach (var p in rs) worst = Math.Max(worst, StrayNm(p));
+            if (worst > 3)   // where real traffic went needs enough of it to say
+                res.Add($"strayed {worst:0.0} nm from anywhere {who} flew (within {TrackShape.RadiusNm:0} nm)");
+        }
         return res;
+    }
+}
+
+/// <summary>
+/// The real-data cone to (or from) one runway (user, 6 Dec: "the ADSB data should be the main source of truth, and it
+/// doesn't have to be a specific track, just within its cone"): where real aircraft to that runway regularly flew —
+/// a point is inside where enough different real aircraft passed near it going the same way. "Near" grows with the
+/// distance from the runway (real traffic is tight on the final and spread out 30 nm away): 0.5 nm plus 6% of the
+/// distance (1.1 nm at 10 nm, 2.3 nm at 30 nm). "Enough" is 2% of the real tracks, and at least three — so one
+/// aircraft's hold, 360 or odd vector doesn't make the cone. No track is copied: a path anywhere inside is as good.
+/// </summary>
+public sealed class ArrivalCone
+{
+    private const double Nm = Geo2.MPerNm;
+    private const double CellNm = 0.5;
+    private const int Buckets = 12;   // 30° each
+    public int N { get; }
+    public int MinSupport { get; }
+    private readonly V2 _thr;
+    private readonly int _words;
+    private readonly Dictionary<(int x, int y, int b), ulong[]> _cells = new();
+
+    private ArrivalCone(V2 thr, int n) { _thr = thr; N = n; _words = (n + 63) / 64; MinSupport = Math.Max(3, (int)Math.Ceiling(0.02 * n)); }
+
+    /// <summary>From real tracks (the airport's frame); null with fewer than 12.</summary>
+    public static ArrivalCone? Build(IEnumerable<IReadOnlyList<V2>> real, V2 threshold)
+    {
+        var tracks = real.Where(t => t.Count >= 4).ToList();
+        if (tracks.Count < 12) return null;
+        var c = new ArrivalCone(threshold, tracks.Count);
+        for (var ti = 0; ti < tracks.Count; ti++)
+        {
+            var rs = TrackShape.Resample(tracks[ti], 0.5);
+            for (var i = 0; i < rs.Count; i++)
+            {
+                var a = rs[Math.Max(0, i - 1)]; var b = rs[Math.Min(rs.Count - 1, i + 1)];
+                if ((b - a).Length < 0.1 * Nm) continue;
+                var p = rs[i] - threshold;
+                var key = (Fl(p.X), Fl(p.Y), Bucket((b - a).Bearing));
+                if (!c._cells.TryGetValue(key, out var bits)) c._cells[key] = bits = new ulong[c._words];
+                bits[ti >> 6] |= 1UL << (ti & 63);
+            }
+        }
+        return c;
+    }
+
+    private static int Fl(double m) => (int)Math.Floor(m / (CellNm * Nm));
+    private static int Bucket(double deg) => (int)Math.Floor(Geo2.Norm(deg) / 30) % Buckets;
+
+    /// <summary>How near (nm) counts at this distance from the runway (nm).</summary>
+    public static double WidthNm(double fromRunwayNm) => 0.5 + 0.06 * fromRunwayNm;
+
+    /// <summary>How many different real aircraft flew near the point going about the same way (within 45°).</summary>
+    public int Support(V2 p, double dirDeg)
+    {
+        var rel = p - _thr;
+        var w = WidthNm(rel.Length / Nm) * Nm;
+        var acc = new ulong[_words];
+        int x0 = Fl(rel.X - w), x1 = Fl(rel.X + w), y0 = Fl(rel.Y - w), y1 = Fl(rel.Y + w);
+        var half = CellNm * Nm * 0.5;
+        // The 30° buckets whose middle is within 45° of the way it's going.
+        Span<int> bs = stackalloc int[4]; var nb = 0;
+        for (var b = 0; b < Buckets; b++) if (Math.Abs(Geo2.Diff(b * 30 + 15, dirDeg)) <= 45 && nb < 4) bs[nb++] = b;
+        for (var x = x0; x <= x1; x++)
+            for (var y = y0; y <= y1; y++)
+            {
+                var cc = new V2((x + 0.5) * CellNm * Nm, (y + 0.5) * CellNm * Nm);
+                if ((cc - rel).Length > w + half) continue;
+                for (var k = 0; k < nb; k++)
+                    if (_cells.TryGetValue((x, y, bs[k]), out var bits))
+                        for (var i = 0; i < _words; i++) acc[i] |= bits[i];
+            }
+        var n = 0;
+        foreach (var v in acc) n += System.Numerics.BitOperations.PopCount(v);
+        return n;
+    }
+
+    public bool Inside(V2 p, double dirDeg) => Support(p, dirDeg) >= MinSupport;
+
+    /// <summary>
+    /// How much of a path (points to the runway, the airport's frame) is inside the cone, from <paramref name="maxNm"/>
+    /// to 1 nm from the runway: the share inside (1 = all), the nm outside, and the furthest-out place it's outside
+    /// (nm from the runway; NaN when it isn't).
+    /// </summary>
+    public (double inside, double outsideNm, double firstOutNm) Score(IReadOnlyList<V2> path, double maxNm = 40)
+    {
+        var rs = TrackShape.Resample(path, 0.5);
+        int tot = 0, inn = 0; var firstOut = double.NaN;
+        for (var i = 0; i < rs.Count; i++)
+        {
+            var r = (rs[i] - _thr).Length / Nm;
+            if (r > maxNm || r < 1) continue;
+            var a = rs[Math.Max(0, i - 1)]; var b = rs[Math.Min(rs.Count - 1, i + 1)];
+            if ((b - a).Length < 0.1 * Nm) continue;
+            tot++;
+            if (Inside(rs[i], (b - a).Bearing)) inn++;
+            else if (double.IsNaN(firstOut)) firstOut = r;
+        }
+        return (tot == 0 ? 1 : inn / (double)tot, (tot - inn) * 0.5, firstOut);
     }
 }
