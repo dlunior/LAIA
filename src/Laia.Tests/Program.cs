@@ -814,6 +814,7 @@ Console.WriteLine("== Crossings in the runway's sequence (6 Dec, KMSP: SCX1949 h
             // A take-off roll with an aircraft crossing the runway ahead of it.
             if (f.Phase == "takeoff roll" && f.Rwy is { } rw)
                 foreach (var o in world.Flights.Where(o => o != f && !o.Done && o.OnGround && o.OnRunway == rw.Runway && o.Phase is "taxi" or "taxi in" && rw.Along(o.Pos) > rw.Along(f.Pos)))
+                    if (conflicts.Count == 0 && o.TaxiRoute is { } tr) Console.WriteLine($"    route {string.Join(" ", tr.Select(k => $"{world.Apt.Nodes[k].X:0},{world.Apt.Nodes[k].Y:0}{(world.Apt.NodeRunway[k] >= 0 ? "R" : "")}"))}; PointS {string.Join(" ", o.Path!.PointS.Select(x => x.ToString("0")))}; pts at S: {string.Join(" ", o.Path.PointS.Select(x => { var q = o.Path.At(x).p; return $"{q.X:0},{q.Y:0}"; }))}");
                     if (conflicts.Count < 3) conflicts.Add($"{world.Time:0} {f.Callsign} rolling (along {rw.Along(f.Pos):0}) with {o.Callsign} crossing ahead: {o.Phase} at {o.Pos.X:0},{o.Pos.Y:0} along {rw.Along(o.Pos):0} reserve {o.Reserve} S {o.S:0} gs {o.Gs:0.0} stops {string.Join("; ", o.Stops.Select(st => $"rwy {st.Runway} S {st.S:0}-{st.ExitS:0} cleared {st.Cleared} at {st.ClearedAt:0} entered {st.Entered}"))}");
         }
     }
