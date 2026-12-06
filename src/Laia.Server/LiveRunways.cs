@@ -56,25 +56,6 @@ public sealed class LiveRunways(ILogger<LiveRunways> log)
         }
     }
 
-    /// <summary>
-    /// An airline-sized aircraft by its ADS-B emitter category (A3 large, A4 757, A5 heavy), or a small one (A2) of a
-    /// regional airliner type; with no category, a known airliner type. Light aircraft (A1), rotorcraft and the rest don't
-    /// say which runways the airlines are using.
-    /// </summary>
-    internal static bool Airliner(string category, string type)
-    {
-        var t = type.ToUpperInvariant();
-        var regional = Perf.For(t) is var pf && (pf == Perf.RegionalJet || pf == Perf.LargeRegional || pf == Perf.Turboprop) && t != "C208";
-        var jet = t.Length >= 3 && (t.StartsWith("A3") || t.StartsWith("A2") || t.StartsWith("B7") || t.StartsWith("MD") || t.StartsWith("BCS") || t.StartsWith("E1") || t.StartsWith("E2") || t.StartsWith("CRJ") || t.StartsWith("DC"));
-        return category.ToUpperInvariant() switch
-        {
-            "A3" or "A4" or "A5" => true,
-            "A2" => regional || jet,
-            "" => regional || jet,
-            _ => false,
-        };
-    }
-
     private async Task PollAsync(AirportModel apt)
     {
         try
@@ -98,7 +79,7 @@ public sealed class LiveRunways(ILogger<LiveRunways> log)
                 // LAIA airliner — and the user's expected approach — to it, while real airline arrivals land 09R/27L).
                 var cat = a.TryGetProperty("category", out var ca) ? ca.GetString() ?? "" : "";
                 var typ = a.TryGetProperty("t", out var ty) ? ty.GetString() ?? "" : "";
-                if (!Airliner(cat, typ)) continue;
+                if (!Perf.Airliner(cat, typ)) continue;
                 var p = apt.Map.ToXY(la.GetDouble(), lo.GetDouble());
                 // The runway it's nearest the line of, among those it fits (close parallels both fit a 0.6 nm corridor:
                 // KMLB's 09L and 09R are 420 m apart, and the first one checked had taken it).

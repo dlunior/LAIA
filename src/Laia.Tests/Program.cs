@@ -2389,7 +2389,7 @@ Console.WriteLine("== Live runways from airline traffic only (6 Dec, KMLB: train
     var cases = new (string cat, string type, bool want)[] { ("A1", "C172", false), ("A1", "", false), ("A7", "R44", false), ("A3", "B738", true), ("A5", "B77W", true),
         ("A2", "CRJ2", true), ("A2", "E145", true), ("A2", "PC12", false), ("", "A320", true), ("", "C172", false), ("A2", "C208", false) };
     foreach (var (cat, type, want) in cases)
-        Check(Laia.Server.LiveRunways.Airliner(cat, type) == want, $"{(cat.Length > 0 ? cat : "no category")} {(type.Length > 0 ? type : "(no type)")}: {(want ? "counted" : "not counted")}");
+        Check(Perf.Airliner(cat, type) == want, $"{(cat.Length > 0 ? cat : "no category")} {(type.Length > 0 ? type : "(no type)")}: {(want ? "counted" : "not counted")}");
 }
 
 Console.WriteLine("== Curved (RF) legs drawn as their published arc, not the chord (5 Dec, CYWG RNAV 18 Y)");

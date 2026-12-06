@@ -38,6 +38,25 @@ public sealed record Perf(
         return Narrowbody; // A318-A321(neo), B737 family, MD80/90, B717, etc.
     }
 
+    /// <summary>
+    /// An airline-sized aircraft by its ADS-B emitter category (A3 large, A4 757, A5 heavy), or a small one (A2) of a
+    /// regional airliner type; with no category, a known airliner type. Light aircraft (A1), rotorcraft and the rest don't
+    /// say which runways the airlines are using.
+    /// </summary>
+    public static bool Airliner(string category, string type)
+    {
+        var t = type.ToUpperInvariant();
+        var regional = Perf.For(t) is var pf && (pf == Perf.RegionalJet || pf == Perf.LargeRegional || pf == Perf.Turboprop) && t != "C208";
+        var jet = t.Length >= 3 && (t.StartsWith("A3") || t.StartsWith("A2") || t.StartsWith("B7") || t.StartsWith("MD") || t.StartsWith("BCS") || t.StartsWith("E1") || t.StartsWith("E2") || t.StartsWith("CRJ") || t.StartsWith("DC"));
+        return category.ToUpperInvariant() switch
+        {
+            "A3" or "A4" or "A5" => true,
+            "A2" => regional || jet,
+            "" => regional || jet,
+            _ => false,
+        };
+    }
+
     /// <summary>Runway length this family is happy with (metres), so heavies don't get sent to short runways.</summary>
     public double MinRunwayM => Family switch { "turboprop" => 1200, "regional jet" => 1500, "large regional" => 1700, "heavy" => 2800, "widebody" => 2500, _ => 1900 };
 }
