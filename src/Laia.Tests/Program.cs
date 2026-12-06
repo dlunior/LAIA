@@ -1345,6 +1345,86 @@ Console.WriteLine("== Turned off a STAR where real controllers turn their traffi
     Check(route.Contains("vectors to the ILS 27"), "then vectors to the localizer");
 }
 
+Console.WriteLine("== The way in follows the real-data cone (user, 6 Dec, KSLC 34R and 35: real traffic flies the STAR into the approach)");
+{
+    var data = TestAirport.Build(false);
+    var map = new LocalMap(data.Lat, data.Lon);
+    var nm = Geo2.MPerNm;
+    Laia.Common.Airports.ProcedureLeg Fx(string name, double x, double y, int type = 18)
+    {
+        var (la, lo) = map.ToLatLon(new V2(x, y));
+        return new() { Type = type, Fix = name, Lat = la, Lon = lo };
+    }
+    data.Arrivals.Clear(); data.Approaches.Clear();
+    // From the south-east: the STAR ends at SOUTB, where the approach's own transition starts, joining the final at
+    // PLAGX 20 nm out at about 30° (the old "far-out join" rule replaced that with a downwind and a 90° base). The
+    // RNAV's last fix is 0.9 nm out (refused before as too short a final).
+    data.Arrivals.Add(new() { Name = "SOUT1", Legs = { Fx("SOUTA", 45 * nm, -25 * nm, 15), Fx("SOUTB", 30 * nm, -6 * nm) } });
+    var app = new Laia.Common.Airports.Approach { Type = 10, Runway = "27", FinalLegs = { Fx("PLAGX", 20 * nm, 0, 15), Fx("CHEVX", 10 * nm, 0), Fx("FORXX", 0.9 * nm + 1500, 0) } };
+    app.Transitions.Add(new() { Name = "SOUTB", Legs = { Fx("SOUTB", 30 * nm, -6 * nm, 15), Fx("PLAGX", 20 * nm, 0) } });
+    data.Approaches.Add(app);
+    var apt = new AirportModel(data);
+    var rwy = apt.Ends.First(e => e.Ident == "27");
+    AirportProfile Real(Func<int, List<(double x, double y)>> way)
+    {
+        var prof = new AirportProfile { Icao = "TEST" };
+        var rng = new Random(9);
+        for (var k = 0; k < 40; k++)
+        {
+            var pts = new List<double[]>();
+            var corners = way(k);
+            for (var i = 0; i + 1 < corners.Count; i++)
+            {
+                var a = corners[i]; var b = corners[i + 1];
+                var n = Math.Max(1, (int)Math.Ceiling(Math.Sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))));
+                for (var q = 0; q < n; q++)
+                {
+                    var t = (double)q / n;
+                    var (la, lo) = map.ToLatLon(new V2((a.x + (b.x - a.x) * t) * nm, (a.y + (b.y - a.y) * t) * nm) + new V2(1500, 0));
+                    pts.Add(new[] { la, lo, 5000, 0 });
+                }
+            }
+            prof.Samples.Add(new AirportProfile.SampleTrack { Kind = "arrival", Runway = "27", Points = pts });
+        }
+        return prof;
+    }
+    double J(int k) => ((k * 7919) % 9 - 4) * 0.1;
+    // 1. Real traffic flies the STAR into the approach as charted.
+    {
+        var prof = Real(k => new() { (45 + J(k), -25 + J(k)), (30 + J(k), -6 + J(k)), (20, J(k) * 0.3), (10, 0), (0, 0) });
+        var world = new TrafficWorld(apt, new TestSource(), seed: 4) { Automatic = false, Wind = new Wind(270, 10), Learned = prof };
+        var wl = new List<string>(); world.Log = wl.Add;
+        world.SelectRunways(true);
+        var f = world.SpawnArrival(45, true);
+        var pts = f?.Path?.Points ?? new List<V2>();
+        var cone = world.ConeFor(rwy)!;
+        var sc = cone.Score(pts.TakeWhile(q => (q - rwy.Threshold).Length > 5).Append(rwy.Threshold).ToList());
+        Console.WriteLine($"  as charted: route {f?.Route}; cone {sc.inside:0%} inside ({cone.N} real tracks, {cone.MinSupport} needed)");
+        foreach (var l in wl.Where(l => l.Contains("cone")).Take(3)) Console.WriteLine("    " + l);
+        Check(f?.Route.Contains("RNAV 27") == true && f.Route.Contains("vectors") == false, "real traffic flies the STAR into the approach: so does LAIA (the charted RNAV 27, no vectors)");
+        Check(sc.inside >= 0.95, $"and its way in is inside the real cone ({sc.inside:0%})");
+    }
+    // 2. Real traffic is vectored off the STAR before its end: so is LAIA.
+    {
+        var prof = Real(k => new() { (45 + J(k), -25 + J(k)), (37 + J(k), -16 + J(k)), (26 + J(k), -8 + J(k)), (14 + J(k), -1.5), (10, 0), (0, 0) });
+        data.Arrivals.Clear();
+        data.Arrivals.Add(new() { Name = "SOUT2", Legs = { Fx("SOUTA", 45 * nm, -25 * nm, 15), Fx("SOUTM", 37 * nm, -16 * nm), Fx("SOUTN", 30 * nm, -24 * nm), Fx("SOUTB", 30 * nm, -6 * nm) } });
+        var apt2 = new AirportModel(data);
+        var rwy2 = apt2.Ends.First(e => e.Ident == "27");
+        var world = new TrafficWorld(apt2, new TestSource(), seed: 4) { Automatic = false, Wind = new Wind(270, 10), Learned = prof };
+        var wl = new List<string>(); world.Log = wl.Add;
+        world.SelectRunways(true);
+        var f = world.SpawnArrival(45, true);
+        var pts = f?.Path?.Points ?? new List<V2>();
+        var sc = world.ConeFor(rwy2)!.Score(pts.TakeWhile(q => (q - rwy2.Threshold).Length > 5).Append(rwy2.Threshold).ToList());
+        var passesN = pts.Any(q => (q - new V2(30 * nm, -24 * nm)).Length < 3 * nm);
+        Console.WriteLine($"  vectored off: route {f?.Route}; cone {sc.inside:0%} inside; via SOUTN {passesN}");
+        Check(f?.Route.Contains("vectored off after SOUTM") == true, "real traffic leaves the STAR after SOUTM: so does LAIA");
+        Check(!passesN, "and it doesn't fly the STAR's dog-leg real traffic never flies (SOUTN)");
+        Check(sc.inside >= 0.9, $"its way in is inside the real cone ({sc.inside:0%})");
+    }
+}
+
 Console.WriteLine("== Vectored to an approach's own first fix, not a straight-in final through a neighbour");
 {
     // Like LaGuardia's RNAV Y 31: its final comes in from a fix off to the side, while the extended centreline
@@ -2539,9 +2619,13 @@ Console.WriteLine("== Flown and recorded tracks judged against real traffic (use
     Console.WriteLine($"  clean: {(jc.Count == 0 ? "nothing" : string.Join("; ", jc))}");
     Console.WriteLine($"  zigzag: {string.Join("; ", jz)}");
     Console.WriteLine($"  other side: {string.Join("; ", js)}");
+    var cn = refr.Cone!;
+    var scClean = cn.Score(clean); var scStray = cn.Score(stray);
+    Console.WriteLine($"  cone: clean {scClean.inside:0%} inside, other side {scStray.inside:0%}");
+    Check(scClean.inside >= 0.95 && scStray.inside < 0.5, "the real-data cone: a way in like real traffic's is inside it, one where none flew isn't");
     Check(jc.Count == 0, "a way in like real traffic's is not flagged");
     Check(jz.Any(x => x.StartsWith("crooked")), "in, back out and in again is flagged as crooked");
-    Check(js.Any(x => x.StartsWith("strayed")), "a way in where no real traffic flies is flagged as strayed");
+    Check(js.Any(x => x.StartsWith("strayed") || x.StartsWith("outside the real cone")), "a way in where no real traffic flies is flagged (outside the real cone)");
 
     // The recording, read back: a world that knows those real tracks, a file of 5-second frames as LAIA writes them.
     var prof = new AirportProfile { Icao = "TEST", Version = AirportProfile.CurrentVersion, Day = "test days" };

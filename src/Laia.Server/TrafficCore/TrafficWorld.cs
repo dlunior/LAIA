@@ -125,6 +125,9 @@ public sealed class Flight
     /// <summary>The ways in inside the real-data cone (shortest first), and how far inside the one flown is.</summary>
     internal List<TrafficWorld.ConeWay>? ConeWays;
     public double ConeInside = double.NaN;
+    /// <summary>The length (nm to go) the next rebuild of its way in should be nearest to: spacing along the cone.</summary>
+    public double ConeWantNm = double.NaN;
+    public double ConeOutM;
     public string Reg = "";                 // registration (scheduled flights: the same airframe flies on)
     public string Title = "";               // exact model/livery (scheduled flights)
     public string? Brand;                   // the airline whose flight it is (DAL for a Delta Connection flight), when known
@@ -2338,6 +2341,21 @@ public sealed partial class TrafficWorld
                 var a = f.Flown[i - 1]; var b = f.Flown[i];
                 if (Math.Abs(b.alt - cur.alt) > 2000) continue;
                 if (SegmentsCross(a.p, b.p, last.p, cur.p)) { Fault("crosses", $"crossed its own track from {(cur.t - b.t) / 60:0} minutes before, {Math.Abs(b.alt - cur.alt):0} ft from the height it was at then"); break; }
+            }
+            // Live: an arrival outside the real-data cone for 1.5 nm or more is logged once, with what it was doing
+            // (user, 6 Dec: "This should squash LAIA going rogue away from adsb data").
+            if (f.Kind == "arrival" && f.Rwy is { } rc && f != UserArr && !f.WentAround && f.BreakOffs == 0 && ConeFor(rc) is { } lcone)
+            {
+                var rr = (cur.p - rc.Threshold).Length / nm;
+                if (rr is > 2 and < 40 && (cur.p - last.p).Length > 50)
+                {
+                    if (lcone.Inside(cur.p, (cur.p - last.p).Bearing)) f.ConeOutM = 0;
+                    else
+                    {
+                        f.ConeOutM += (cur.p - last.p).Length;
+                        if (f.ConeOutM >= 1.5 * nm) Fault("cone", $"outside the real cone {rr:0} nm from {rc.Ident} ({(f.Mgr.Length > 0 ? f.Mgr : "on its way in")}; {f.Route})");
+                    }
+                }
             }
             if (f.Kind == "arrival" && f.Rwy is { } r)
             {
@@ -5950,6 +5968,15 @@ public sealed partial class TrafficWorld
         return new VectorShape(join, bas, dw, icpt);
     }
 
+    /// <summary>How many nm of a way in (to the threshold; any points after it are left out) are outside the cone.</summary>
+    private static double ConeOut(ArrivalCone cone, IReadOnlyList<V2> pts, RunwayEnd rwy)
+    {
+        var k = -1;
+        for (var i = 0; i < pts.Count; i++) if ((pts[i] - rwy.Threshold).Length < 5) { k = i; break; }
+        var way = k >= 0 ? pts.Take(k + 1).ToList() : pts.ToList();
+        return cone.Score(way).outsideNm;
+    }
+
     /// <summary>The real-data cone for arrivals to this runway: 30 or more real tracks (its own, or its parallels'), else null.</summary>
     internal ArrivalCone? ConeFor(RunwayEnd rwy) => ShapeReference("arrival", rwy) is { N: >= 30, Cone: { } c } ? c : null;
 
@@ -6049,7 +6076,8 @@ public sealed partial class TrafficWorld
         var best = cands.Max(c => c.Inside);
         var ok = cands.Where(c => c.Inside >= best - 0.02).ToList();
         ConeWay pick;
-        if (ok.FirstOrDefault(c => c.Kind == "charted") is { } ch) pick = ch;
+        if (!double.IsNaN(f.ConeWantNm)) pick = ok.OrderBy(c => Math.Abs(c.LenNm - f.ConeWantNm)).First();
+        else if (ok.FirstOrDefault(c => c.Kind == "charted") is { } ch) pick = ch;
         else
         {
             var byLen = ok.OrderBy(c => c.LenNm).ToList();
@@ -6923,6 +6951,51 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>
+    /// Spacing along the real-data cone (user, 6 Dec: the cone "can also be used to create spacing if need be … LAIA can
+    /// short cut the AI traffic to make space"): while it has 25 nm or more to go, an arrival's way in is chosen again
+    /// from where it is, the one inside the cone whose length gains (or saves) the time needed — turned off its STAR
+    /// later or earlier, a longer or shorter way round, as real controllers do. Never outside the cone; at most 12 nm
+    /// longer or shorter per change. Returns the seconds it couldn't absorb; NaN when nothing could change.
+    /// </summary>
+    private double ConePick(Flight f, double addSec, string why)
+    {
+        if (f.ConeWays is null || f.Path is null || f.Rwy is null || Math.Abs(addSec) < 1) return double.NaN;
+        var toGo = (f.ThrS - f.S) / Geo2.MPerNm;
+        if (toGo < 25 || Time - f.FanAt < 20) return double.NaN;
+        var gs = Math.Max(160, Math.Min(f.Gs, 260));
+        var wantNm = Math.Clamp(toGo + addSec * gs / 3600, toGo - 12, toGo + 12);
+        var (oldPath, oldS, oldThr, oldVia, oldWays, oldInside) = (f.Path, f.S, f.ThrS, f.Via, f.ConeWays, f.ConeInside);
+        var (oldRoute, oldStarNm, oldAppNm, oldRejoin, oldDetour) = (f.Route, f.StarNm, f.AppNm, f.VectorRejoinS, f.DetourSec);
+        var (oldSpd, oldAlt, oldChecks, oldFixes) = (f.SpeedLimits.ToList(), f.AltLimits.ToList(), f.Checks.ToList(), f.Fixes.ToList());
+        void Undo()
+        {
+            f.Path = oldPath; f.S = oldS; f.ThrS = oldThr; f.Via = oldVia; f.ConeWays = oldWays; f.ConeInside = oldInside;
+            (f.Route, f.StarNm, f.AppNm, f.VectorRejoinS, f.DetourSec) = (oldRoute, oldStarNm, oldAppNm, oldRejoin, oldDetour);
+            (f.SpeedLimits, f.AltLimits, f.Checks, f.Fixes) = (oldSpd, oldAlt, oldChecks, oldFixes);
+        }
+        f.ConeWantNm = wantNm;
+        try { BuildArrivalPath(f, null, f.Pos); }
+        finally { f.ConeWantNm = double.NaN; }
+        f.S = 0;
+        f.FanAt = Time;
+        var newNm = (f.ThrS - f.S) / Geo2.MPerNm;
+        double firstTurn = 0, firstLeg = 0;
+        if (f.Path is { Points.Count: > 1 } np) { var d0 = np.Points[1] - np.Points[0]; firstTurn = Math.Abs(Geo2.Diff(d0.Bearing, f.Heading)); firstLeg = d0.Length; }
+        // Not a change at all, the wrong way, or a way that starts by turning back: the old way is kept.
+        if (_realWayRefused || Math.Abs(newNm - toGo) < 1 || Math.Sign(newNm - toGo) != Math.Sign(addSec) || (firstTurn > 100 && firstLeg > 2 * Geo2.MPerNm)
+            || f.ConeInside < oldInside - 0.05)
+        {
+            Undo();
+            return double.NaN;
+        }
+        f.EtaAt = -99; f.LastTrombone = Time;
+        _fanMoves++;
+        f.Mgr = newNm > toGo ? "longer way in" : "shorter way in";
+        Log($"{f.Callsign}: {(newNm > toGo ? "a longer" : "a shorter")} way in inside the real cone ({newNm:0} nm to go instead of {toGo:0}; {f.Route}) — {why}");
+        return (wantNm - newNm) * 3600 / gs;
+    }
+
+    /// <summary>
     /// Constant traffic manager (plan: "target times at points along each route with small early corrections"): every
     /// pass, each arrival's predicted landing against its slot — the target time — and that difference kept as it passes
     /// 100, 40 and 20 nm to go, so the landing line, the map and the self-test show how early the flow was set up: a
@@ -7088,6 +7161,28 @@ public sealed partial class TrafficWorld
             ahead.BehindUser = true;
             Log($"{ahead.Callsign}: now behind {me.Callsign} (you) for {me.Rwy?.Ident} — {(meEta < ownA - 30 ? "you're ahead of it" : "abreast")} ({du:0} against {da:0} flying nm), it takes the {Math.Max(0, lose):0} s");
         }
+        else if (ahead.Rwy is { } aRw && me.Rwy is { } mRw && aRw.Runway == mRw.Runway && Time - ahead.FanAt > 60 && Time - ahead.LastTrombone > 30)
+        {
+            // You behind it and closing on it, with nobody in front of it (user, 6 Dec: "Maybe the user is behind an AI
+            // traffic, and no one in front of the AI traffic, LAIA can short cut the AI traffic to make space"): it's given
+            // a shorter way in — an earlier base turn, or a shorter way inside the real cone — as much as the room ahead of
+            // it allows. Nobody is held for you; the gap is made by not wasting the space in front of it.
+            var need = ThresholdGapNeeded(ahead, me, forDepartures: false);
+            var shortBy = ownA + need - meEta;
+            if (shortBy > 20)
+            {
+                var front = g.Where(o => o != ahead && o != me && o.Rwy?.Runway == aRw.Runway && o.OrderKey < ahead.OrderKey && !double.IsNaN(o.EtaSec))
+                    .Select(o => o.EtaSec + ThresholdGapNeeded(o, ahead, forDepartures: false)).DefaultIfEmpty(0).Max();
+                var gain = Math.Min(shortBy, ownA - front - 15);
+                if (gain > 20)
+                {
+                    var why = $"{me.Callsign} (you) would be {shortBy:0} s too close behind it, nobody in front of it";
+                    var left = Trombone(ahead, -gain, why);
+                    if (double.IsNaN(left) && ahead.ConeWays is not null) ConePick(ahead, -gain, why);
+                    ahead.FanAt = Time;
+                }
+            }
+        }
     }
 
     private void AssignSequenceSpeed(Flight f)
@@ -7136,10 +7231,11 @@ public sealed partial class TrafficWorld
             // Far out, the delay speed can't take is planned onto a longer real track (the way real controllers stretch
             // arrivals: a longer downwind, a wider base) before any delay vectors — one plan, made by the arrival
             // manager from the slot; close in (45 nm) the tactical spacing adjusts it from the aircraft ahead.
-            if (!tactical && dv >= 40 && dth > 45 && f.Fan is { Count: >= 3 } && Time - f.FanAt > 20)
+            if (!tactical && dv >= 40 && dth > 45 && (f.Fan is { Count: >= 3 } || f.ConeWays is { Count: >= 2 }) && Time - f.FanAt > 20)
             {
                 var bySpeed0 = EtaToThreshold(f, dth) - base0;
-                if (f.Delay - bySpeed0 > 20) FanPick(f, f.Delay - bySpeed0, $"{f.Delay:0} s delay for the sequence (number {f.Seq} for {f.Rwy.Ident}), {bySpeed0:0} s of it by speed");
+                var whyF = $"{f.Delay:0} s delay for the sequence (number {f.Seq} for {f.Rwy.Ident}), {bySpeed0:0} s of it by speed";
+                if (f.Delay - bySpeed0 > 20) { if (f.Fan is not null) FanPick(f, f.Delay - bySpeed0, whyF); else ConePick(f, f.Delay - bySpeed0, whyF); }
             }
             // At most three delay vectors for one arrival (UAL2211, 19 Nov: six in 18 minutes). Waiting for each to
             // rejoin before the next left too much delay for close in (offline rush: 23 min and 2 break-offs, not 18 and 0).
@@ -7238,6 +7334,18 @@ public sealed partial class TrafficWorld
         var rjIdx = 2 + added;
         var oldLimits = f.SpeedLimits.Where(l => l.S > oldS).Select(l => (off: l.S - oldS, l.Kt)).ToList();
         var thrIndex = pts.Count - 2;
+        // Delay vectors only where real traffic is vectored (user, 6 Dec: inside the real-data cone).
+        if (f != UserArr && ConeFor(f.Rwy!) is { } vcone)
+        {
+            var cur = new List<V2> { p };
+            for (var qi = 0; qi < path.Points.Count; qi++) if (path.KeptS[qi] > f.S) cur.Add(path.Points[qi]);
+            if (ConeOut(vcone, pts, f.Rwy!) > ConeOut(vcone, cur, f.Rwy!) + 0.5)
+            {
+                if (f.RefusedNote != "cone") { f.RefusedNote = "cone"; Log($"{f.Callsign}: no vectors for spacing — the dogleg would leave the real cone; speed and the way in take the delay"); }
+                f.LastVector = Time;
+                return false;
+            }
+        }
         if (RouteProblem(pts, thrIndex, f.Rwy!) is { } bad)
         {
             _routesRefused++;
@@ -7307,7 +7415,8 @@ public sealed partial class TrafficWorld
         var minNm = Math.Max(joinNm + 1.5, -rwy.Along(f.Pos) / nm + 1.0);
         // As far as controllers really stretch this flow's base (its 90th percentile, and a little more), when known;
         // else 25 nm.
-        var maxNm = FlowFor(rwy, f.FlowSector) is { BaseP90: var p90 } && !double.IsNaN(p90) ? Math.Clamp(p90 + 2, 12, 30) : 25.0;
+        var maxNm = f != UserArr && ConeFor(rwy) is not null ? 30.0
+            : FlowFor(rwy, f.FlowSector) is { BaseP90: var p90 } && !double.IsNaN(p90) ? Math.Clamp(p90 + 2, 12, 30) : 25.0;
         var wantNm = baseNm + addSec * gs / 2 / nm;
         if (minNm > maxNm) return double.NaN;   // still further out than any base turn could be: nothing to move yet
         // Out a step at a time (4 nm an update, every 8 s or more) — a single odd reading can't throw an aircraft 12 nm
@@ -7365,6 +7474,25 @@ public sealed partial class TrafficWorld
             if (TurnInto(Build(at).pts, Build(at).newA) > 80) return addSec;
             newNm = at;
             (pts, newA) = Build(newNm);
+        }
+        // Only as far as the real-data cone allows (user, 6 Dec): a base turn moved out (or in) beyond where real traffic
+        // is turned goes back towards where it was, half a mile at a time, until it's inside — else speed does the rest.
+        if (f != UserArr && ConeFor(rwy) is { } tcone)
+        {
+            var cur = new List<V2> { f.Pos };
+            for (var i = first; i < pts0.Count; i++) cur.Add(pts0[i]);
+            var oldOut = ConeOut(tcone, cur, rwy);
+            if (ConeOut(tcone, pts, rwy) > oldOut + 0.5)
+            {
+                var at = newNm; var step = newNm > baseNm ? -0.5 : 0.5; var found = false;
+                while (Math.Abs(at - baseNm) > 0.4)
+                {
+                    at += step;
+                    var b = Build(at);
+                    if (ConeOut(tcone, b.pts, rwy) <= oldOut + 0.5) { newNm = at; (pts, newA) = b; found = true; break; }
+                }
+                if (!found) { f.LastTrombone = Time; return addSec; }
+            }
         }
         var nA = pts[newA];
         // Never a new way that starts by turning back (more than 100° from where it's heading) or loops (more than 300°
@@ -9069,6 +9197,7 @@ public sealed partial class TrafficWorld
                 f.TromboneAdd = depAdd;
                 f.TromboneLeft = Trombone(f, depAdd, $"landing after {depWho}, {depAdd:0} s to lose");
                 if (double.IsNaN(f.TromboneLeft) && f.Fan is not null) f.TromboneLeft = FanPick(f, depAdd, $"landing after {depWho}, {depAdd:0} s to lose");
+                else if (double.IsNaN(f.TromboneLeft) && f.ConeWays is not null) f.TromboneLeft = ConePick(f, depAdd, $"landing after {depWho}, {depAdd:0} s to lose");
                 // Nothing to stretch (straight in): vectors while there's room, else an early break-off rather than a
                 // go-around at half a mile.
                 if (double.IsNaN(f.TromboneLeft) || f.TromboneLeft > 40)
@@ -9143,6 +9272,8 @@ public sealed partial class TrafficWorld
                     f.TromboneLeft = Trombone(f, add > 10 || add < -25 ? add : 0, $"{gapSec:0} s behind {leader.Callsign} at the runway, {wantGap:0} wanted");
                     if (double.IsNaN(f.TromboneLeft) && f.Fan is not null)
                         f.TromboneLeft = FanPick(f, add > 10 || add < -25 ? add : 0, $"{gapSec:0} s behind {leader.Callsign} at the runway, {wantGap:0} wanted");
+                    else if (double.IsNaN(f.TromboneLeft) && f.ConeWays is not null)
+                        f.TromboneLeft = ConePick(f, add > 10 || add < -25 ? add : 0, $"{gapSec:0} s behind {leader.Callsign} at the runway, {wantGap:0} wanted");
                 }
                 if (dth <= 4) f.TromboneLeft = double.NaN;
                 var trombone = !double.IsNaN(f.TromboneLeft) && f.TromboneLeft < 40 && !tooClose;
