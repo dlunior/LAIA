@@ -763,6 +763,71 @@ Console.WriteLine("== Crossing a runway between departures (23 Nov, KATL: JBU179
     Check(luaw >= 12, $"the departures still go ({luaw})");
 }
 
+Console.WriteLine("== Crossings in the runway's sequence (6 Dec, KMSP: SCX1949 held short of 30L 11 min 'letting SCX568 cross', SCX568 waiting for a gap)");
+{
+    Check(TrafficWorld.CrossTime(150, 0) is > 20 and < 40, $"a 150 m crossing from a stop takes about half a minute ({TrafficWorld.CrossTime(150, 0):0} s)");
+    var data = TestAirport.Build(false);
+    int Find(double x, double y) => data.Points.FindIndex(q => Math.Abs(q.BiasX - x) < 1 && Math.Abs(q.BiasZ - y) < 1);
+    int Pt(double x, double y, int type = 1) { data.Points.Add(new TaxiPoint { Type = type, BiasX = x, BiasZ = y }); return data.Points.Count - 1; }
+    void Path(int a, int b, int type = 1) => data.Paths.Add(new TaxiPath { Type = type, Start = a, End = b, WidthM = 23 });
+    var n = new[] { -300, 0, 300 }.ToDictionary(x => x, x => Pt(x, 200));
+    Path(n[-300], n[0]); Path(n[0], n[300]);
+    foreach (var x in new[] { -300, 300 })
+    {
+        var hs = Pt(x, -95, 2); var hn = Pt(x, 95, 2);
+        Path(Find(x, -200), hs); Path(hs, Find(x, 0)); Path(Find(x, 0), hn); Path(hn, n[x]);
+    }
+    foreach (var x in new[] { -300, 0, 300 })
+    {
+        data.Parkings.Add(new Parking { Type = 9, Name = 12, Number = 60 + x / 300, Heading = 0, RadiusM = 22, BiasX = x, BiasZ = 330 });
+        data.Paths.Add(new TaxiPath { Type = 3, Start = n[x], End = data.Parkings.Count - 1 });
+    }
+    var apt = new AirportModel(data);
+    foreach (var sp in apt.Spots) if (sp.P.Y > 0) sp.Airlines = new() { "SCX" };
+    var sched = new Laia.Common.Airports.ScheduleData { Airport = "TEST", Source = "AIG" };
+    const int start = 2 * 1440 + 600;
+    // Departures queued for the runway, arrivals to it about every 2.5 minutes, and three arrivals for the far side.
+    for (var i = 0; i < 12; i++)
+        sched.Legs.Add(new() { Airline = "DAL", Operator = "DAL", Title = "T", Type = "B739", Reg = $"N{i}XD", Flight = $"{500 + i}", Dep = "TEST", Arr = "KYYY", DepMin = start + 2 + i, ArrMin = start + 150 });
+    for (var i = 0; i < 10; i++)
+        sched.Legs.Add(new() { Airline = "DAL", Operator = "DAL", Title = "T", Type = "A321", Reg = $"N{i}DA", Flight = $"{700 + i}", Dep = "KXXX", Arr = "TEST", DepMin = start - 120, ArrMin = (int)(start + 6 + i * 2.5) });
+    for (var i = 0; i < 3; i++)
+        sched.Legs.Add(new() { Airline = "SCX", Operator = "SCX", Title = "S", Type = "B738", Reg = $"N{i}SY", Flight = $"{560 + i}", Dep = "KXXX", Arr = "TEST", DepMin = start - 120, ArrMin = start + 7 + i * 5 });
+    var world = new TrafficWorld(apt, new TestSource(), seed: 5) { Level = TrafficLevel.RealWorld, Wind = new Wind(270, 8), Schedule = sched, WeekMinute = start, SafetyLogic = true, LocalMinuteOverride = 12 * 60 };
+    var log = new List<string>(); world.Log = l => log.Add($"{world.Time:0} {l}");
+    var maxCross = new Dictionary<string, double>(); var crossed = new HashSet<string>();
+    double maxHold = 0; string maxHoldWho = ""; var conflicts = new List<string>();
+    for (var t = 0.0; t < 45 * 60; t += 0.5)
+    {
+        world.WeekMinute = start + world.Time / 60;
+        world.Step(0.5);
+        foreach (var f in world.Flights.Where(f => !f.Done))
+        {
+            if (f.Callsign.StartsWith("SCX") && f.OnGround && f.Kind == "arrival")
+            {
+                foreach (var st in f.Stops.Where(st => st.Runway >= 0 && !double.IsNaN(st.WaitSince) && !st.Cleared))
+                    maxCross[f.Callsign] = Math.Max(maxCross.GetValueOrDefault(f.Callsign), world.Time - st.WaitSince);
+                if (f.Pos.Y > 100) crossed.Add(f.Callsign);
+            }
+            if (f.Kind == "departure" && f.Phase == "holding short" && world.Time - f.PhaseTime > maxHold) { maxHold = world.Time - f.PhaseTime; maxHoldWho = f.Callsign; }
+            // A take-off roll with an aircraft crossing the runway ahead of it.
+            if (f.Phase == "takeoff roll" && f.Rwy is { } rw)
+                foreach (var o in world.Flights.Where(o => o != f && !o.Done && o.OnGround && o.OnRunway == rw.Runway && o.Phase is "taxi" or "taxi in" && rw.Along(o.Pos) > rw.Along(f.Pos)))
+                    if (conflicts.Count < 5) conflicts.Add($"{world.Time:0} {f.Callsign} rolling with {o.Callsign} crossing ahead");
+        }
+    }
+    var deps = log.Count(l => l.Contains("lining up runway"));
+    var ga = log.Count(l => l.Contains("going around"));
+    foreach (var l in log.Where(l => l.Contains("SCX") && (l.Contains("holding short") || l.Contains("cross"))).Take(10)) Console.WriteLine("    " + l);
+    foreach (var c in conflicts) Console.WriteLine("    " + c);
+    Console.WriteLine($"  crossed: {string.Join(", ", maxCross.Select(kv => $"{kv.Key} waited {kv.Value:0} s"))}; {deps} departures lined up; longest hold short {maxHold:0} s ({maxHoldWho}); go-arounds {ga}");
+    Check(crossed.Count == 3, $"all three arrivals for the far side get across ({crossed.Count})");
+    Check(maxCross.Values.DefaultIfEmpty(0).Max() < 240, $"nobody waits at the hold line more than about one arrival gap and a departure ({maxCross.Values.DefaultIfEmpty(0).Max():0} s)");
+    Check(deps >= 8, $"the departures keep going between the arrivals ({deps})");
+    Check(maxHold < 480, $"no departure stuck holding short ({maxHold:0} s, {maxHoldWho})");
+    Check(conflicts.Count == 0, "no take-off roll toward an aircraft crossing ahead");
+}
+
 Console.WriteLine("== Peak runways: the ATIS first, real pairs, and kept until a tailwind over 5 kt (KLGA, 22 Nov)");
 {
     var data = TestAirport.Build(false);

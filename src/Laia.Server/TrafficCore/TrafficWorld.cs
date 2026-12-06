@@ -33,6 +33,7 @@ public sealed class Stop
     /// <summary>When it started waiting at this hold line (NaN: not waiting), and whether that wait was logged.</summary>
     public double WaitSince = double.NaN;
     public bool WaitLogged, Rerouted;
+    public double WaitLoggedAt;
     /// <summary>When it was cleared across; a crossing that hasn't moved on gives the runway back.</summary>
     public double ClearedAt = double.NaN, ClearedS;
     /// <summary>It has been on the runway it's crossing (so off it again means across).</summary>
@@ -1251,6 +1252,10 @@ public sealed partial class TrafficWorld
             // final for them.
             var deps = DepRwys.Count > 0 ? DepRwys : DepRwy is null ? new List<RunwayEnd>() : new() { DepRwy };
             var pending = deps.Any(d => d.Runway == g.Key) ? PendingDepartures(g.Key) : 0;
+            // Aircraft waiting a while to cross this runway: the next gap that can still be planned (the arrival more
+            // than a minute out) is made long enough for them to cross behind the landing ahead (and for a departure
+            // too, if one is due in it) — a controller spaces the final for the crossings as for the departures.
+            var crossNeed = CrossersWaiting(g.Key).Where(c => Time - c.st.WaitSince > 60).Select(c => CrossSec(c.f, c.st) + 30).DefaultIfEmpty(0).Max();
             foreach (var f in ordered)
             {
                 f.Seq = ++i;
@@ -1263,6 +1268,13 @@ public sealed partial class TrafficWorld
                         var occupancy = Math.Max(RunwayOccupancy(f.Rwy!, prev.P), _rotSeen.GetValueOrDefault(f.Rwy!)) + 10;
                         gapNeed = Math.Max(gapNeed, DepartureGap(occupancy));
                         pending--;
+                        if (crossNeed > 0 && f.EtaNominal - Time > 60) { gapNeed += crossNeed - 30; crossNeed = 0; }
+                    }
+                    if (crossNeed > 0 && prev != UserArr && f != UserArr && f.EtaNominal - Time > 60)
+                    {
+                        var occupancy = Math.Max(RunwayOccupancy(f.Rwy!, prev.P), _rotSeen.GetValueOrDefault(f.Rwy!)) + 10;
+                        gapNeed = Math.Max(gapNeed, occupancy + crossNeed);
+                        crossNeed = 0;
                     }
                     slot = Math.Max(slot, prevSlot + gapNeed + 15);
                     if (f == UserArr) _userAheadSlot = prevSlot + gapNeed + 15;
@@ -3343,10 +3355,11 @@ public sealed partial class TrafficWorld
         if (UserOnRunway(r)) { f.HoldWhy = "your aircraft on the runway"; return false; }
         if (GoAroundAhead(f) is { } ga) { f.HoldWhy = $"{ga.Callsign} going around over the runway"; return false; }
         if (behind.FirstOrDefault(o => !MayLineUpBehind(o, f)) is { } bo) { f.HoldWhy = $"{bo.Callsign} on the runway"; return false; }
-        // Aircraft held short to cross get the runway after at most one more departure, or after 2 minutes (user, 23 Nov,
-        // KATL: JBU1798 held short of 27R for 12+ minutes while ten departures went with line up and wait — "it's okay to
-        // allow at least one aircraft to depart between departures if they are holding short of the runway").
-        if (CrosserWaiting(r) is { } cw) { f.HoldWhy = $"letting {cw.Callsign} cross"; return false; }
+        // Crossings are part of the runway's sequence (user, 6 Dec, KMSP: SCX1949 held short of 30L for 11 minutes
+        // "letting SCX568 cross" while SCX568 waited at the hold line for a gap in the arrivals — each waiting for the
+        // other). The order now is the controller's: the arrival lands, the departure lines up and waits, the crossers go
+        // across behind the landing once it's past them, then the departure takes off. So aircraft waiting to cross
+        // don't keep the departure off the runway; they add their crossing time to the gap it needs.
         // During a runway change, no departures the new way while arrivals still come in the old way (the opposite
         // direction) within 30 nm: the airport turns round once the last of them has landed.
         // Only the opposite way on this runway or a parallel (within 30° of the reciprocal): a crossing runway's
@@ -3361,7 +3374,15 @@ public sealed partial class TrafficWorld
         // 6,000 ft down the runway, before the next arrival crosses the threshold (3-10-3); and 10 s to spare.
         var rollOut = behind.Where(o => o.Kind == "arrival").Select(TimeToClear).DefaultIfEmpty(0).Max();
         var needed = Math.Max(Math.Max(LineUpSec(f), rollOut), WakeRemaining(f)) + TimeToClearForArrival(f) + 10;
-        if (eta < needed) { f.HoldWhy = $"an arrival {eta:0} s out (needs {needed:0} s)"; return false; }
+        var crossers = CrossersWaiting(r).ToList();
+        var crossSec = crossers.Select(c => CrossSec(c.f, c.st)).DefaultIfEmpty(0).Max();
+        if (eta < needed + crossSec)
+        {
+            // Not room for the crossings and the take-off both: the crossers go first (they cross while it holds short),
+            // and the departure takes the next gap — unless the crossers can't go in this gap either, when it may.
+            if (crossers.Count > 0 && eta >= Math.Max(60, crossSec + 30)) { f.HoldWhy = $"letting {crossers[0].f.Callsign} cross"; return false; }
+            if (eta < needed) { f.HoldWhy = $"an arrival {eta:0} s out (needs {needed:0} s)"; return false; }
+        }
         // Don't line up and wait on the runway while arrivals to a crossing runway keep the takeoff from happening:
         // only line up when the takeoff can follow the line-up (about 30 s later).
         if (!CrossingRunwayClearForTakeoff(f, extraSec: 30)) { f.HoldWhy = "arrivals to a crossing runway"; return false; }
@@ -3372,27 +3393,55 @@ public sealed partial class TrafficWorld
 
     private readonly Dictionary<int, double> _lastLineUp = new();
 
-    /// <summary>An aircraft held short of this runway to cross it, that has already let one departure go (or waited 2
-    /// minutes): the next departure waits for it.</summary>
-    private Flight? CrosserWaiting(int runway)
+    /// <summary>Aircraft stopped at a hold line of this runway, waiting to cross it.</summary>
+    private IEnumerable<(Flight f, Stop st)> CrossersWaiting(int runway)
     {
-        var lastLu = _lastLineUp.TryGetValue(runway, out var v) ? v : double.NegativeInfinity;
-        if (ArrivalEta(runway) < 90) return null;          // an arrival keeps it from crossing anyway: the departure may go
         foreach (var o in Flights)
         {
-            if (o.Done || !o.OnGround || (o.Kind == "departure" && o.Rwy?.Runway == runway)) continue;
+            if (o.Done || !o.OnGround) continue;
             foreach (var st in o.Stops)
-                if (st.Runway == runway && !st.Cleared && !double.IsNaN(st.WaitSince) && (lastLu > st.WaitSince || Time - st.WaitSince > 120))
-                    return o;
+                if (st.Runway == runway && !st.Cleared && !double.IsNaN(st.WaitSince) && o.S >= st.S - 15) { yield return (o, st); break; }
         }
-        return null;
+    }
+
+    /// <summary>
+    /// Seconds for an aircraft at (or rolling up to) a hold line to be across the runway and clear of it: a few seconds
+    /// to get going, then accelerating at about 0.6 m/s² to a brisk crossing taxi (about 15 kt), to where it's clear.
+    /// The old figure (all of the way at walking pace, 4 m/s) made a 150 m crossing need 70 s and more — longer than
+    /// the gaps between arrivals left (6 Dec, KMSP 30L).
+    /// </summary>
+    internal static double CrossTime(double metres, double v0)
+    {
+        const double a = 0.6, vmax = 8;
+        v0 = Math.Clamp(v0, 0, vmax);
+        var tAcc = (vmax - v0) / a; var dAcc = (v0 + vmax) / 2 * tAcc;
+        var t = metres <= dAcc ? (-v0 + Math.Sqrt(v0 * v0 + 2 * a * Math.Max(0, metres))) / a : tAcc + (metres - dAcc) / vmax;
+        return t + (v0 < 1 ? 5 : 0);
+    }
+
+    private double CrossSec(Flight f, Stop st) =>
+        f.Path is null ? 45 : CrossTime(Math.Max(0, st.ExitS + 20 - f.S), f.Gs * Kt);
+
+    /// <summary>
+    /// A departure lined up on the runway lets this crossing go first: the crossing and its take-off both fit before
+    /// the next arrival, and the crosser was there (near enough) when it lined up, or it hasn't been waiting on the
+    /// runway two minutes yet — a stream of new crossers doesn't keep it there for good.
+    /// </summary>
+    private bool DepartureYields(Flight dep, Flight f, Stop st)
+    {
+        if (dep.Phase != "lined up" || dep.Rwy is null) return false;
+        var eta = ArrivalEta(dep.Rwy.Runway);
+        if (eta < CrossSec(f, st) + TimeToClearForArrival(dep) + 10) return false;
+        var waitingSince = double.IsNaN(st.WaitSince) ? Time : st.WaitSince;
+        return Time - dep.PhaseTime < 120 || waitingSince < dep.PhaseTime + 15;
     }
 
     /// <summary>A departure already rolling past where this crossing is (300 m or more beyond it): the crossing can go
     /// behind it ("cross behind the departing traffic").</summary>
     private bool PassedCrossing(Flight dep, Flight f, Stop st)
     {
-        if (dep.Phase != "takeoff roll" || dep.Rwy is not { } rw || f.Path is not { } path) return false;
+        // A landing rolling out counts too, once it's 300 m past the crossing ("cross behind the landing traffic").
+        if (dep.Phase is not ("takeoff roll" or "landing roll") || dep.Rwy is not { } rw || f.Path is not { } path) return false;
         var at = rw.Along(path.At(st.S).p);
         return rw.Along(dep.Pos) > at + 300;
     }
@@ -3423,6 +3472,8 @@ public sealed partial class TrafficWorld
         // Airborne and 6,000 ft down the runway before the next arrival crosses the threshold (3-10-3), a few seconds spare.
         if (ArrivalEta(r) < TimeToClearForArrival(f) + 5) return false;
         if (!CrossingRunwayClearForTakeoff(f)) return false;
+        // Aircraft at the hold lines that can cross now go first; the take-off follows once they're across.
+        if (f.Phase == "lined up" && CrossersWaiting(r).Any(c => CrossingBlock(c.st, c.f) is null)) return false;
         return WakeRemaining(f) <= 0;
     }
 
@@ -7637,6 +7688,7 @@ public sealed partial class TrafficWorld
                     var eta = ArrivalEta(r);
                     if (eta < TimeToClearForArrival(f) + 5) why.Add($"the next arrival {eta:0} s out (needs {TimeToClearForArrival(f) + 5:0})");
                     if (!CrossingRunwayClearForTakeoff(f)) why.Add("traffic on a crossing runway");
+                    foreach (var c in CrossersWaiting(r).Where(c => CrossingBlock(c.st, c.f) is null)) why.Add($"{c.f.Callsign} crossing first");
                     var wk = WakeRemaining(f);
                     if (wk > 0) why.Add($"wake/spacing behind {_lastDep.GetValueOrDefault(r)?.Callsign} ({wk:0} s more)");
                     Log($"{f.Callsign}: lined up on {f.Rwy.Ident} for {Time - f.PhaseTime:0} s, waiting: {(why.Count > 0 ? string.Join("; ", why) : "nothing found")}");
@@ -7981,12 +8033,13 @@ public sealed partial class TrafficWorld
         var runway = st.Runway;
         if (UserOnRunway(runway)) return "your aircraft on the runway";
         foreach (var o in Flights)
-            if (o != f && !o.Done && (o.Reserve == runway || (o.OnRunway == runway && !(o.Kind == "departure" && !o.OnGround))) && !PassedCrossing(o, f, st))
+            if (o != f && !o.Done && (o.Reserve == runway || (o.OnRunway == runway && !(o.Kind == "departure" && !o.OnGround))) && !PassedCrossing(o, f, st)
+                && !DepartureYields(o, f, st))
                 return $"{o.Callsign} {(o.Reserve == runway && o.OnRunway != runway ? "crossing" : "on the runway")}";
-        // Time to be across and clear of it (taxi speed about 15 kt from here to 60 m past the far side), plus 30 s.
-        var crossSec = f.Path is not null ? Math.Max(0, st.ExitS + 60 - f.S) / Math.Max(4, f.Gs * Kt) + 15 : 45;
+        // Time to be across and clear of it, plus 30 s.
+        var crossSec = CrossSec(f, st);
         if (ArrivalEta(runway) is var eta && eta < Math.Max(60, crossSec + 30)) return $"an arrival {eta:0} s out";
-        if (Flights.FirstOrDefault(o => o.Rwy?.Runway == runway && o.Phase is "lined up" or "takeoff roll" && !PassedCrossing(o, f, st)) is { } dep) return $"{dep.Callsign} departing";
+        if (Flights.FirstOrDefault(o => o != f && o.Rwy?.Runway == runway && o.Phase is "lined up" or "takeoff roll" && !PassedCrossing(o, f, st) && !DepartureYields(o, f, st)) is { } dep) return $"{dep.Callsign} departing";
         // Room on the far side: nobody on its way between the runway and 60 m past where it's clear of it.
         if (f.Path is { } path && st.ExitS > st.S)
         {
@@ -8012,7 +8065,12 @@ public sealed partial class TrafficWorld
     {
         if (double.IsNaN(st.WaitSince)) st.WaitSince = Time;
         var waited = Time - st.WaitSince;
-        if (waited > 60 && !st.WaitLogged) { st.WaitLogged = true; Log($"{f.Callsign}: holding short of {RunwayName(st.Runway)} for {waited:0} s: {why}"); }
+        // Again every 2 minutes while it waits, with the reason then (6 Dec, KMSP: SCX568's one line, then 15 minutes of nothing).
+        if (waited > 60 && (!st.WaitLogged || Time - st.WaitLoggedAt > 120))
+        {
+            st.WaitLogged = true; st.WaitLoggedAt = Time;
+            Log($"{f.Callsign}: holding short of {RunwayName(st.Runway)} for {waited:0} s: {why}");
+        }
         if (waited > 60 && !st.Rerouted && why.EndsWith("in the way on the far side"))
         {
             var name = why[..why.IndexOf(' ')];
