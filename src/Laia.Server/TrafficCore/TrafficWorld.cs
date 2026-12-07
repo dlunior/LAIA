@@ -666,7 +666,7 @@ public sealed partial class TrafficWorld
     }
     private bool _userHoldLogged;
 
-    /// <summary>Runways real traffic is landing on and departing from right now (live adsb.lol positions), set by the server.</summary>
+    /// <summary>Runways real traffic is landing on and departing from right now (live adsb.lol / adsb.fi positions), set by the server.</summary>
     public List<string> LiveLanding { get; set; } = new();
     public List<string> LiveDeparting { get; set; } = new();
 
@@ -727,7 +727,7 @@ public sealed partial class TrafficWorld
         if (la.Count > 0 || ld.Count > 0)
         {
             if (la.Count == 0) la = ld.Take(1).ToList();
-            var why = "from live traffic, adsb.lol";
+            var why = "from live traffic, adsb.lol / adsb.fi";
             if (ld.Count == 0)
             {
                 // Live traffic shows the landings only: departures off the runways the learned days departed from the
@@ -737,7 +737,7 @@ public sealed partial class TrafficWorld
                 {
                     var lv = Top(Learned.Departures.Select(kv => (kv.Key, kv.Value.Count)))
                         .Where(d => la.Any(a => Math.Abs(Geo2.Diff(a.Heading, d.Heading)) < 60)).ToList();
-                    if (lv.Count > 0) { ld = lv; why = "landing from live traffic (adsb.lol), departing as the learned days did"; }
+                    if (lv.Count > 0) { ld = lv; why = "landing from live traffic (adsb.lol / adsb.fi), departing as the learned days did"; }
                 }
                 if (ld.Count == 0) ld = la.ToList();
             }

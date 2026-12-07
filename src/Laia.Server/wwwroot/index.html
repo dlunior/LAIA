@@ -203,5 +203,6 @@ setInterval(pollTraffic,1000);
 $("reload").addEventListener("click",async()=>{$("planStatus").textContent="Loading…";try{const r=await fetch("/api/simbrief/reload",{method:"POST"});$("planStatus").textContent=(await r.json()).status;}catch(e){$("planStatus").textContent="Failed";}});
 poll();setInterval(poll,2000);
 </script>
+<p class="muted" style="text-align:center;font-size:12px;margin:18px 0 10px">Live and real traffic data: <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> · <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a></p>
 </body>
 </html>
