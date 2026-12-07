@@ -31,6 +31,13 @@ public sealed class NetLeg
     /// <summary>Minutes its timing is moved to carry on from where an airport's departure really left (NetworkStore.Adopt).</summary>
     public double AdoptMin;
     /// <summary>
+    /// Where the airport's departure really was when the whole sky took it on (6 Dec, KSLC: the whole sky's copy
+    /// appeared several nm away and 4,500–6,500 ft higher — DAL1503 14,000 → 20,500 ft; SKW3717 restarted back over the
+    /// field): the clock minute, the offset from the schedule's place then (eased out at 1 nm a minute), and its
+    /// altitude (climbed from at no more than 2,500 ft a minute, or come down from at 1,500).
+    /// </summary>
+    public double AdoptClock = double.NaN, AdoptDLat, AdoptDLon, AdoptAlt, AdoptBlendMin;
+    /// <summary>
     /// Its route (user, 18 Nov: "would adding the real world routes to our sim traffic help?" — "yes"): points from the
     /// departure airport to the arrival airport (both included) along its FAA preferred route and, into an airport LAIA
     /// runs, the STAR it would fly; RouteCum the distance (nm) to each point. Null: the great circle.
@@ -233,6 +240,19 @@ public static class NetworkModel
         var cap = l.ArrElev + toGo * 300 + 1500;
         if (tau >= c) { alt = Math.Min(cruise, cap); phase = alt < cruise - 50 ? "descending" : "cruising"; }
         else alt = Math.Min(alt, cap);
+        // Carried on from where the airport's departure really was: no jump in place or height.
+        if (!double.IsNaN(l.AdoptClock))
+        {
+            var da = ((clock - l.AdoptClock) % 10080 + 15120) % 10080 - 5040;
+            if (da >= 0 && da < 60)
+            {
+                var k = l.AdoptBlendMin > 0 ? Math.Max(0, 1 - da / l.AdoptBlendMin) : 0;
+                lat += l.AdoptDLat * k; lon += l.AdoptDLon * k;
+                var alt0 = alt;
+                alt = Math.Clamp(alt, l.AdoptAlt - 1500 * da, l.AdoptAlt + 2500 * da);
+                if (alt < alt0 - 50 && phase == "cruising") phase = "climbing";
+            }
+        }
         return new NetPos(l, lat, lon, Math.Round(alt / 10) * 10, gs * 60, hdg, phase, cruise, s, t - tau + taxiIn);
     }
 

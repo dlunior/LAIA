@@ -339,7 +339,7 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
     /// somewhere else): its leg's timing moved so that it is there now. Returns how far off the best fit is (nm), or
     /// null when the whole sky hasn't that flight.
     /// </summary>
-    public double? Adopt(string callsign, string dep, double lat, double lon, double weekMin)
+    public double? Adopt(string callsign, string dep, double lat, double lon, double weekMin, double altFt = double.NaN)
     {
         lock (_gate)
         {
@@ -356,6 +356,18 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
                     if (d < bestD) { bestD = d; bestLag = lag; }
                 }
                 l.AdoptMin = bestD < 15 ? bestLag : keep;
+                if (bestD < 15)
+                {
+                    // Carried on from exactly where it was: the schedule's place then, and the difference eased out.
+                    l.AdoptClock = double.NaN;
+                    if (NetworkModel.At(l, weekMin) is { } p0)
+                    {
+                        l.AdoptDLat = lat - p0.Lat; l.AdoptDLon = lon - p0.Lon;
+                        l.AdoptBlendMin = Math.Clamp(bestD, 2, 15);
+                        l.AdoptAlt = double.IsNaN(altFt) ? p0.AltFt : altFt;
+                        l.AdoptClock = weekMin;
+                    }
+                }
                 if (best is null || bestD < best) best = bestD;
             }
             return best;

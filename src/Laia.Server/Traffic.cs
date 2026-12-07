@@ -375,7 +375,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             lock (w0.ClimbedOut) { outs = w0.ClimbedOut.ToList(); w0.ClimbedOut.Clear(); }
             foreach (var o in outs)
             {
-                var fit = network.Adopt(o.Callsign, w0.Apt.Icao, o.Lat, o.Lon, NetClock);
+                var fit = network.Adopt(o.Callsign, w0.Apt.Icao, o.Lat, o.Lon, NetClock, o.AltFt);
                 _handedOut[o.Callsign] = DateTime.UtcNow;
                 log.LogInformation("{cs}: climbed out of {apt} at {alt:N0} ft — {what}", o.Callsign, w0.Apt.Icao, o.AltFt,
                     fit is { } nmOff ? (nmOff < 15 ? $"carried on by the whole sky from there ({nmOff:0.0} nm from its schedule's place)" : $"the whole sky's flight is {nmOff:0} nm away; not carried on") : "not in the whole sky's schedules; not carried on");

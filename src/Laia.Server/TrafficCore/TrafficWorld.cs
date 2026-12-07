@@ -128,6 +128,8 @@ public sealed class Flight
     /// <summary>The length (nm to go) the next rebuild of its way in should be nearest to: spacing along the cone.</summary>
     public double ConeWantNm = double.NaN;
     public double ConeOutM;
+    /// <summary>A departure that has been airborne 6,000 ft down its runway, past its end, or turned away (3-9-6).</summary>
+    public bool DepClear;
     public string Reg = "";                 // registration (scheduled flights: the same airframe flies on)
     public string Title = "";               // exact model/livery (scheduled flights)
     public string? Brand;                   // the airline whose flight it is (DAL for a Delta Connection flight), when known
@@ -186,6 +188,8 @@ public sealed class Flight
     /// <summary>The runway DepPlan was planned from: a different runway now (a runway change) means planning again.</summary>
     public RunwayEnd? DepPlanRwy;
     public string DepRoute = "";
+    /// <summary>How its SID is flown ("pilot-nav", "hybrid", "vectors"), and the vectors chosen against the real-data cone.</summary>
+    public string SidKind = "", DepConeNote = "";
     public double DepCourse = double.NaN;   // the track about 4 nm after the runway end
     public bool StableChecked;
     /// <summary>Predicted seconds to the threshold (updated every 5 s), its place in the landing order on its runway,
@@ -3131,6 +3135,7 @@ public sealed partial class TrafficWorld
 
     /// <summary>For the tests: the last departure from its runway.</summary>
     internal void NoteDeparture(Flight f) { if (f.Rwy is not null) _lastDep[f.Rwy.Runway] = f; }
+    internal double SameRunwayWakeForTest(Flight f) => SameRunwayWake(f, false);
 
     private double SameRunwayWake(Flight f, bool plan)
     {
@@ -3154,9 +3159,16 @@ public sealed partial class TrafficWorld
         var needNm = diverging ? 0.4 : 2.0;
         var ahead = (l.Pos - f.Pos).Length / Geo2.MPerNm;
         var radar = ahead >= needNm ? 0 : (needNm - ahead) / Math.Max(2, l.Gs / 3600.0);
-        // Same runway, both airborne-capable jets: the leader must be airborne and 6,000 ft down the runway (3-9-6).
-        var down = f.Rwy.Along(l.Pos) - f.Rwy.Along(f.Pos);
-        var runway = down >= 1829 ? 0 : 5;
+        // Same runway (7110.65 3-9-6): the leader airborne and 6,000 ft down the runway, or past its end, or turned away
+        // from it — and once it has, that's done with: where it goes next doesn't put it back (7 Dec, KMSP: EDV4906 on
+        // TOTTZ1 turned back past the field, was never "6,000 ft down" again, and DAL2612 sat lined up 4½ minutes until
+        // SCX392 had to go around).
+        if (!l.DepClear && !l.OnGround)
+        {
+            var down0 = f.Rwy.Along(l.Pos) - f.Rwy.Along(f.Pos);
+            if (down0 >= 1829 || f.Rwy.Along(l.Pos) > f.Rwy.LengthM || Math.Abs(Geo2.Diff(l.Heading, f.Rwy.Heading)) > 45) l.DepClear = true;
+        }
+        var runway = l.DepClear ? 0 : 5;
         return Math.Max(0, Math.Max(wake, Math.Max(radar, runway)));
     }
 
@@ -3668,10 +3680,176 @@ public sealed partial class TrafficWorld
         if (f.DepPlan is null || f.DepPlanRwy != f.Rwy || double.IsNaN(f.DepCourse)) PlanDeparture(f);
     }
 
+    /// <summary>
+    /// How a SID is flown, from its legs (ARINC 424 path terminators): "pilot-nav" — fixes from the runway (after any
+    /// climb on a heading); "hybrid" — vectors first or in the middle (a VM/FM leg with fixes after it, or a SID that
+    /// starts at a fix ATC vectors it to — KMSP's TOTTZ1: "expect radar vectors to HTDSH"); "vectors" — no fixes at all.
+    /// </summary>
+    internal static string SidKind(IReadOnlyList<ProcedureLeg> legs)
+    {
+        static bool NavFix(ProcedureLeg l) => l.Type is 1 or 4 or 7 or 15 or 17 or 18 && (Math.Abs(l.Lat) > 0.0001 || Math.Abs(l.Lon) > 0.0001);
+        if (!legs.Any(NavFix)) return "vectors";
+        if (legs.Count > 1 && legs[0].Type == 15) return "hybrid";
+        var v = legs.ToList().FindIndex(l => l.Type is 11 or 22);
+        return v >= 0 && legs.Skip(v + 1).Any(NavFix) ? "hybrid" : "pilot-nav";
+    }
+
+    /// <summary>
+    /// A hybrid SID's parts on the map: the published points before the vectors (kept), the published rest from each
+    /// fix it may be cleared direct to (the first fix after the vectors and the next two), and the published way.
+    /// </summary>
+    private static (List<AirPoint> pre, List<List<AirPoint>> tails, List<AirPoint> published)? HybridParts(IReadOnlyList<ProcedureLeg> legs, List<AirPoint> sp)
+    {
+        var v = legs.Count > 1 && legs[0].Type == 15 ? -1 : legs.ToList().FindIndex(l => l.Type is 11 or 22);
+        var before = legs.Take(Math.Max(0, v)).Select(l => l.Fix).Where(x => x.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var after = legs.Skip(v + 1).Select(l => l.Fix).Where(x => x.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var lastPre = sp.FindLastIndex(q => q.Fix.Length > 0 && before.Contains(q.Fix));
+        var pre = sp.Take(lastPre + 1).ToList();
+        var tails = new List<List<AirPoint>>();
+        for (var k = lastPre + 1; k < sp.Count && tails.Count < 3; k++)
+            if (sp[k].Fix.Length > 0 && after.Contains(sp[k].Fix)) tails.Add(sp.Skip(k).ToList());
+        return tails.Count == 0 ? null : (pre, tails, sp.Skip(lastPre + 1).ToList());
+    }
+
+    /// <summary>
+    /// The real-data cone of departures off this runway going this way: the real departures whose last seen point
+    /// (about 30 nm out) is within 45° of the bearing — 20 or more needed, else null. The way a flight leaves depends on
+    /// where it's going (7 Dec, KMSP 30R: only 23 of 500 real departures went south-east, too few to stand out in a
+    /// cone of them all).
+    /// </summary>
+    internal ArrivalCone? DepCone(RunwayEnd rwy, double bearing)
+    {
+        if (Learned is not { } lp) return null;
+        var key = $"{rwy.Ident}|{Math.Round(Geo2.Norm(bearing) / 15) % 24}";
+        lock (_depCones)
+        {
+            if (!ReferenceEquals(_depConesFor, lp)) { _depCones.Clear(); _depConesFor = lp; }
+            if (_depCones.TryGetValue(key, out var hit)) return hit;
+        }
+        var b0 = Math.Round(Geo2.Norm(bearing) / 15) * 15;
+        var real = lp.Samples.Where(x => x.Kind == "departure" && x.Runway == rwy.Ident && x.Points.Count >= 4)
+            .Select(x => (IReadOnlyList<V2>)x.Points.Select(q => Apt.Map.ToXY(q[0], q[1])).ToList())
+            .Where(t => t[^1].Length > 10 * Geo2.MPerNm && Math.Abs(Geo2.Diff(t[^1].Bearing, b0)) <= 45).ToList();
+        var cone = real.Count >= 20 ? ArrivalCone.Build(real, rwy.Threshold) : null;
+        lock (_depCones) _depCones[key] = cone;
+        return cone;
+    }
+    private readonly Dictionary<string, ArrivalCone?> _depCones = new();
+    private object? _depConesFor;
+
+    /// <summary>
+    /// Vectors chosen against the real-data cone of departures, from the end of <paramref name="before"/> to one of the
+    /// tails (direct to its first point): on the way it's going for 0, 1 or 3 nm, then straight there, or a heading
+    /// (every 20°, up to 160° off the runway's) for 3 or 6 nm first. The one most inside the cone (its first 25 nm) wins;
+    /// the published way (when given) unless a vectored one is clearly more inside; then the simplest and shortest.
+    /// Kept for the same runway and procedure (null: nothing better than the published way, or no way at all).
+    /// </summary>
+    private (List<AirPoint> pts, string note)? ConeVectors(ArrivalCone cone, RunwayEnd rwy, List<AirPoint> before, List<List<AirPoint>> tails, string key, List<AirPoint>? published = null)
+    {
+        lock (_coneVec)
+        {
+            if (!ReferenceEquals(_coneVecFor, Learned)) { _coneVec.Clear(); _coneVecFor = Learned; }
+            if (_coneVec.TryGetValue(key, out var hit)) return hit;
+        }
+        var nm = Geo2.MPerNm;
+        var start = before[^1].P;
+        var dir0 = before.Count >= 2 && (before[^1].P - before[^2].P).Length > 50 ? (before[^1].P - before[^2].P).Bearing : rwy.Heading;
+        var head = before.Select(q => q.P).ToList();
+        (double inside, double outNm) Fit(List<AirPoint> c)
+        {
+            var poly = head.Concat(c.Select(q => q.P)).ToList();
+            var sc = cone.Score(poly, 25);
+            return (sc.inside, sc.outsideNm);
+        }
+        double Len(List<AirPoint> c, int upto) { var l = 0.0; var a = start; foreach (var q in c.Take(upto)) { l += (q.P - a).Length; a = q.P; } return l / nm; }
+        var best = (List<AirPoint>?)null; var bestKey = double.MinValue; var bestNote = ""; var bestIn = 0.0;
+        var pubIn = double.NaN;
+        if (published is { Count: > 0 })
+        {
+            var (pi, _) = Fit(published);
+            pubIn = pi;
+            best = published; bestKey = pi + 0.03; bestNote = ""; bestIn = pi;
+        }
+        var restricted = published?.Count(q => q.AltMinFt > 0 || q.AltMaxFt > 0) ?? 0;
+        foreach (var tail in tails)
+        {
+            var to = tail[0].P;
+            // Published "at or above"/"at or below" fixes left out by going direct further on: only when real traffic
+            // clearly does (each costs 3% of the cone).
+            var skipPen = 0.03 * Math.Max(0, restricted - tail.Count(q => q.AltMinFt > 0 || q.AltMaxFt > 0));
+            var tailName = tail[0].Fix.Length > 0 ? tail[0].Fix : "on course";
+            // Following the cone: 2 nm at a time on the heading (up to 60° either way) most real departures this way fly,
+            // until straight on to the fix fits the cone (90%) or it's within 3 nm; then the path's corners as headings.
+            {
+                var p = start; var h = dir0; var trail = new List<V2>();
+                for (var step = 0; step < 20; step++)
+                {
+                    if ((to - p).Length < 3 * nm || Fit(trail.Select(q => new AirPoint(q, "")).Concat(tail).ToList()).inside >= 0.9) break;
+                    var bs = double.MinValue; var bh = h; var bq = p;
+                    for (var dh = -60; dh <= 60; dh += 10)
+                    {
+                        var hh = Geo2.Norm(h + dh);
+                        var q = p + V2.FromBearing(hh, 2 * nm);
+                        var sup = cone.Support(q, hh) - 0.02 * Math.Abs(dh);
+                        if (sup > bs) { bs = sup; bh = hh; bq = q; }
+                    }
+                    h = bh; p = bq; trail.Add(p);
+                }
+                if (trail.Count > 0)
+                {
+                    var simple = Simplify(new[] { start }.Concat(trail).ToList(), 0.3 * nm).Skip(1).ToList();
+                    var vec = simple.Select(q => new AirPoint(q, "")).ToList();
+                    var c = vec.Concat(tail).ToList();
+                    var (ins, outNm) = Fit(c);
+                    var k = ins - skipPen - 0.004 * vec.Count - 0.0008 * Len(c, vec.Count + 1) - 0.001 * outNm;
+                    if (k > bestKey)
+                    {
+                        bestKey = k; best = c; bestIn = ins;
+                        var hdgs = new List<string>(); var a0 = start;
+                        foreach (var q in simple) { hdgs.Add($"{(q - a0).Bearing:000}"); a0 = q; }
+                        bestNote = $"headings {string.Join(", ", hdgs)} as real departures this way fly, then direct {tailName}";
+                    }
+                }
+            }
+            foreach (var a in new[] { 0.0, 1.0, 3.0 })
+            {
+                var p1 = start + V2.FromBearing(dir0, a * nm);
+                var lead = a > 0 ? new List<AirPoint> { new(p1, "") } : new List<AirPoint>();
+                void Try(List<AirPoint> vec, int segs, string what)
+                {
+                    var c = lead.Concat(vec).Concat(tail).ToList();
+                    var (ins, outNm) = Fit(c);
+                    var k = ins - skipPen - 0.004 * segs - 0.0008 * Len(c, lead.Count + vec.Count + 1) - 0.001 * outNm;
+                    if (k > bestKey) { bestKey = k; best = c; bestIn = ins; bestNote = (a > 0 ? $"on {a:0} nm, " : "") + what; }
+                }
+                if ((to - p1).Length > nm) Try(new List<AirPoint>(), 0, $"direct {tailName}");
+                for (var k = -8; k <= 8; k++)
+                {
+                    var h = Geo2.Norm(rwy.Heading + 20 * k);
+                    if (Math.Abs(Geo2.Diff(h, dir0)) < 10) continue;
+                    foreach (var b in new[] { 3.0, 6.0 })
+                    {
+                        var p2 = p1 + V2.FromBearing(h, b * nm);
+                        if ((to - p2).Length < nm || Math.Abs(Geo2.Diff((to - p2).Bearing, h)) > 120) continue;
+                        Try(new List<AirPoint> { new(p2, "") }, 1, $"heading {h:000} for {b:0} nm, then direct {tailName}");
+                    }
+                }
+            }
+        }
+        (List<AirPoint>, string)? res = null;
+        if (best is not null && !ReferenceEquals(best, published))
+            res = (best, $"{bestNote} — {bestIn:0%} inside the real departures' cone{(double.IsNaN(pubIn) ? "" : $" (as published {pubIn:0%})")}");
+        lock (_coneVec) _coneVec[key] = res;
+        return res;
+    }
+    private readonly Dictionary<string, (List<AirPoint> pts, string note)?> _coneVec = new();
+    private object? _coneVecFor;
+
     private void PlanDeparture(Flight f)
     {
         var rwy = f.Rwy!;
         f.DepPlanRwy = rwy;
+        f.SidKind = ""; f.DepConeNote = "";
         var pts = new List<AirPoint> { new(rwy.FarEnd, ""), new(rwy.FarEnd + rwy.Dir * Geo2.MPerNm, "") };
         f.DepRoute = "";
         var sid = PickSid(f, rwy, out var sidLegs);
@@ -3684,7 +3862,41 @@ public sealed partial class TrafficWorld
             // A SID that ends "fly heading, expect vectors" (LGA's): the made-up 5 nm on the heading goes, and the real
             // vectors learned for this runway and direction take over (below).
             if (endsInVectors && sp.Count > 0 && Learned is not null) { sp.RemoveAt(sp.Count - 1); vectors = true; }
+            // How the SID is flown (user, 7 Dec: "Once in the air … adsb data on radar vector or hybrid SIDS AND/OR follow
+            // the SID if its a pilot nav SID"; "Lets do SIDS as published for Pilot Nav SIDS, as they usually protect
+            // STARS"): a pilot-nav SID exactly as published; a hybrid one's vectored part (to the fix where pilot
+            // navigation starts, or a later one, as controllers clear them direct) chosen against where real departures
+            // fly — the real-data cone — keeping the published fixes from there on.
+            f.SidKind = SidKind(sidLegs);
+            if (f.SidKind == "hybrid" && sp.Count > 0 && DepCone(rwy, sp[^1].P.Bearing) is { } dcone && HybridParts(sidLegs, sp) is { } hp
+                && ConeVectors(dcone, rwy, pts.Concat(hp.pre).ToList(), hp.tails,
+                       $"{rwy.Ident}|{sid.Name}|{string.Join(",", sp.Select(q => q.Fix))}", hp.published) is { } cv)
+            {
+                sp = hp.pre.Concat(cv.pts).ToList();
+                f.DepConeNote = cv.note;
+            }
             if (sp.Count > 0) { pts.AddRange(sp); f.DepRoute = sid.Name; }
+        }
+        // Radar vectors (no SID, a radar-vector SID, or a SID that ends in vectors), chosen against the real-data cone:
+        // from where the SID leaves off, the vectors real departures to this direction fly.
+        if (vectors && BearingTo(f.Other) is double vb && DepCone(rwy, vb) is { } vcone)
+        {
+            var from = pts[^1].P;
+            var bkt = Math.Round(vb / 10) * 10;
+            var targets = new List<List<AirPoint>>();
+            foreach (var dNm in new[] { 20.0, 30.0 })
+            {
+                var q = from + V2.FromBearing(bkt, dNm * Geo2.MPerNm);
+                if (q.Length > from.Length) targets.Add(new List<AirPoint> { new(q, "") });
+            }
+            if (targets.Count > 0 && ConeVectors(vcone, rwy, pts, targets, $"{rwy.Ident}|vec|{(f.DepRoute.Length > 0 ? f.DepRoute : "-")}|{bkt}|{pts.Count}") is { } vv)
+            {
+                pts.AddRange(vv.pts);
+                f.DepConeNote = vv.note;
+                if (f.DepRoute.Length == 0) f.DepRoute = "vectors";
+                vectors = false;
+                if (f.SidKind.Length == 0) f.SidKind = "vectors";
+            }
         }
         // Radar-vector departures as the airport's controllers really give them (M6): the typical path off this
         // runway towards the flight's direction, learned from real tracks, from where the SID (if any) leaves off.
@@ -3742,6 +3954,9 @@ public sealed partial class TrafficWorld
         f.DepCourse = course;
     }
 
+    /// <summary>For the tests: the departure's route and climb planned as at the start of its take-off roll.</summary>
+    internal void PlanTakeoffForTest(Flight f) => StartTakeoff(f);
+
     private void StartTakeoff(Flight f)
     {
         var rwy = f.Rwy!;
@@ -3756,9 +3971,10 @@ public sealed partial class TrafficWorld
         // Keep going 30 nm past the last point so the path never runs out before the aircraft is removed.
         var last = pts[^1].P; var prev = pts[^2].P;
         pts.Add(new AirPoint(last + (last - prev).Unit * (30 * Geo2.MPerNm), ""));
-        f.Path = DeparturePath(pts.Select(p => p.P).ToList());
+        f.Path = DeparturePath(pts.Select(p => p.P).ToList(), out var depMap);
         CheckLoops(f, "departure route");
-        SetSpeedLimits(f, pts);
+        SetSpeedLimits(f, pts, depMap);
+        RealClimbCeilings(f, rwy);
         f.S = 0;
         f.Stops.Clear();
         f.Ias = 0;
@@ -3768,18 +3984,57 @@ public sealed partial class TrafficWorld
         if (f.CrossNote.Length > 0) { Log($"{f.Callsign}: rolling on {f.Rwy!.Ident}{f.CrossNote}"); f.CrossNote = ""; f.CrossNoteT = double.MaxValue; }
     }
 
+    /// <summary>
+    /// Climbs no higher than real departures do where they go (7 Dec, KMSP: DAL1839 and SCX387 climbed into the
+    /// arrivals' level, needed climb stops for SCX392 again and again, and DAL1839 still came within 2.5 nm / 830 ft of
+    /// it): every 3 nm from 3 to 25 nm after the runway, the higher-than-most altitude (3 in 4 lower) of the real
+    /// departures off this runway within about a mile going the same way (eight or more), plus 500 ft, as a ceiling —
+    /// never lower than one before it. Published restrictions win: none under a published floor ahead within 10 nm or
+    /// behind, none within 2 nm of a published limit. Unnamed, so not counted as a published restriction.
+    /// </summary>
+    private void RealClimbCeilings(Flight f, RunwayEnd rwy)
+    {
+        if (f.Path is not { } path) return;
+        var nm = Geo2.MPerNm;
+        var published = f.AltLimits.ToList();
+        var s0 = path.Project(rwy.FarEnd);
+        var run = 0.0;
+        for (var d = 3.0; d <= 25; d += 3)
+        {
+            var sR = s0 + d * nm;
+            if (sR >= path.Length) break;
+            var at = path.At(sR);
+            if (at.p.Length > 28 * nm) break;
+            var alt = RealAltAt(rwy, at.p, at.dir, "departure", 0.75, 8);
+            if (double.IsNaN(alt)) continue;
+            var ceil = Math.Max(run, Math.Ceiling((alt + 500) / 100) * 100);
+            if (published.Any(c => Math.Abs(c.S - sR) < 2 * nm && (c.Max > 0 || c.Min > 0))) continue;
+            var floor = published.Where(c => c.Min > 0 && c.S < sR + 10 * nm).Select(c => c.Min).DefaultIfEmpty(0).Max();
+            if (ceil < floor) continue;
+            run = ceil;
+            f.AltLimits.Add((sR, 0, ceil));
+        }
+        f.AltLimits.Sort((x, y) => x.S.CompareTo(y.S));
+    }
+
     /// <summary>The published speed limits of the procedure points on the path (index i of pts is point i of the path).</summary>
-    private static void SetSpeedLimits(Flight f, List<AirPoint> pts)
+    /// <param name="map">Where each of pts lies among the path's points, when the path has more (turns back flown as
+    /// arcs add points: 7 Dec, KMSP TOTTZ1 off 30L — the turn back to HTDSH added arc points, so HTDSH's "at or above
+    /// 3,900" was placed on an arc point 2 nm out and every departure "missed" it at about 3,000 ft).</param>
+    private static void SetSpeedLimits(Flight f, List<AirPoint> pts, IReadOnlyList<int>? map = null)
     {
         f.SpeedLimits.Clear();
         f.AltLimits.Clear();
         if (f.Path is null) return;
-        for (var i = 0; i < pts.Count && i < f.Path.PointS.Length; i++)
+        for (var i = 0; i < pts.Count; i++)
         {
-            if (pts[i].SpeedKt >= 100 && pts[i].SpeedKt < 400) f.SpeedLimits.Add((f.Path.PointS[i], pts[i].SpeedKt));
-            if (pts[i].AltMinFt > 0 || pts[i].AltMaxFt > 0) f.AltLimits.Add((f.Path.PointS[i], pts[i].AltMinFt, pts[i].AltMaxFt));
+            var j = map is not null && i < map.Count ? map[i] : i;
+            if (j >= f.Path.PointS.Length) break;
+            if (pts[i].SpeedKt >= 100 && pts[i].SpeedKt < 400) f.SpeedLimits.Add((f.Path.PointS[j], pts[i].SpeedKt));
+            if (pts[i].AltMinFt > 0 || pts[i].AltMaxFt > 0) f.AltLimits.Add((f.Path.PointS[j], pts[i].AltMinFt, pts[i].AltMaxFt));
         }
-        SetChecks(f, pts.Take(f.Path.PointS.Length).Select((p, i) => (p, i)).Where(x => x.p.Fix.Length > 0).Select(x => (f.Path.PointS[x.i], x.p)));
+        int J(int i) => map is not null && i < map.Count ? map[i] : i;
+        SetChecks(f, pts.Select((p, i) => (p, i)).Where(x => x.p.Fix.Length > 0 && J(x.i) < f.Path.PointS.Length).Select(x => (f.Path.PointS[J(x.i)], x.p)));
     }
 
     /// <summary>The restricted fixes to check at crossing (altitude window and/or speed limit).</summary>
@@ -4305,6 +4560,29 @@ public sealed partial class TrafficWorld
             if (ruled.Count > 0) serving = ruled;
             else { ruleNote = $"its AAUP runway ({string.Join("/", rule.Runways)}) isn't in use, so the ATIS wins"; rule = null; }
         }
+        // Real departures second (user, 7 Dec: "AAUP should be factor 1, ADSB data should be factor two. the ATIS is a
+        // cross reference for both"): among the runways in use (the ATIS's, else live traffic's or the wind's) and the
+        // AAUP's, the one real departures heading the same way (within 30°) used, shared out in those proportions —
+        // the next goes where its queue is shortest for its real share — when 8 or more real departures went that way.
+        var exitBrg = sid is { } sx && ExitFix(sx.p, sx.t) is { } xf ? Apt.Map.ToXY(xf.Lat, xf.Lon).Bearing : BearingTo(f.Other);
+        if (serving.Count > 1 && exitBrg is { } eb && RealDepWeights(serving.Select(i => list[i]).ToList(), eb) is { } dw)
+        {
+            int QueueD(RunwayEnd e) => Flights.Count(o => !o.Done && o.Kind == "departure" && o.OnGround && o.Rwy?.Runway == e.Runway);
+            var tw = dw.Values.Sum();
+            var cand = serving.Where(i => dw[list[i]] >= tw * 0.05).ToList();
+            if (cand.Count > 0)
+            {
+                var pickD = cand.OrderByDescending(i => dw[list[i]] / tw / (0.5 + QueueD(list[i]))).ThenByDescending(i => dw[list[i]]).First();
+                var whyD = new List<string>();
+                if (rule is not null) whyD.Add(rule.Source + rule.HoursText);
+                else if (ruleNote.Length > 0) whyD.Add(ruleNote);
+                whyD.Add($"{(sid is { } sd3 ? sd3.p.Name + (sd3.t is { } t3 ? "." + t3.Name : "") + " " : "")}towards {f.Other}: real departures that way used {string.Join(", ", cand.OrderByDescending(i => dw[list[i]]).Select(i => $"{list[i].Ident} {dw[list[i]] / tw:0%}"))}");
+                var qd = QueueD(list[pickD]) - serving.Min(i => QueueD(list[i]));
+                if (qd > 0) whyD.Add($"{qd} more waiting here than on the least busy runway");
+                Log($"{f.Callsign}: departing runway {list[pickD].Ident} of {string.Join("/", list.Select(e => e.Ident))} — {string.Join("; ", whyD)}");
+                return list[pickD];
+            }
+        }
         var side = sid is { } sd ? SideOf(axis, ExitFix(sd.p, sd.t)) : BearingTo(f.Other) is { } b ? V2.Cross(axis, V2.FromBearing(b)) : 0;
         // A stand beyond the outermost runway on one side: that side's runway (no crossing the airport to depart).
         var gate = f.Spot?.P ?? f.Pos;
@@ -4365,7 +4643,7 @@ public sealed partial class TrafficWorld
     /// about 190 kt in the first 3 nm, 230 to 8 nm, 250 below 10,000 ft and 290 above, the height from a normal climb
     /// (about 800 ft per nm), each at 25° of bank.
     /// </summary>
-    private PathGeom DeparturePath(List<V2> pts)
+    private PathGeom DeparturePath(List<V2> pts, out List<int> map)
     {
         var cum = new double[pts.Count];
         for (var i = 1; i < pts.Count; i++) cum[i] = cum[i - 1] + (pts[i] - pts[i - 1]).Length / Geo2.MPerNm;
@@ -4379,7 +4657,7 @@ public sealed partial class TrafficWorld
             return Math.Max(600, v * v / (G * Math.Tan(25 * Math.PI / 180)));
         }
         var radii = Enumerable.Range(0, pts.Count).Select(R).ToList();
-        var (p2, r2) = TurnBacks(pts, radii);
+        var (p2, r2) = TurnBacks(pts, radii, out map);
         return new PathGeom(p2, i => r2[Math.Clamp(i, 0, r2.Count - 1)], G * Math.Tan(25 * Math.PI / 180), flyBy: true);
     }
 
@@ -4389,11 +4667,15 @@ public sealed partial class TrafficWorld
     /// 08L, then goes direct to a fix 6.6 nm west on the same line — a 180° corner no radius fits, so the path folded
     /// into a hairpin and every departure flew more than a mile wide of it).
     /// </summary>
-    internal static (List<V2> pts, List<double> radii) TurnBacks(List<V2> pts, List<double> radii)
+    internal static (List<V2> pts, List<double> radii) TurnBacks(List<V2> pts, List<double> radii) => TurnBacks(pts, radii, out _);
+    /// <param name="map">Index in the result of each of the given points (arc points are added between them).</param>
+    internal static (List<V2> pts, List<double> radii) TurnBacks(List<V2> pts, List<double> radii, out List<int> map)
     {
         var op = new List<V2>(); var or = new List<double>();
+        map = new List<int>();
         for (var i = 0; i < pts.Count; i++)
         {
+            map.Add(op.Count);
             op.Add(pts[i]); or.Add(radii[i]);
             if (i < 1 || i + 1 >= pts.Count) continue;
             var inLeg = pts[i] - (op.Count >= 2 ? op[op.Count - 2] : pts[i - 1]);
@@ -4658,7 +4940,11 @@ public sealed partial class TrafficWorld
             // With the real-data cone (user, 6 Dec: "the ADSB data should be the main source of truth"), the STAR is kept
             // whole: where real traffic leaves it, the cone shows it, and the way in is chosen against the cone below.
             var cone = !_noRealWay && f != UserArr ? ConeFor(rwy) : null;
-            var near0 = cone is null ? starPts.FindIndex(p => p.P.Length < 8 * Geo2.MPerNm) : -1;
+            // The cone's candidates start from the whole STAR; the cut one below is only the fallback when none of them
+            // can be flown (7 Dec, UAL2298: with no candidate, the uncut STAR was flown — 311 nm from 117 nm out — and
+            // refused, 36 times).
+            var starNoCut = starPts.ToList();
+            var near0 = starPts.FindIndex(p => p.P.Length < 8 * Geo2.MPerNm);
             if (near0 >= 0) starPts.RemoveRange(near0, starPts.Count - near0);
             // The chart's "Expect radar vectors to final approach course after PAPPI" (WYNDE3 landing west, user 21 Nov):
             // without real tracks for this STAR and runway to follow, the STAR is flown to that fix and the vectors
@@ -4667,7 +4953,7 @@ public sealed partial class TrafficWorld
                 && vexp.Where(e => e.how == "vectors after" && ExpectApplies(e.when, rwy.Ident, rwy.Heading)).OrderBy(e => e.when.Length == 0).ToList() is [var vAfter, ..])
             {
                 var vi = starPts.FindIndex(p => p.Fix.Equals(vAfter.fix, StringComparison.OrdinalIgnoreCase));
-                if (cone is null && vi >= 0 && vi < starPts.Count - 1 && RealFan(rwy, starPts) is not { Count: >= 3 })
+                if (vi >= 0 && vi < starPts.Count - 1 && RealFan(rwy, starPts) is not { Count: >= 3 })
                 {
                     starPts.RemoveRange(vi + 1, starPts.Count - vi - 1);
                     if (_vecNoteLogged.Add($"{star.Name}|{rwy.Ident}")) Log($"{star.Name} for {rwy.Ident}: vectors to final after {vAfter.fix} (the chart), no real tracks to follow");
@@ -4819,7 +5105,7 @@ public sealed partial class TrafficWorld
                     way0.AddRange(starPts.Select(p => p.P));
                     _flowSector = f.FlowSector = EntrySector(rwy, way0) ?? f.FlowSector;
                 }
-                coneWay = ConeWayIn(f, rwy, starPts, realVec, entry, via, cone);
+                coneWay = ConeWayIn(f, rwy, starNoCut.Skip(Math.Min(trimmed, starNoCut.Count)).ToList(), realVec, entry, via, cone);
                 if (coneWay is not null)
                 {
                     starPts = coneWay.Star.ToList();
@@ -5342,17 +5628,17 @@ public sealed partial class TrafficWorld
     /// only those going the same way (within 60°) when <paramref name="dir"/> is given: a path that crosses the final
     /// on its downwind isn't flying the final there.
     /// </summary>
-    private double RealAltAt(RunwayEnd rwy, V2 q, double dir = double.NaN)
+    private double RealAltAt(RunwayEnd rwy, V2 q, double dir = double.NaN, string kind = "arrival", double pct = 0.5, int min = 5)
     {
         if (Learned is not { Samples.Count: > 0 } prof) return double.NaN;
         if (!ReferenceEquals(_altGridFor, prof)) { _altGrid.Clear(); _altGridFor = prof; }
         var nm = Geo2.MPerNm;
-        if (!_altGrid.TryGetValue(rwy.Ident, out var grid))
+        if (!_altGrid.TryGetValue(kind + "|" + rwy.Ident, out var grid))
         {
             grid = new();
             foreach (var smp in prof.Samples)
             {
-                if (smp.Kind != "arrival" || smp.Runway != rwy.Ident) continue;
+                if (smp.Kind != kind || smp.Runway != rwy.Ident) continue;
                 var seen = new HashSet<(int, int)>();
                 V2? prevXy = null;
                 foreach (var pt in smp.Points)
@@ -5367,16 +5653,16 @@ public sealed partial class TrafficWorld
                     l.Add((pt[2], brg));
                 }
             }
-            _altGrid[rwy.Ident] = grid;
+            _altGrid[kind + "|" + rwy.Ident] = grid;
         }
         var c = ((int)Math.Floor(q.X / nm), (int)Math.Floor(q.Y / nm));
         var alts = new List<double>();
         for (var dx = -1; dx <= 1; dx++) for (var dy = -1; dy <= 1; dy++)
             if (grid.TryGetValue((c.Item1 + dx, c.Item2 + dy), out var l))
                 alts.AddRange(l.Where(x => double.IsNaN(dir) || double.IsNaN(x.brg) || Math.Abs(Geo2.Diff(x.brg, dir)) <= 60).Select(x => x.alt));
-        if (alts.Count < 5) return double.NaN;
+        if (alts.Count < min) return double.NaN;
         alts.Sort();
-        return alts[alts.Count / 2];
+        return alts[Math.Min(alts.Count - 1, (int)(alts.Count * pct))];
     }
 
     /// <summary>
@@ -6037,33 +6323,41 @@ public sealed partial class TrafficWorld
             if (ap.Count > 0) Add(sp, sp.Count, "", an, ap, "charted", double.NaN);
         }
         // 2. Off the STAR after one of its points (or straight from where it is), vectors to the final.
-        var joins = new List<double> { 6, 8, 10, 12, 14, 16, 18, 20, 25 };
+        var joins = new List<double> { 6, 8, 10, 13, 16, 20, 25 };
         if (Learned?.Arrivals.TryGetValue(rwy.Ident, out var la) == true && !double.IsNaN(la!.JoinP50))
             joins.AddRange(new[] { la.JoinP25, la.JoinP50, la.JoinP75 }.Where(j => j is >= 4 and <= 30));
         if (FlowFor(rwy, _flowSector) is { } fl0 && !double.IsNaN(fl0.JoinP50)) joins.AddRange(new[] { fl0.JoinP25, fl0.JoinP50, fl0.JoinP75 }.Where(j => j is >= 4 and <= 30));
         joins = joins.Select(j => Math.Round(j * 2) / 2).Distinct().OrderBy(j => j).ToList();
-        for (var k = starPts.Count - 1; k >= -1; k--)
+        // Turn-off points: every point of the STAR, and along its longer legs every 5 nm — wherever it is (no distance
+        // limit: 7 Dec, UAL2298 at 117 nm out had no candidates under the old 60 nm one) — and straight from where it is.
+        var offs = new List<(List<AirPoint> star, V2 from, string note)>();
+        for (var k = 0; k < starPts.Count; k++)
         {
-            V2 from;
-            if (k >= 0)
+            var name = starPts[k].Fix.Length > 0 ? starPts[k].Fix : "";
+            var note = k == starPts.Count - 1 ? "" : $" (vectored off {(name.Length > 0 ? "after " + name : "along it")}, as real traffic is)";
+            offs.Add((starPts.Take(k + 1).ToList(), starPts[k].P, note));
+            if (k + 1 < starPts.Count)
             {
-                from = starPts[k].P;
-                if ((from - rwy.Threshold).Length > 60 * nm) continue;
+                var a = starPts[k].P; var b = starPts[k + 1].P; var legNm = (b - a).Length / nm;
+                for (var d = 5.0; d < legNm - 2; d += 5)
+                {
+                    var q = a + (b - a) * (d / legNm);
+                    var st0 = starPts.Take(k + 1).ToList(); st0.Add(new AirPoint(q, ""));
+                    offs.Add((st0, q, $" (vectored off {(name.Length > 0 ? $"{d:0} nm after " + name : "along it")}, as real traffic is)"));
+                }
             }
-            else if (lead.Count > 0 && (lead[^1] - rwy.Threshold).Length <= 60 * nm) from = lead[^1];
-            else continue;
-            var fixName = k >= 0 && starPts[k].Fix.Length > 0 ? starPts[k].Fix : "";
-            var note = k == starPts.Count - 1 || starPts.Count == 0 ? "" : k < 0 ? " (vectored before it, as real traffic is)" : $" (vectored off {(fixName.Length > 0 ? "after " + fixName : "along it")}, as real traffic is)";
+        }
+        if (lead.Count > 0) offs.Add((new List<AirPoint>(), lead[^1], starPts.Count > 0 ? " (vectored before it, as real traffic is)" : ""));
+        foreach (var (stOff, from, note) in offs)
             foreach (var j in joins)
             {
                 var vec = Vectors(from, rwy, ShapeFor(rwy, fixedJoin: j, sector: _flowSector));
                 if (vec.Count == 0) continue;
                 var (lbl, inside) = ApproachInside(rwy, vec[^1]);
-                var st = starPts.Take(k + 1).ToList();
+                var st = stOff.ToList();
                 st.AddRange(vec.Select(v => new AirPoint(v, "")));
-                Add(st, k + 1, note, lbl, inside, "vectors", j);
+                Add(st, stOff.Count, note, lbl, inside, "vectors", j);
             }
-        }
         // 3. The learned model's way (Step 6), finished down the final.
         if (model is { } rv && rv.pts.Count > 0)
         {
@@ -6432,8 +6726,13 @@ public sealed partial class TrafficWorld
             var lg = atc.TargetGap(AtcAirport, AtcModel.Class(leader.P), AtcModel.Class(f.P));
             if (!double.IsNaN(lg)) need = Math.Max(need, Math.Min(lg, need + 60));
         }
-        // The human gets a generous gap either side (about 10–12 nm between the aircraft around them).
-        return leader == UserArr || f == UserArr ? Math.Max(need, UserSideGapSec) : need;
+        // The human gets a generous gap behind the traffic they follow (about 10–12 nm). Behind the human, the usual
+        // spacing with 20 s more, for an approach LAIA can't predict as well (user, 7 Dec, KMSP: UAL2298 was broken off
+        // 3.7 nm behind him on final, "57 s short" of the 10–12 nm, where slowing down would have kept it about 3 nm
+        // behind — "if it just slowed down, i think it would have been in the sequence just fine").
+        if (f == UserArr) return Math.Max(need, UserSideGapSec);
+        if (leader == UserArr) return need + 20;
+        return need;
     }
 
     /// <summary>
@@ -6799,6 +7098,31 @@ public sealed partial class TrafficWorld
         return w.Values.Sum() >= 8 ? w : null;
     }
 
+    /// <summary>
+    /// Real departures per runway heading about this way (their last seen point within 30° of the bearing, from the
+    /// airport), from the learned tracks; null under 8 in all.
+    /// </summary>
+    internal Dictionary<RunwayEnd, double>? RealDepWeights(IReadOnlyList<RunwayEnd> rws, double bearing)
+    {
+        if (Learned is not { } lp) return null;
+        if (!ReferenceEquals(_depExitFor, lp))
+        {
+            _depExitFor = lp; _depExits.Clear();
+            foreach (var smp in lp.Samples.Where(x => x.Kind == "departure" && x.Points.Count >= 3))
+            {
+                var last = smp.Points[^1];
+                var q = Apt.Map.ToXY(last[0], last[1]);
+                if (q.Length < 10 * Geo2.MPerNm) continue;
+                if (!_depExits.TryGetValue(smp.Runway, out var l)) _depExits[smp.Runway] = l = new List<double>();
+                l.Add(q.Bearing);
+            }
+        }
+        var w = rws.ToDictionary(r => r, r => _depExits.TryGetValue(r.Ident, out var l) ? (double)l.Count(b => Math.Abs(Geo2.Diff(b, bearing)) <= 30) : 0);
+        return w.Values.Sum() >= 8 ? w : null;
+    }
+    private object? _depExitFor;
+    private readonly Dictionary<string, List<double>> _depExits = new();
+
     private object? _starRwFor;
     private Dictionary<string, (Dictionary<string, double> w, Dictionary<string, int> raw)> _starRw = new();
 
@@ -6986,6 +7310,8 @@ public sealed partial class TrafficWorld
             || f.ConeInside < oldInside - 0.05)
         {
             Undo();
+            // Not tried again for a couple of minutes (7 Dec, UAL2298: every 20 s, 36 refusals in a row).
+            f.FanAt = Time + 120;
             return double.NaN;
         }
         f.EtaAt = -99; f.LastTrombone = Time;
@@ -8663,7 +8989,7 @@ public sealed partial class TrafficWorld
             f.Reserve = -1;
             f.Vs = 600;
             f.SetPhase("climbing", Time);
-            Log($"{f.Callsign}: airborne from runway {f.Rwy!.Ident}{(f.Route.Length > 0 ? " on the " + f.Route + " departure" : "")}{f.DepReport}");
+            Log($"{f.Callsign}: airborne from runway {f.Rwy!.Ident}{(f.Route.Length > 0 ? " on the " + f.Route + " departure" : "")}{(f.DepConeNote.Length > 0 ? $" ({(f.SidKind == "hybrid" ? "hybrid SID, vectors: " : "vectors: ")}{f.DepConeNote})" : f.SidKind == "pilot-nav" ? " (pilot-nav SID, as published)" : "")}{f.DepReport}");
         }
     }
 

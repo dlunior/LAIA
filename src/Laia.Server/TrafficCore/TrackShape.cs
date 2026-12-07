@@ -101,7 +101,7 @@ public sealed class TrackReference
         if (turns.Count < 12) return null;
         turns.Sort();
         var r = new TrackReference { Kind = kind, Runway = runway, N = turns.Count, TurnP98 = turns[Math.Min(turns.Count - 1, (int)(turns.Count * 0.98))],
-                                     Cone = arrival ? ArrivalCone.Build(real, centre) : null };
+                                     Cone = ArrivalCone.Build(real, centre) };   // departures too (7 Dec: their vectors are chosen against it)
         foreach (var (k, n) in cells) if (n >= 2) r._cells[k] = n;   // flown by two or more real aircraft
         return r;
     }
@@ -142,7 +142,7 @@ public sealed class TrackReference
             // Outside the real-data cone for 1.5 nm or more (user, 6 Dec: the cone, not a fixed 3-nm tube, is the yardstick).
             var (inside, outNm, firstOut) = cone.Score(ins, TrackShape.RadiusNm);
             if (outNm >= 1.5)
-                res.Add($"outside the real cone for {outNm:0.0} nm (from {firstOut:0} nm out; {inside:0%} of its way in is where {who} fly)");
+                res.Add($"outside the real cone for {outNm:0.0} nm (from {firstOut:0} nm out; {inside:0%} of its way {(arrival ? "in" : "out")} is where {who} fly)");
         }
         else if (N >= 30)
         {

@@ -694,6 +694,25 @@ Console.WriteLine("== Close parallels under 2,500 ft: one runway for wake (7110.
     Check(w.OtherRunwayWake(far) == 0, "not off the parallel 1,500 m away");
 }
 
+Console.WriteLine("== Same-runway take-off (7110.65 3-9-6): once the one ahead is clear, turning back doesn't hold the next");
+{
+    var data = TestAirport.Build(false);
+    var apt = new AirportModel(data);
+    var w = new TrafficWorld(apt, new TestSource(), seed: 5) { Automatic = false, Wind = new Wind(270, 10) };
+    var e27 = apt.Ends.First(e => e.Ident == "27");
+    var nm = Geo2.MPerNm;
+    var lead = new Flight { Id = "L1", Callsign = "LEAD1", Airline = "DAL", Type = "B738", Kind = "departure", P = Perf.For("B738"), Rwy = e27, Pos = e27.FarEnd + e27.Dir * 2000, Heading = 270, OnGround = false, LiftoffTime = w.Time - 200 };
+    w.NoteDeparture(lead);
+    var next = new Flight { Id = "N9", Callsign = "NEXT9", Airline = "DAL", Type = "B738", Kind = "departure", P = Perf.For("B738"), Rwy = e27, Pos = e27.Threshold };
+    var w1 = w.SameRunwayWakeForTest(next);
+    // Then it turns back over the field (EDV4906 on TOTTZ1, 7 Dec): 3 nm east of it, heading east.
+    lead.Pos = e27.Threshold + new V2(3 * nm, 0); lead.Heading = 90;
+    var w2 = w.SameRunwayWakeForTest(next);
+    Console.WriteLine($"  past the runway end: {w1:0} s; turned back east of the field: {w2:0} s");
+    Check(w1 == 0, "the one ahead past the runway's end: the next may go");
+    Check(w2 == 0, "and turning back over the field afterwards doesn't stop the next again");
+}
+
 Console.WriteLine("== Crossing-runway wake (7110.65 3-9-8): 2 minutes behind a heavy departing a crossing runway");
 {
     var data = TestAirport.Build(false);
@@ -1422,6 +1441,117 @@ Console.WriteLine("== The way in follows the real-data cone (user, 6 Dec, KSLC 3
         Check(f?.Route.Contains("vectored off after SOUTM") == true, "real traffic leaves the STAR after SOUTM: so does LAIA");
         Check(!passesN, "and it doesn't fly the STAR's dog-leg real traffic never flies (SOUTN)");
         Check(sc.inside >= 0.9, $"its way in is inside the real cone ({sc.inside:0%})");
+    }
+}
+
+Console.WriteLine("== Departures: pilot-nav SIDs as published, hybrid SIDs' vectors inside the real-data cone (user, 7 Dec)");
+{
+    var nm = Geo2.MPerNm;
+    Laia.Common.Airports.ProcedureLeg L(int type, string fix = "", double x = double.NaN, double y = 0, int altDesc = 0, double alt = 0, double course = 0)
+    {
+        var data0 = TestAirport.Build(false);
+        var map0 = new LocalMap(data0.Lat, data0.Lon);
+        var (la, lo) = double.IsNaN(x) ? (0.0, 0.0) : map0.ToLatLon(new V2(x, y));
+        return new() { Type = type, Fix = fix, Lat = la, Lon = lo, AltDesc = altDesc, Alt1Ft = alt, Course = course, TrueCourse = true };
+    }
+    // How a SID is flown, from its legs.
+    Check(TrafficWorld.SidKind(new[] { L(15, "A", 0, -20 * nm), L(18, "B", 10 * nm, -35 * nm) }) == "hybrid", "a SID that starts at a fix ATC vectors it to (KMSP's TOTTZ1) is hybrid");
+    Check(TrafficWorld.SidKind(new[] { L(2, course: 270, alt: 1000), L(22, course: 300), L(7, "C", -10 * nm, 5 * nm) }) == "hybrid", "climb, heading for vectors, then direct to a fix (KSLC's) is hybrid");
+    Check(TrafficWorld.SidKind(new[] { L(2, course: 270, alt: 1000), L(7, "D", -10 * nm, -10 * nm), L(18, "E", -20 * nm, -20 * nm) }) == "pilot-nav", "climb, then fix to fix is pilot-nav");
+    Check(TrafficWorld.SidKind(new[] { L(19, course: 270, alt: 1000), L(22, course: 250) }) == "vectors", "headings only is a radar-vector SID");
+
+    var data = TestAirport.Build(false);
+    var map = new LocalMap(data.Lat, data.Lon);
+    AirportProfile Real(Func<int, List<(double x, double y)>> way)
+    {
+        var prof = new AirportProfile { Icao = "TEST" };
+        for (var k = 0; k < 40; k++)
+        {
+            var pts = new List<double[]>();
+            var corners = way(k);
+            var run = 0.0;
+            for (var i = 0; i + 1 < corners.Count; i++)
+            {
+                var a = corners[i]; var b = corners[i + 1];
+                var len = Math.Sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+                var n = Math.Max(1, (int)Math.Ceiling(len));
+                for (var q = 0; q < n; q++)
+                {
+                    var t = (double)q / n;
+                    var (la, lo) = map.ToLatLon(new V2((a.x + (b.x - a.x) * t) * nm, (a.y + (b.y - a.y) * t) * nm));
+                    pts.Add(new[] { la, lo, 1000 + 900 * (run + len * t), 0 });
+                }
+                run += len;
+            }
+            prof.Samples.Add(new AirportProfile.SampleTrack { Kind = "departure", Runway = "27", Points = pts });
+        }
+        return prof;
+    }
+    double J(int k) => ((k * 7919) % 9 - 4) * 0.1;
+    (TrafficWorld w, Flight f, List<string> log) Takeoff(Laia.Common.Airports.Procedure sid, AirportProfile prof)
+    {
+        data.Departures.Clear(); data.Departures.Add(sid);
+        var apt = new AirportModel(data);
+        var w = new TrafficWorld(apt, new TestSource(), seed: 4) { Automatic = false, Wind = new Wind(270, 10), Learned = prof };
+        var log = new List<string>(); w.Log = log.Add;
+        w.SelectRunways(true);
+        var r27 = apt.Ends.First(e => e.Ident == "27");
+        var f = new Flight { Id = "D7", Callsign = "DEP7", Airline = "DAL", Type = "B738", Kind = "departure", P = Perf.For("B738"), Rwy = r27, Pos = r27.Threshold, SidPick = (sid, null) };
+        w.PlanTakeoffForTest(f);
+        return (w, f, log);
+    }
+    // 1. A hybrid SID (vectors to HOOKA, "at or above 3,900", then HOOKB), where real departures go out west and are
+    //    turned left round to HOOKA: LAIA's vectors follow them, not straight across to HOOKA, and HOOKA's restriction
+    //    sits at HOOKA.
+    {
+        var sid = new Laia.Common.Airports.Procedure { Name = "HOOK1" };
+        sid.RunwayTransitions.Add(new() { Name = "27", Legs = { L(15, "HOOKA", 0, -20 * nm, 2, 3900), L(18, "HOOKB", 10 * nm, -35 * nm) } });
+        var prof = Real(k => new() { (-1, 0), (-5 + J(k), J(k)), (-7 + J(k), -4 + J(k)), (-4 + J(k), -12 + J(k)), (J(k) * 0.3, -20), (10, -35) });
+        var (w, f, log) = Takeoff(sid, prof);
+        var pts = f.Path!.Points;
+        var cone = w.DepCone(f.Rwy!, 164)!;
+        var sc = cone.Score(pts.TakeWhile(q => q.Y > -21 * nm).ToList(), 25);
+        var nearA = pts.Any(q => (q - new V2(0, -20 * nm)).Length < 1 * nm);
+        var lim = f.AltLimits.Where(c => c.Min > 0).ToList();
+        var limAt = lim.Count > 0 ? f.Path.At(lim[0].S).p : new V2(1e9, 1e9);
+        Console.WriteLine($"  hybrid: {f.SidKind}; {f.DepConeNote}; cone {sc.inside:0%}; HOOKA's limit {(limAt - new V2(0, -20 * nm)).Length / nm:0.0} nm from HOOKA");
+        Check(f.SidKind == "hybrid" && f.DepConeNote.Length > 0, "a hybrid SID's vectors are chosen against the real-data cone");
+        Check(sc.inside >= 0.85, $"its way out is inside the real departures' cone ({sc.inside:0%})");
+        Check(nearA, "and it still goes over HOOKA, as real departures do");
+        Check(lim.Count == 1 && (limAt - new V2(0, -20 * nm)).Length < 0.5 * nm, "HOOKA's \"at or above 3,900\" is placed at HOOKA");
+    }
+    // 2. A pilot-nav SID that turns back behind the field (DF to PILOA, "at or above 4,000"): flown as published even
+    //    though real departures differ, and the restriction sits at PILOA, not on the turn's arc (7 Dec, KMSP: every
+    //    TOTTZ1 departure "missed" HTDSH 2 nm out).
+    {
+        var sid = new Laia.Common.Airports.Procedure { Name = "PILO1" };
+        sid.RunwayTransitions.Add(new() { Name = "27", Legs = { L(2, course: 270, alt: 1500), L(7, "PILOA", 8 * nm, -4 * nm, 2, 4000), L(18, "PILOB", 20 * nm, -10 * nm) } });
+        var prof = Real(k => new() { (-1, 0), (-8 + J(k), J(k)), (-15 + J(k), -12 + J(k)), (-20, -25) });
+        var (w, f, log) = Takeoff(sid, prof);
+        var pts = f.Path!.Points;
+        var lim = f.AltLimits.Where(c => c.Min > 0).ToList();
+        var limAt = lim.Count > 0 ? f.Path.At(lim[0].S).p : new V2(1e9, 1e9);
+        var nearA = pts.Any(q => (q - new V2(8 * nm, -4 * nm)).Length < 0.5 * nm);
+        Console.WriteLine($"  pilot-nav: {f.SidKind}; note '{f.DepConeNote}'; PILOA's limit {(limAt - new V2(8 * nm, -4 * nm)).Length / nm:0.0} nm from PILOA");
+        Check(f.SidKind == "pilot-nav" && f.DepConeNote.Length == 0 && nearA, "a pilot-nav SID is flown as published (over PILOA), whatever real traffic does");
+        Check(lim.Count == 1 && (limAt - new V2(8 * nm, -4 * nm)).Length < 0.5 * nm, "PILOA's \"at or above 4,000\" is placed at PILOA, after the turn back");
+    }
+    // 3. The runway: the AAUP's first, then where real departures going the same way take off (ATIS runways only).
+    {
+        var prof = Real(k => new() { (-1, 0), (-15, J(k)), (-30, J(k)) });   // 40 off 27, going west
+        for (var k = 0; k < 12; k++)
+        {
+            var (la, lo) = map.ToLatLon(new V2(0, 15 * nm)); var (la0, lo0) = map.ToLatLon(new V2(0, 1 * nm));
+            prof.Samples.Add(new AirportProfile.SampleTrack { Kind = "departure", Runway = "36", Points = { new[] { la0, lo0, 1500, 0 }, new[] { la0, lo0, 2000, 0 }, new[] { la, lo, 9000, 0 } } });
+        }
+        var w = new TrafficWorld(new AirportModel(data), new TestSource(), seed: 4) { Automatic = false, Wind = new Wind(270, 10), Learned = prof };
+        var ends = w.Apt.Ends.Where(e => e.Ident is "27" or "36").ToList();
+        var west = w.RealDepWeights(ends, 265); var north = w.RealDepWeights(ends, 10); var se = w.RealDepWeights(ends, 135);
+        string Show(Dictionary<RunwayEnd, double>? d) => d is null ? "none" : string.Join(", ", d.Select(kv => $"{kv.Key.Ident} {kv.Value:0}"));
+        Console.WriteLine($"  real departures: west {Show(west)}; north {Show(north)}; south-east {Show(se)}");
+        Check(west is not null && west[ends.First(e => e.Ident == "27")] > 30 && west[ends.First(e => e.Ident == "36")] == 0, "going west: real departures used 27");
+        Check(north is not null && north[ends.First(e => e.Ident == "36")] >= 12 && north[ends.First(e => e.Ident == "27")] == 0, "going north: real departures used 36");
+        Check(se is null, "going south-east: too few real departures, so no say (the other rules decide)");
     }
 }
 
