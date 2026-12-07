@@ -1544,7 +1544,10 @@ Console.WriteLine("== Departures: pilot-nav SIDs as published, hybrid SIDs' vect
             var (la, lo) = map.ToLatLon(new V2(0, 15 * nm)); var (la0, lo0) = map.ToLatLon(new V2(0, 1 * nm));
             prof.Samples.Add(new AirportProfile.SampleTrack { Kind = "departure", Runway = "36", Points = { new[] { la0, lo0, 1500, 0 }, new[] { la0, lo0, 2000, 0 }, new[] { la, lo, 9000, 0 } } });
         }
-        var w = new TrafficWorld(new AirportModel(data), new TestSource(), seed: 4) { Automatic = false, Wind = new Wind(270, 10), Learned = prof };
+        var data3 = TestAirport.Build(false);
+        var (cla3, clo3) = map.ToLatLon(new V2(0, 0));
+        data3.Runways.Add(new AirportRunway { Lat = cla3, Lon = clo3, ElevationM = 10, Heading = 0, LengthM = 2500, WidthM = 45, PrimaryNumber = 36, SecondaryNumber = 18 });
+        var w = new TrafficWorld(new AirportModel(data3), new TestSource(), seed: 4) { Automatic = false, Wind = new Wind(270, 10), Learned = prof };
         var ends = w.Apt.Ends.Where(e => e.Ident is "27" or "36").ToList();
         var west = w.RealDepWeights(ends, 265); var north = w.RealDepWeights(ends, 10); var se = w.RealDepWeights(ends, 135);
         string Show(Dictionary<RunwayEnd, double>? d) => d is null ? "none" : string.Join(", ", d.Select(kv => $"{kv.Key.Ident} {kv.Value:0}"));
