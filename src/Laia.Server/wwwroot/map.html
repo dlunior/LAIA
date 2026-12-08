@@ -45,6 +45,10 @@
   .leaflet-tooltip.ac-label:before{display:none}
   .rwy-label{background:rgba(11,16,32,.8);border:1px solid var(--line);color:var(--text);font-size:11px;font-weight:600;border-radius:5px;padding:0 4px}
   .leaflet-tooltip.rwy-label:before{display:none}
+  /* Taxiway names: like the real location signs (yellow on black), turned along the taxiway; shown when zoomed in. */
+  .twy-label{width:0;height:0}
+  .twy-label span{position:absolute;left:0;top:0;transform-origin:0 0;white-space:nowrap;background:#111;color:#facc15;border:1px solid #facc15;border-radius:2px;font-size:10px;font-weight:700;line-height:12px;padding:0 2px;pointer-events:none}
+  .twy-off .twy-label{display:none}
   .lim-label{background:rgba(11,16,32,.85);border:1px solid var(--warn);color:var(--warn);font-size:10.5px;border-radius:4px;padding:0 3px}
   .leaflet-tooltip.lim-label:before{display:none}
   .leaflet-container{font:inherit;background:#0a0f1c}
@@ -70,6 +74,7 @@
     <div class="toggles">
       <label><input type="checkbox" id="tRing" checked>Drawing range</label>
       <label><input type="checkbox" id="tRwy" checked>Runways</label>
+      <label title="Taxiways from the sim's airport layout, with their names when zoomed in"><input type="checkbox" id="tTwy" checked>Taxiways</label>
       <label><input type="checkbox" id="tLabels" checked>Labels</label>
       <label><input type="checkbox" id="tAllPaths">All routes</label>
       <label><input type="checkbox" id="tFollow">Follow me</label>
@@ -115,7 +120,7 @@ L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png?key=c
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a> · Live and real traffic: <a href="https://adsb.lol">adsb.lol</a>, <a href="https://adsb.fi">adsb.fi</a>'
 }).addTo(map);
 
-const layers = { flow: L.layerGroup().addTo(map), real: L.layerGroup().addTo(map), rwy: L.layerGroup().addTo(map), ring: L.layerGroup().addTo(map), paths: L.layerGroup().addTo(map), sel: L.layerGroup().addTo(map), ac: L.layerGroup().addTo(map) };
+const layers = { twy: L.layerGroup().addTo(map), flow: L.layerGroup().addTo(map), real: L.layerGroup().addTo(map), rwy: L.layerGroup().addTo(map), ring: L.layerGroup().addTo(map), paths: L.layerGroup().addTo(map), sel: L.layerGroup().addTo(map), ac: L.layerGroup().addTo(map) };
 const markers = new Map();      // id -> marker
 const skyRenderer = L.canvas({ padding: .3 });
 const skyLayer = L.layerGroup().addTo(map);
@@ -326,6 +331,37 @@ async function updateReal() {
     if (dep.length) L.polyline(dep, { ...opt, color: "#2dd4bf" }).addTo(layers.real);
     if (sArr.length) L.polyline(sArr, { ...opt, color: "#f59e0b" }).addTo(layers.real);
     if (sDep.length) L.polyline(sDep, { ...opt, color: "#f472b6" }).addTo(layers.real);
+  } catch { }
+}
+
+// Taxiways with their names (user, 8 Dec): the sim layout's taxi lines on a canvas — named taxiways brighter, apron
+// lanes fainter — and each taxiway's name about every 600 m, turned along it, shown from zoom 14.
+let twyAt = 0, twyKey = "";
+const twyCanvas = L.canvas({ padding: 0.3 });
+function twyZoom() { map.getContainer().classList.toggle("twy-off", map.getZoom() < 14); }
+map.on("zoomend", twyZoom);
+twyZoom();
+async function updateTaxiways() {
+  if (!$("tTwy").checked) { layers.twy.clearLayers(); twyAt = 0; twyKey = ""; return; }
+  if (Date.now() - twyAt < 60000) return;
+  twyAt = Date.now();
+  try {
+    const r = await fetch("/api/map/taxiways", { cache: "no-store" });
+    if (!r.ok) { layers.twy.clearLayers(); twyKey = ""; return; }
+    const d = await r.json();
+    if (d.key === twyKey) return;
+    twyKey = d.key;
+    layers.twy.clearLayers();
+    for (const a of d.airports) {
+      const named = [], apron = [];
+      for (const g of a.lines) (g.name ? named : apron).push(...g.segs);
+      if (apron.length) L.polyline(apron, { renderer: twyCanvas, color: "#6b7280", weight: 1.5, opacity: .45, interactive: false }).addTo(layers.twy);
+      if (named.length) L.polyline(named, { renderer: twyCanvas, color: "#d6c36a", weight: 2.5, opacity: .55, interactive: false }).addTo(layers.twy);
+      for (const lb of a.labels) {
+        const html = `<span style="transform:rotate(${lb.rot}deg) translate(-50%,-50%)">${lb.name.replace(/[<>&"]/g, "")}</span>`;
+        L.marker(lb.at, { icon: L.divIcon({ className: "twy-label", html, iconSize: [0, 0] }), interactive: false, keyboard: false }).addTo(layers.twy);
+      }
+    }
   } catch { }
 }
 
@@ -646,13 +682,14 @@ map.on("moveend", () => { if (rp.on) rpDraw(); });
 
 function render() {
   if (!data) return;
-  if (rp.on) { updateRunways(data.runways); return; }
+  if (rp.on) { updateRunways(data.runways); updateTaxiways(); return; }
   updateRunways(data.runways);
   updateRing(data);
   updateAircraft(data.flights);
   updateUser(data.user);
   updateSky();
   updateReal();
+  updateTaxiways();
   updateFlow();
   renderList();
   renderSeq();
@@ -682,6 +719,7 @@ $("bAirport").onclick = () => { if (data?.airport) map.setView([data.airport.lat
 $("bMe").onclick = () => { if (data?.user) map.setView([data.user.lat, data.user.lon], 12); };
 $("bList").onclick = () => $("panel").classList.toggle("open");
 $("tRwy").onchange = () => { lastRwyKey = ""; render(); };
+$("tTwy").onchange = () => { twyAt = 0; twyKey = ""; updateTaxiways(); };
 $("tRing").onchange = render;
 $("tLabels").onchange = render;
 $("tSky").onchange = () => { skyAt = 0; if (!$("tSky").checked) sky = []; render(); };

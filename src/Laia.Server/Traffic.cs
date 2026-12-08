@@ -1120,6 +1120,48 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         }
     }
 
+    /// <summary>
+    /// The taxiways of the airports on the map (user, 8 Dec: "can we add taxiways to the live map with their letter
+    /// designations?"): every taxi line from the sim's layout, grouped by name, and a label point for each named taxiway
+    /// about every 600 m along it (at the middle of its longer pieces). Apron lanes come unnamed.
+    /// </summary>
+    public object? TaxiwayMap()
+    {
+        lock (_gate)
+        {
+            var airports = new List<object>();
+            var icaos = new List<string>();
+            foreach (var w in MapAirports())
+            {
+                var apt = w.Apt;
+                if (apt.TaxiLines.Count == 0) continue;
+                double[] LL(V2 q) { var (la, lo) = apt.Map.ToLatLon(q); return new[] { Math.Round(la, 6), Math.Round(lo, 6) }; }
+                var groups = apt.TaxiLines.GroupBy(e => AirportModel.IsTaxiway(e.Name) ? e.Name.Trim().ToUpperInvariant() : "");
+                var lines = new List<object>();
+                var labels = new List<object>();
+                foreach (var g in groups)
+                {
+                    lines.Add(new { name = g.Key, segs = g.Select(e => new[] { LL(apt.Nodes[e.A]), LL(apt.Nodes[e.B]) }).ToList() });
+                    if (g.Key.Length == 0) continue;
+                    var placed = new List<V2>();
+                    foreach (var e in g.Where(e => e.Len >= 15).OrderByDescending(e => e.Len))
+                    {
+                        var mid = (apt.Nodes[e.A] + apt.Nodes[e.B]) * 0.5;
+                        if (placed.Any(q => (q - mid).Length < 600)) continue;
+                        placed.Add(mid);
+                        var d = apt.Nodes[e.B] - apt.Nodes[e.A];
+                        var ang = Math.Atan2(-d.Y, d.X) * 180 / Math.PI;      // screen angle (north up)
+                        if (ang > 90) ang -= 180; else if (ang < -90) ang += 180; // never upside down
+                        labels.Add(new { name = g.Key, at = LL(mid), rot = Math.Round(ang) });
+                    }
+                }
+                airports.Add(new { icao = apt.Icao, lines, labels });
+                icaos.Add(apt.Icao);
+            }
+            return airports.Count == 0 ? null : new { key = string.Join("|", icaos), airports };
+        }
+    }
+
     public object? MapNetPath(string id)
     {
         var l = network.Find(id);

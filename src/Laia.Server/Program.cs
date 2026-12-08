@@ -162,6 +162,7 @@ app.MapPost("/api/network", async (HttpContext ctx, NetworkStore net) =>
 });
 app.MapGet("/api/notices", (TrafficEngine t) => Results.Json(t.UserNotices(), jsonOpts));
 app.MapGet("/notices", () => Results.Content(NoticesPage.Html, "text/html; charset=utf-8"));
+app.MapGet("/api/map/taxiways", (TrafficEngine t) => t.TaxiwayMap() is { } r ? Results.Json(r, jsonOpts) : Results.NotFound());
 app.MapGet("/api/map/flow", (TrafficEngine t) => t.TaxiFlowMap() is { } r ? Results.Json(r, jsonOpts) : Results.NotFound());
 // Learned real-traffic profiles of the airports in use, so LAIA Sim keeps a copy beside the logs (the offline tests
 // replay real airports from them).
