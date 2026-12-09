@@ -2378,8 +2378,8 @@ public sealed partial class TrafficWorld
                     // The intercept heading it was given (user, 8 Dec: the check is on the assigned heading, not the track
                     // mid-turn): its planned path's leg onto the final. 7110.65 5-9-2: 30° at most, 20° within 2 nm of the
                     // approach gate (taken as 5 nm out, so joins inside 7 nm).
-                    var cut = AssignedIntercept(f, r) ?? 0;
-                    var limit = -along < 7 ? 20 : 30;
+                    var (cut, joinAt) = AssignedIntercept(f, r) ?? (0, -along);
+                    var limit = joinAt < 7 ? 20 : 30;
                     // A published approach's own join (an RNAV transition onto the final at its intermediate fix may be
                     // designed at up to 90°) is the procedure; joins LAIA vectors are held to the controller's limit.
                     var published = !f.Route.Contains("vectors") && f.BreakOffs == 0 && f.GoAroundCount == 0;
@@ -2425,7 +2425,7 @@ public sealed partial class TrafficWorld
 
     /// <summary>The angle of the planned leg onto the final (the intercept heading given): the last leg of its path that
     /// comes onto the final's line from more than 0.3 nm off it. Null without one.</summary>
-    internal static double? AssignedIntercept(Flight f, RunwayEnd r)
+    internal static (double deg, double joinNm)? AssignedIntercept(Flight f, RunwayEnd r)
     {
         if (f.Path is not { } path) return null;
         var pts = path.Points;
@@ -2436,7 +2436,7 @@ public sealed partial class TrafficWorld
             {
                 var leg = pts[i] - pts[i - 1];
                 if (leg.Length < 50) return null;
-                return Math.Abs(Geo2.Diff(leg.Bearing, r.Heading));
+                return (Math.Abs(Geo2.Diff(leg.Bearing, r.Heading)), -r.Along(pts[i]) / nm);
             }
         }
         return null;
@@ -6674,6 +6674,9 @@ public sealed partial class TrafficWorld
     private static List<V2> Vectors(V2 from, RunwayEnd rwy, VectorShape? shape = null)
     {
         var sh = shape ?? VectorShape.Default;
+        // The intercept a controller gives (7110.65 5-9-2; user, 8 Dec): at most 30°, 20° within 2 nm of the approach
+        // gate (at least 5 nm out, so joins inside 7 nm).
+        sh = sh with { InterceptDeg = Math.Min(sh.InterceptDeg, sh.JoinNm < 7 ? 20 : 30) };
         var JoinNm = sh.JoinNm;
         var nm = Geo2.MPerNm;
         var dir = rwy.Dir;
