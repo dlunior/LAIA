@@ -2434,7 +2434,12 @@ public sealed partial class TrafficWorld
         if (rwy is null || !(f.Route.Contains("vectors") || f.BreakOffs > 0 || f.GoAroundCount > 0)) return;
         var nm = Geo2.MPerNm;
         bool OnFinal(V2 q) => Math.Abs(rwy.Offset(q)) < 0.3 * nm && rwy.Along(q) < -0.5 * nm;
-        for (var i = 1; i < pts.Count; i++)
+        bool OnLine(V2 q) => Math.Abs(rwy.Offset(q)) < 0.3 * nm && rwy.Along(q) < 0.6 * nm + rwy.LengthM;
+        // The join is where the last stretch that stays on the final (down to the runway) starts — a way in that touches
+        // the final's line earlier and leaves it again (a dogleg's rejoin point) isn't joining there.
+        var k = pts.Count - 1;
+        while (k > 0 && OnLine(pts[k])) k--;
+        for (var i = k + 1; i < pts.Count && i == k + 1; i++)
         {
             if (!OnFinal(pts[i]) || OnFinal(pts[i - 1])) continue;
             var b = pts[i - 1]; var c = pts[i];
