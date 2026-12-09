@@ -4899,7 +4899,7 @@ public sealed partial class TrafficWorld
         {
             var ias = plannedIas(i);
             if (ias <= 1) return 30;
-            if (i < cum.Length && cum[i] < soonM && ExperimentSize) ias = Math.Max(ias, nowIas);
+            if (i < cum.Length && cum[i] < soonM) ias = Math.Max(ias, nowIas);
             var v = Wind.Tas(ias, altAt?.Invoke(i) ?? altFt) * Kt;
             return Math.Max(600, v * v / (G * Math.Tan(25 * Math.PI / 180)));
         }, G * Math.Tan(25 * Math.PI / 180), startDir: startDir, startRadius: startR, flyBy: true);
@@ -7972,7 +7972,7 @@ public sealed partial class TrafficWorld
             {
                 // A smaller dogleg may stay inside (user, 8 Dec: close in — slow down, extend the downwind, a dogleg
                 // inside the cone, and only then break off): down to 40% of the time wanted, in steps.
-                if (smaller < 2 && addSec > 40) return Vector(f, addSec * 0.65, why, rejoinNm, maxOffDeg, smaller + 1);
+                if (ExperimentSize && smaller < 2 && addSec > 40) return Vector(f, addSec * 0.65, why, rejoinNm, maxOffDeg, smaller + 1);
                 if (f.RefusedNote != "cone") { f.RefusedNote = "cone"; Log($"{f.Callsign}: no vectors for spacing — the dogleg would leave the real cone; speed and the way in take the delay"); }
                 f.LastVector = Time;
                 return false;
