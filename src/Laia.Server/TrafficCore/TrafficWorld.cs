@@ -7159,7 +7159,7 @@ public sealed partial class TrafficWorld
         List<V2> pts = first;
         var joinB = Math.Max(sh0.JoinNm, outNm + 3);
         var ktB = Math.Max(170, Math.Min(f.Ias, 230));
-        foreach (var extra in new[] { 0.0, 3, 6, 9, 12, 15 })
+        foreach (var extra in ExperimentSize ? new[] { 0.0, 3, 6, 9, 12, 15 } : new[] { 0.0 })
         {
             var jB = joinB + extra;
             var shB = sh0 with { JoinNm = jB, BaseNm = Math.Max(sh0.BaseNm, jB + Math.Max(2, sh0.BaseNm - sh0.JoinNm)) };
