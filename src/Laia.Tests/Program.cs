@@ -694,6 +694,44 @@ Console.WriteLine("== Close parallels under 2,500 ft: one runway for wake (7110.
     Check(w.OtherRunwayWake(far) == 0, "not off the parallel 1,500 m away");
 }
 
+Console.WriteLine("== Parallel departures (7110.65 5-8-3): close parallels are one runway; wider ones need 15° apart");
+{
+    var nm = Geo2.MPerNm;
+    var data = TestAirport.Build(false);
+    var map = new LocalMap(data.Lat, data.Lon);
+    // A close parallel 244 m (800 ft, like KSEA 16L/16C) north of 09/27, and a wide one 1,300 m north.
+    foreach (var (dy, pn, sn) in new[] { (244.0, 1, 2), (1300.0, 3, 3) })
+    {
+        var (la, lo) = map.ToLatLon(new V2(0, dy));
+        data.Runways.Add(new AirportRunway { Lat = la, Lon = lo, ElevationM = 10, Heading = 90, LengthM = 3000, WidthM = 45, PrimaryNumber = 9, SecondaryNumber = 27, PrimaryDesignator = pn, SecondaryDesignator = sn });
+    }
+    var apt = new AirportModel(data);
+    var e27 = apt.Ends.First(e => e.Ident == "27");
+    var close = apt.Ends.First(e => e.Heading > 200 && Math.Abs(e.Threshold.Y - 244) < 5);
+    var wide = apt.Ends.First(e => e.Heading > 200 && Math.Abs(e.Threshold.Y - 1300) < 5);
+    double Wait(RunwayEnd leaderRwy, double aheadNm, bool rolling, double lCourse, double fCourse)
+    {
+        var w = new TrafficWorld(apt, new TestSource(), seed: 6) { Automatic = false, Wind = new Wind(270, 5) };
+        var lead = new Flight { Id = "L", Callsign = "LEAD", Airline = "DAL", Type = "B738", Kind = "departure", P = Perf.For("B738"), Rwy = leaderRwy,
+            Pos = leaderRwy.Threshold + leaderRwy.Dir * (rolling ? 400 : aheadNm * nm), Heading = leaderRwy.Heading, OnGround = rolling, Gs = rolling ? 60 : 180,
+            LiftoffTime = rolling ? double.NaN : w.Time - 20, DepCourse = lCourse };
+        if (rolling) { lead.SetPhase("takeoff roll", w.Time); w.Flights.Add(lead); } else w.NoteDeparture(lead);
+        var next = new Flight { Id = "N", Callsign = "NEXT", Airline = "DAL", Type = "B738", Kind = "departure", P = Perf.For("B738"), Rwy = e27, Pos = e27.Threshold, DepCourse = fCourse };
+        return w.SameRunwayWakeForTest(next);
+    }
+    var closeRolling = Wait(close, 0, true, 270, 270);
+    var closeAir = Wait(close, 0.3, false, 270, 270);
+    var wideSame = Wait(wide, 0.5, false, 270, 270);
+    var wideApart = Wait(wide, 0.5, false, 240, 290);
+    var wideFar = Wait(wide, 3, false, 270, 270);
+    Console.WriteLine($"  close parallel rolling: {closeRolling:0} s; close parallel 0.3 nm airborne: {closeAir:0} s; wide, same course 0.5 nm: {wideSame:0} s; wide, 50° apart: {wideApart:0} s; wide, 3 nm ahead: {wideFar:0} s");
+    Check(closeRolling > 0, "a departure rolling on a close parallel holds the next (one runway)");
+    Check(closeAir > 0, "and once airborne 0.3 nm ahead on the same course, still");
+    Check(wideSame > 0, "a wide parallel's departure on the same course 0.5 nm ahead: radar spacing first");
+    Check(wideApart == 0, "a wide parallel's departure whose course splits by 15° or more: at the same time");
+    Check(wideFar == 0, "a wide parallel's departure 3 nm ahead: no wait");
+}
+
 Console.WriteLine("== Same-runway take-off (7110.65 3-9-6): once the one ahead is clear, turning back doesn't hold the next");
 {
     var data = TestAirport.Build(false);
@@ -1535,6 +1573,65 @@ Console.WriteLine("== Departures: pilot-nav SIDs as published, hybrid SIDs' vect
         Console.WriteLine($"  pilot-nav: {f.SidKind}; note '{f.DepConeNote}'; PILOA's limit {(limAt - new V2(8 * nm, -4 * nm)).Length / nm:0.0} nm from PILOA");
         Check(f.SidKind == "pilot-nav" && f.DepConeNote.Length == 0 && nearA, "a pilot-nav SID is flown as published (over PILOA), whatever real traffic does");
         Check(lim.Count == 1 && (limAt - new V2(8 * nm, -4 * nm)).Length < 0.5 * nm, "PILOA's \"at or above 4,000\" is placed at PILOA, after the turn back");
+    }
+    // 2b. The SID from real departures (user, 8 Dec, KAUS: AUS7's transitions all point west, and eastbound flights
+    //     were sent to JASMO): real departures to KATL flew ELOX (passing its fixes), so a flight to KATL gets ELOX —
+    //     whatever the other SID's transitions say; a track that passed no SID fix is "vectors".
+    {
+        var sidA = new Laia.Common.Airports.Procedure { Name = "AUSX" };
+        sidA.EnrouteTransitions.Add(new() { Name = "JASX", Legs = { L(15, "CWKX", -5 * nm, 10 * nm), L(18, "JASX", -10 * nm, 30 * nm) } });
+        var sidE = new Laia.Common.Airports.Procedure { Name = "ELOX" };
+        sidE.RunwayTransitions.Add(new() { Name = "27", Legs = { L(2, course: 270, alt: 1500), L(7, "ELO1", 5 * nm, -8 * nm), L(18, "ELO2", 20 * nm, -10 * nm) } });
+        data.Departures.Clear(); data.Departures.Add(sidA); data.Departures.Add(sidE);
+        var prof = new AirportProfile { Icao = "TEST" };
+        var legs = new List<TraceLegs.Leg>();
+        var t0 = 1_796_000_000.0;
+        for (var k = 0; k < 30; k++)
+        {
+            var corners = new List<(double x, double y)> { (-1, 0), (-4, -2 + J(k)), (0, -6), (5 + J(k), -8), (12, -9), (20, -10 + J(k)), (30, -11) };
+            var pts = new List<double[]>();
+            for (var i = 0; i + 1 < corners.Count; i++)
+                for (var q = 0; q < 4; q++)
+                {
+                    var tt = q / 4.0; var (a0, b0) = (corners[i], corners[i + 1]);
+                    var (la, lo) = map.ToLatLon(new V2((a0.x + (b0.x - a0.x) * tt) * nm, (a0.y + (b0.y - a0.y) * tt) * nm));
+                    pts.Add(new[] { la, lo, 3000.0, 0 });
+                }
+            var tk = t0 + k * 3600;
+            prof.Samples.Add(new AirportProfile.SampleTrack { Kind = "departure", Runway = "27", Points = pts, T = tk });
+            legs.Add(new TraceLegs.Leg($"DAL{1000 + k}", "B738", "", "TEST", "KATL", tk - 40, tk + 5000));
+        }
+        // And a few that went somewhere else, straight out west past no SID fix.
+        for (var k = 0; k < 6; k++)
+        {
+            var (la1, lo1) = map.ToLatLon(new V2(-2 * nm, 0)); var (la2, lo2) = map.ToLatLon(new V2(-30 * nm, 2 * nm));
+            var tk = t0 + 200_000 + k * 3600;
+            prof.Samples.Add(new AirportProfile.SampleTrack { Kind = "departure", Runway = "27", Points = { new[] { la1, lo1, 1000.0, 0 }, new[] { la1, lo1, 1500.0, 0 }, new[] { la2, lo2, 9000.0, 0 } }, T = tk });
+            legs.Add(new TraceLegs.Leg($"SWA{200 + k}", "B738", "", "TEST", "KLAX", tk, tk + 9000));
+        }
+        RealFlights.Set(new[] { legs });
+        try
+        {
+            var apt = new AirportModel(data);
+            var w = new TrafficWorld(apt, new TestSource(), seed: 4) { Automatic = false, Wind = new Wind(270, 10), Learned = prof };
+            var log = new List<string>(); w.Log = log.Add;
+            w.SelectRunways(true);
+            var deps = w.RealDeps();
+            var r27 = apt.Ends.First(e => e.Ident == "27");
+            Console.WriteLine($"  real departures: {deps.Count}; SIDs flown: {string.Join(", ", deps.GroupBy(d => d.Sid).Select(g => $"{g.Key} {g.Count()}"))}; destinations: {string.Join(", ", deps.GroupBy(d => d.Dest).Select(g => $"{g.Key} {g.Count()}"))}");
+            Check(deps.Count(d => d.Sid == "ELOX" && d.Dest == "KATL") >= 25, "real departures to KATL are read as flying ELOX (they passed its fixes)");
+            Check(deps.Count(d => d.Sid == "vectors" && d.Dest == "KLAX") == 6, "ones that passed no SID fix are vectors");
+            var f = new Flight { Id = "D8", Callsign = "DAL999", Airline = "DAL", Type = "B738", Kind = "departure", P = Perf.For("B738"), Rwy = r27, Pos = r27.Threshold, Other = "KATL" };
+            w.PlanTakeoffForTest(f);
+            Console.WriteLine($"  DAL999 to KATL: {f.DepRoute} ({w.LastSidWhy})");
+            Check(f.DepRoute == "ELOX", "a flight to KATL gets the SID real KATL departures flew (ELOX), not AUSX");
+            Check(w.LastSidWhy.Contains("KATL"), "and the log says real departures to KATL decided it");
+            var g = new Flight { Id = "D9", Callsign = "SWA777", Airline = "SWA", Type = "B738", Kind = "departure", P = Perf.For("B738"), Rwy = r27, Pos = r27.Threshold, Other = "KLAX" };
+            w.PlanTakeoffForTest(g);
+            Console.WriteLine($"  SWA777 to KLAX: {(g.DepRoute.Length > 0 ? g.DepRoute : "(none)")} ({w.LastSidWhy})");
+            Check(g.DepRoute != "ELOX" && g.DepRoute != "AUSX", "a flight to KLAX, where real ones were vectored, gets vectors, not a SID");
+        }
+        finally { RealFlights.Set(Array.Empty<List<TraceLegs.Leg>>()); }
     }
     // 3. The runway: the AAUP's first, then where real departures going the same way take off (ATIS runways only).
     {

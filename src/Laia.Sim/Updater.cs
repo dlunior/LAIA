@@ -158,9 +158,52 @@ internal sealed class Updater
             if (text.Length == 0) return;
             Directory.CreateDirectory(Log.Dir);
             await File.WriteAllTextAsync(Path.Combine(Log.Dir, fileName), text);
-            if (name == "server") ArchiveServerLog(text);
+            if (name == "server" && !await CopyDayLogsAsync(server)) ArchiveServerLog(text);
         }
         catch { /* older server without the log endpoint, or briefly unreachable */ }
+    }
+
+    /// <summary>
+    /// The server's own day files (logs\server-YYYY-MM-DD.log and learning-YYYY-MM-DD.log), copied by byte position: what
+    /// this PC's copy lacks is asked for from where it ends, so nothing is ever copied twice or missed (8 Dec: the old
+    /// line-matching copy held most of a day twice). Today's and yesterday's (for the hour after midnight). False when the
+    /// server is older and hasn't them.
+    /// </summary>
+    private async Task<bool> CopyDayLogsAsync(ServerInfo server)
+    {
+        var dir = Path.Combine(Log.Dir, "logs");
+        Directory.CreateDirectory(dir);
+        // Once: the old line-matching copies of today and yesterday are set aside (….log.before), and the server's own
+        // day files copied afresh.
+        var marker = Path.Combine(dir, "daylogs.v1");
+        if (!File.Exists(marker))
+        {
+            foreach (var day in new[] { DateTime.Now.Date.AddDays(-1), DateTime.Now.Date })
+            {
+                var f = Path.Combine(dir, $"server-{day:yyyy-MM-dd}.log");
+                if (File.Exists(f)) try { File.Move(f, f + ".before", true); } catch { }
+            }
+            try { File.WriteAllText(marker, "server and learning day logs copied by byte position from LAIA Server"); } catch { }
+        }
+        foreach (var name in new[] { "server", "learning" })
+            foreach (var day in new[] { DateTime.Now.Date.AddDays(-1), DateTime.Now.Date })
+            {
+                var file = Path.Combine(dir, $"{name}-{day:yyyy-MM-dd}.log");
+                if (day < DateTime.Now.Date && File.Exists(file) && File.GetLastWriteTime(file) > day.AddDays(1).AddMinutes(10)) continue;
+                var have = File.Exists(file) ? new FileInfo(file).Length : 0;
+                HttpResponseMessage resp;
+                try { resp = await _local.GetAsync($"{server.BaseUrl}/api/logs/day/{name}/{day:yyyy-MM-dd}?from={have}"); }
+                catch { return false; }
+                if (resp.StatusCode == System.Net.HttpStatusCode.NotFound) return false;
+                if (!resp.IsSuccessStatusCode) continue;
+                var bytes = await resp.Content.ReadAsByteArrayAsync();
+                if (bytes.Length == 0) continue;
+                await using var fs = new FileStream(file, FileMode.Append, FileAccess.Write, FileShare.Read);
+                await fs.WriteAsync(bytes);
+            }
+        foreach (var old in Directory.GetFiles(dir, "*-????-??-??.log*").Where(f => File.GetLastWriteTimeUtc(f) < DateTime.UtcNow.AddDays(-7)))
+            try { File.Delete(old); } catch { }
+        return true;
     }
 
     /// <summary>

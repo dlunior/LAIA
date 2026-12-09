@@ -9,6 +9,9 @@ public sealed class TrafficAircraft
     public string Id { get; set; } = "";
     public string Callsign { get; set; } = "";
     public string Airline { get; set; } = "";   // ICAO airline code, e.g. DAL
+    /// <summary>The other airline whose colours fit: the brand (DAL for Endeavor) or, when the brand was sent as
+    /// Airline, the operator. Tried after Airline on the type and its family, before any type of the same size.</summary>
+    public string Brand { get; set; } = "";
     public string Type { get; set; } = "";      // ICAO type, e.g. B739
     /// <summary>Exact model/livery title when the flight comes from an AIG schedule (empty: pick one).</summary>
     public string Model { get; set; } = "";

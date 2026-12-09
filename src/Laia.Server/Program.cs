@@ -106,6 +106,25 @@ app.MapGet("/api/logs/{name}", (string name) =>
     using var sr = new StreamReader(fs);
     return Results.Text(sr.ReadToEnd(), "text/plain; charset=utf-8");
 });
+// The day's log files, from a byte position on (LAIA Sim keeps a copy beside its own log and asks for what's new).
+app.MapGet("/api/logs/day/{name}/{date}", (string name, string date, long? from) =>
+{
+    if (name is not ("server" or "learning") || !DateTime.TryParseExact(date, "yyyy-MM-dd", null, System.Globalization.DateTimeStyles.None, out var d))
+        return Results.NotFound();
+    var path = FileLoggerProvider.DayFile(Paths.LogsDir, name, d);
+    if (!File.Exists(path)) return Results.Bytes(Array.Empty<byte>(), "application/octet-stream");
+    using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+    var start = Math.Clamp(from ?? 0, 0, fs.Length);
+    var len = (int)Math.Min(fs.Length - start, 8_000_000);
+    var buf = new byte[len];
+    fs.Seek(start, SeekOrigin.Begin);
+    var got = 0;
+    while (got < len) { var n = fs.Read(buf, got, len - got); if (n <= 0) break; got += n; }
+    // Only whole lines: up to the last newline.
+    var end = Array.LastIndexOf(buf, (byte)'\n', Math.Max(0, got - 1));
+    var whole = end < 0 ? 0 : end + 1;
+    return Results.Bytes(buf.AsSpan(0, whole).ToArray(), "application/octet-stream");
+});
 app.MapGet("/api/status", (ServerState s, FrequencyDb f, SimBriefService sb) => Results.Json(s.Snapshot(FlightInfo(s, f, sb)), jsonOpts));
 
 // LAIA Sim posts the user's aircraft about once a second.

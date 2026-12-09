@@ -124,6 +124,7 @@ public sealed class RealTimetableService(SettingsStore settings, NetworkStore ne
             await gz.CopyToAsync(raw, ct);
             all.Add(TraceLegs.Read(raw.ToArray()));
         }
+        RealFlights.Set(all);
         foreach (var old in Directory.GetFiles(dir, "*.json.gz").Where(f => !days.Any(d => Path.GetFileName(f).StartsWith(d.Day)))) { try { File.Delete(old); } catch { } }
         // What the AIG timetable knows: airframes by registration (exact model, livery, brand), and each callsign's ends.
         var aig = network.AigLegs();

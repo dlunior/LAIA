@@ -365,12 +365,15 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     {
         // Traffic off is all traffic off (user, 15 Nov: "if the traffic is off, why do I see traffic?").
         if (Level == TrafficLevel.Off) return new();
+        var swR = System.Diagnostics.Stopwatch.StartNew();
         var worlds = Worlds().ToList();
         // Departures that have just climbed out: the whole sky takes them on from where they are, and they're drawn from
         // then on — not hidden as the airport's for its 200 nm, nor below 8,000 ft (5 Dec, MDPC: DAL1919 vanished at
         // 8,800 ft, 25 nm out, 3.5 nm from the user).
         foreach (var w0 in worlds)
         {
+            var wIcao = w0.Apt.Icao;
+            w0.HandOffFit ??= (cs, la, lo) => network.FitNm(cs, wIcao, la, lo, NetClock);
             List<(string Callsign, double Lat, double Lon, double AltFt)> outs;
             lock (w0.ClimbedOut) { outs = w0.ClimbedOut.ToList(); w0.ClimbedOut.Clear(); }
             foreach (var o in outs)
@@ -382,6 +385,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             }
         }
         foreach (var k in _handedOut.Where(kv => DateTime.UtcNow - kv.Value > TimeSpan.FromMinutes(30)).Select(kv => kv.Key).ToList()) _handedOut.Remove(k);
+        var tHand = swR.Elapsed.TotalMilliseconds;
         var exclude = new HashSet<string>(worlds.SelectMany(x => x.Flights).Select(f => f.Reg).Where(r => r.Length > 0), StringComparer.OrdinalIgnoreCase);
         var callsigns = worlds.SelectMany(x => x.Flights).Where(f => !f.Done).Select(f => f.Callsign).ToHashSet();
         var cand = new List<(Laia.Server.TrafficCore.NetLeg l, bool keep, bool near)>();
@@ -434,7 +438,15 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             foreach (var k in _alias.Keys.Where(k => !live.Contains(k)).ToList()) _alias.Remove(k);
         }
         if (_netDrawnRegs.Count > 300) _netDrawnRegs.Clear();
+        var tPick = swR.Elapsed.TotalMilliseconds;
         SeparateEnRoute(sim, res);
+        var tAll = swR.Elapsed.TotalMilliseconds;
+        if (tAll > 500 && Environment.TickCount64 / 1000.0 - _enrSlowLogAt > 60)
+        {
+            _enrSlowLogAt = Environment.TickCount64 / 1000.0;
+            log.LogInformation("Traffic near you took {ms:0} ms: hand-offs from the airports {h:0} ms, finding and choosing the {n} to draw {p:0} ms, separating them {s:0} ms",
+                tAll, tHand, res.Count, tPick - tHand, tAll - tPick);
+        }
         return res;
     }
 
@@ -692,23 +704,40 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     /// </summary>
     private void SeparateFarSky(AircraftState sim)
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         var worlds = Worlds().ToList();
         var exclude = new HashSet<string>(worlds.SelectMany(x => x.Flights).Select(f => f.Reg).Where(r => r.Length > 0), StringComparer.OrdinalIgnoreCase);
         var near = _enroute.Select(l => l.Id).ToHashSet();
         var all = network.Around(NetClock, sim.Lat, sim.Lon, 4000, exclude, 8000)
             .Where(p => p.AltFt >= 3000 && !near.Contains(p.Leg.Id) && !worlds.Any(w => Geo2.DistanceNm(p.Lat, p.Lon, w.Apt.Data.Lat, w.Apt.Data.Lon) < 30))
             .ToList();
+        var tFind = sw.Elapsed.TotalMilliseconds;
         foreach (var p in all) _sepFar.Adopt(p.Leg, _sep);
         foreach (var l in _enroute) _sep.Adopt(l, _sepFar);
+        var tAdopt = sw.Elapsed.TotalMilliseconds;
         var before = _sepFar.Limits;
+        var tiles = new List<(string key, int n, double ms, (int n, double projMs, double pairsMs, double solveMs) t)>();
         foreach (var tile in all.GroupBy(p => (Math.Floor(p.Lat / 4), Math.Floor(p.Lon / 4))))
         {
             var legs = tile.Select(p => p.Leg).ToList();
             if (legs.Count < 2) continue;
+            var t0 = sw.Elapsed.TotalMilliseconds;
             _sepFar.Update(NetClock, tile.Key.Item1 * 4 + 2, tile.Key.Item2 * 4 + 2, legs, Array.Empty<EnRouteSeparation.Obstacle>(), prune: false);
+            tiles.Add(($"{tile.Key.Item1 * 4:0}°/{tile.Key.Item2 * 4:0}°", legs.Count, sw.Elapsed.TotalMilliseconds - t0, _sepFar.LastTiming));
         }
+        var tTiles = sw.Elapsed.TotalMilliseconds;
         _sepFar.Prune(all.Select(p => p.Leg.Id).ToHashSet());
         _farGiven += _sepFar.Limits - before;
+        var total = sw.Elapsed.TotalMilliseconds;
+        // Where the time goes when it's slow (user, 8 Dec: "Do we know whats causing these freezes/delays?"): logged at
+        // most once a minute.
+        if (total > 500 && Environment.TickCount64 / 1000.0 - _farSlowLogAt > 60)
+        {
+            _farSlowLogAt = Environment.TickCount64 / 1000.0;
+            var worst = tiles.OrderByDescending(x => x.ms).Take(3).Select(x => $"{x.key} {x.n} flights {x.ms:0} ms (projecting {x.t.projMs:0}, pairs {x.t.pairsMs:0}, solving {x.t.solveMs:0})");
+            log.LogInformation("Whole-sky separation took {total:0} ms: finding the {n} flights {find:0} ms, handing over {adopt:0} ms, {tiles} regions {tilesMs:0} ms (slowest: {worst}), forgetting {prune:0} ms; full .NET collections so far {gc}",
+                total, all.Count, tFind, tAdopt - tFind, tiles.Count, tTiles - tAdopt, string.Join("; ", worst), total - tTiles, GC.CollectionCount(2));
+        }
         if (Environment.TickCount64 / 1000.0 - _farLogAt > 900)
         {
             _farLogAt = Environment.TickCount64 / 1000.0;
@@ -716,6 +745,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             _farGiven = 0;
         }
     }
+    private double _farSlowLogAt = -9999;
     private readonly EnRouteSeparation _sepFar = new();
     private int _farGiven; private double _farLogAt = -9999, _farAt = -99;
 
@@ -734,7 +764,16 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 if (Geo2.DistanceNm(sim.Lat, sim.Lon, la, lo) > DrawRadiusNm + 60) continue;
                 obs.Add(new($"{f.Callsign} ({w.Apt.Icao})", la, lo, f.Heading, f.Gs, f.AltFt, f.Vs, 5));
             }
-        foreach (var e in _sep.Update(NetClock, sim.Lat, sim.Lon, legs, obs))
+        var swE = System.Diagnostics.Stopwatch.StartNew();
+        var evs = _sep.Update(NetClock, sim.Lat, sim.Lon, legs, obs);
+        if (swE.Elapsed.TotalMilliseconds > 500 && Environment.TickCount64 / 1000.0 - _nearSlowLogAt > 60)
+        {
+            _nearSlowLogAt = Environment.TickCount64 / 1000.0;
+            var t = _sep.LastTiming;
+            log.LogInformation("Separation near you took {ms:0} ms: {n} flights and {o} others — projecting {p:0} ms, pairs {q:0} ms, solving {s:0} ms",
+                swE.Elapsed.TotalMilliseconds, t.n, obs.Count, t.projMs, t.pairsMs, t.solveMs);
+        }
+        foreach (var e in evs)
         {
             if (_drawnLast.Contains(e.Leg.Id) || e.Who.Contains("(you)") || e.Text.Contains("(you)"))
                 log.LogInformation("En route: {cs} {what}{who}", e.Leg.Callsign, e.Text, e.Who.Length > 0 ? " for " + e.Who : "");
@@ -757,6 +796,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         }
     }
 
+    private double _nearSlowLogAt = -9999, _enrSlowLogAt = -9999;
     private string? UserCallsignOf(AircraftState sim) => _world?.UserCallsign is { Length: > 0 } c ? c : simBrief.Plan?.Callsign;
 
     /// <summary>
@@ -777,6 +817,13 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             : k.op.Length > 0 ? k.op : k.brand);
     }
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(string op, string brand, string type), string> _liveryPick = new();
+    /// <summary>The one of operator and brand that LiveryAirline didn't pick (empty when they're the same).</summary>
+    private string OtherLivery(string op, string? brand, string type)
+    {
+        var pick = LiveryAirline(op, brand, type);
+        var other = pick == op ? brand ?? "" : op;
+        return other == pick ? "" : other;
+    }
     private DateTime _liveryAt = DateTime.UtcNow;
 
     private TrafficAircraft? EnRouteAircraft(Laia.Server.TrafficCore.NetLeg l, double clock)
@@ -787,7 +834,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         var gs = p.GsKt + l.SpdKt;
         return new TrafficAircraft
         {
-            Id = l.Id, Callsign = l.Callsign, Airline = LiveryAirline(l.Operator, l.Airline, l.Type), Type = l.Type, Model = l.Title,
+            Id = l.Id, Callsign = l.Callsign, Airline = LiveryAirline(l.Operator, l.Airline, l.Type), Brand = OtherLivery(l.Operator, l.Airline, l.Type), Type = l.Type, Model = l.Title,
             Lat = p.Lat, Lon = p.Lon, AltFt = p.AltFt + FlCorrection(p.AltFt), AglFt = p.AltFt, OnGround = false, TimeMs = _stampMs, Heading = p.Heading,
             Pitch = Math.Clamp(2.5 + Math.Atan2(vs / 60, Math.Max(gs, 120) * 1.688) * 180 / Math.PI, -3, 12), Bank = 0,
             GroundSpeed = gs, VerticalSpeed = vs, GearDown = false, Phase = p.Phase,
@@ -878,7 +925,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         if (!f.OnGround && f.Rwy is not null && (f.Phase is "final" or "flare" or "climbing" or "takeoff roll")) ground = f.Rwy.ElevationFt;
         return new TrafficAircraft
         {
-            Id = f.Id, Callsign = f.Callsign, Airline = LiveryAirline(f.Airline, f.Brand, f.Type), Type = f.Type, Model = f.Title, Lat = lat, Lon = lon, AltFt = f.AltFt,
+            Id = f.Id, Callsign = f.Callsign, Airline = LiveryAirline(f.Airline, f.Brand, f.Type), Brand = OtherLivery(f.Airline, f.Brand, f.Type), Type = f.Type, Model = f.Title, Lat = lat, Lon = lon, AltFt = f.AltFt,
             AglFt = f.OnGround ? 0 : Math.Max(0, f.AltFt - ground), OnGround = f.OnGround, TimeMs = _stampMs, Heading = f.Heading,
             Pitch = f.Pitch, Bank = f.Bank, GroundSpeed = f.Gs, VerticalSpeed = f.Vs, GearDown = f.Gear, Phase = f.Phase, Lights = w.ShownLights(f),
         };
@@ -1481,14 +1528,53 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         {
             if (icao.Equals(plan.Origin, StringComparison.OrdinalIgnoreCase) || icao.Equals(plan.Destination, StringComparison.OrdinalIgnoreCase)) return true;
             if (!sim.OnGround) return false;
-            return airports.Nearest(sim.Lat, sim.Lon, 3) is { } here && here.model.Icao == icao;
+            // On the ground somewhere that isn't the plan's (user, 8 Dec: "the initial load of an airport should not
+            // happen until the location of the user matches their departure field" — MSFS 2024 parks you at Boeing
+            // Field while it loads, and KBFI/KSEA were set up before every flight): the plan is read again at once (it
+            // may have changed since), and that airport is used only after 2 minutes there.
+            return airports.Nearest(sim.Lat, sim.Lon, 3) is { } here && here.model.Icao == icao && SettledAt(sim, icao, plan);
         }
         // No flight plan yet: in the air, give it a minute after the server starts before going by the nearest
         // airport (KMLI, 15 Nov: the server restarted after an update in cruise ORD–MCI and picked Quad City 23 nm
         // away, a moment before the SimBrief plan was read). And only an airport known to have airline service.
         if (!sim.OnGround && _started.Elapsed < TimeSpan.FromSeconds(60)) return false;
+        // On the ground with no flight plan: only after 2 minutes at that airport, so the sim's loading spot isn't used.
+        if (sim.OnGround && !SettledAt(sim, icao, null)) return false;
         return PassengerService(icao) == true;
     }
+
+    /// <summary>
+    /// True once the user has stayed within 3 nm of the same spot on the ground for 2 minutes — or at once when this is
+    /// already the traffic airport. Logged once per spot; with a flight plan that doesn't start here, the plan is read
+    /// again straight away.
+    /// </summary>
+    private bool SettledAt(AircraftState sim, string icao, FlightPlan? plan)
+    {
+        if (_world?.Apt.Icao == icao) return true;
+        var now = Environment.TickCount64 / 1000.0;
+        if (_settleLat is not { } sla || Geo2.DistanceNm(sla, _settleLon, sim.Lat, sim.Lon) > 3)
+        {
+            _settleLat = sim.Lat; _settleLon = sim.Lon; _settleSince = now; _settleLogged = false;
+        }
+        var waited = now - _settleSince;
+        if (!_settleLogged)
+        {
+            _settleLogged = true;
+            log.LogInformation("You're at {icao}{plan}: waiting 2 minutes before setting it up (the sim's loading spot isn't a flight)", icao,
+                plan is null ? " with no flight plan" : $", not your SimBrief origin {plan.Origin}");
+            if (plan is not null) _ = Task.Run(async () => { try { await simBrief.RefreshAsync(); } catch { } });
+        }
+        if (waited < 120) return false;
+        if (!_settleDone.Contains(icao))
+        {
+            _settleDone.Add(icao);
+            log.LogInformation("{icao}: you've been here 2 minutes{plan} — using where you are", icao,
+                plan is null ? "" : $"; your position doesn't match your SimBrief origin ({plan.Origin})");
+        }
+        return true;
+    }
+    private double? _settleLat; private double _settleLon, _settleSince; private bool _settleLogged;
+    private readonly HashSet<string> _settleDone = new();
 
     private void UpdateWorldCore(AircraftState sim)
     {

@@ -157,32 +157,67 @@ internal sealed class AigCatalog
         if (section.StartsWith("FLTSIM.", StringComparison.OrdinalIgnoreCase)) Flush();
     }
 
-    private static string Family(string t) => t switch
+    // The same families as LAIA Server's (RealTimetable.Family): the server says a livery is installed when one of the
+    // family is (8 Dec: Endeavor CRJ-900s — the server found FSLTL's Endeavor CRJ-700 and sent "EDV", but these
+    // families had no CRJs, so LAIA Sim never matched it and drew SAS's CRJ-900).
+    internal static string Family(string t) => t switch
     {
-        "B736" or "B737" or "B738" or "B739" or "B37M" or "B38M" or "B39M" => "B737",
+        "B736" or "B737" or "B738" or "B739" or "B37M" or "B38M" or "B39M" or "B3XM" => "B737",
         "A318" or "A319" or "A320" or "A321" or "A19N" or "A20N" or "A21N" => "A320",
-        "BCS1" or "BCS3" or "A220" => "A220",
+        "BCS1" or "BCS3" or "A220" or "A221" or "A223" => "A220",
         "B752" or "B753" => "B757",
+        "B762" or "B763" or "B764" => "B767",
+        "B772" or "B77L" or "B77W" or "B773" => "B777",
+        "B788" or "B789" or "B78X" => "B787",
+        "A332" or "A333" or "A338" or "A339" => "A330",
+        "A359" or "A35K" => "A350",
+        "E170" or "E75L" or "E75S" or "E175" => "E175",
+        "E190" or "E195" or "E290" or "E295" => "E190",
+        "CRJ7" or "CRJ9" or "CRJX" => "CRJ900",
         _ => t,
     };
 
-    /// <summary>Best model for an airline and type: exact match, then same family, then same airline, then same type.</summary>
-    public string Pick(string airline, string type, int seed)
+    /// <summary>Aircraft of about the same size and look, for an airline's colours on a close type when it has none
+    /// on the type itself: regional jets of 70–100 seats, 50-seaters, narrowbodies, widebodies.</summary>
+    internal static string Size(string t) => Family(t) switch
+    {
+        "CRJ900" or "E175" or "E190" => "RJ",
+        "CRJ1" or "CRJ2" or "E135" or "E145" or "E45X" => "RJ50",
+        "B737" or "A320" or "A220" or "B757" or "MD82" or "MD83" or "MD88" or "MD90" or "B712" => "NB",
+        "B767" or "B777" or "B787" or "A330" or "A350" or "A388" or "B744" or "B748" or "MD11" => "WB",
+        var f => f,
+    };
+
+    /// <summary>
+    /// Best model for an airline and type. The airline's colours come first (user, 8 Dec: "option A" — right colours
+    /// on a slightly different model rather than the right model in a foreign airline's): the exact type, then the
+    /// same family, then a type of the same size (AIG before FSLTL at each); then the brand's colours the same way;
+    /// only then another airline's livery of the type.
+    /// </summary>
+    public string Pick(string airline, string type, int seed, string brand = "")
     {
         if (Models.Count == 0) return Fallback;
         var fam = Family(type == "A220" ? "BCS3" : type);
-        // AIG first, then FSLTL, at each of the close matches; the loose ones (another type, another airline) AIG only.
-        var tiers = new Func<Model, bool>[]
+        var size = Size(type == "A220" ? "BCS3" : type);
+        var tiers = new List<Func<Model, bool>>();
+        var whos = new[] { airline, brand }.Where(x => x.Length > 0).Distinct().ToList();
+        foreach (var who in whos)
         {
-            m => !m.Fsltl && m.Airline == airline && m.Type == type,
-            m => !m.Fsltl && m.Airline == airline && Family(m.Type) == fam,
-            m => m.Fsltl && m.Airline == airline && m.Type == type,
-            m => m.Fsltl && m.Airline == airline && Family(m.Type) == fam,
-            m => !m.Fsltl && m.Airline == airline,
-            m => !m.Fsltl && Family(m.Type) == fam,
-            m => !m.Fsltl,
-            _ => true,
-        };
+            tiers.Add(m => !m.Fsltl && m.Airline == who && m.Type == type);
+            tiers.Add(m => !m.Fsltl && m.Airline == who && Family(m.Type) == fam);
+            tiers.Add(m => m.Fsltl && m.Airline == who && m.Type == type);
+            tiers.Add(m => m.Fsltl && m.Airline == who && Family(m.Type) == fam);
+        }
+        foreach (var who in whos)
+        {
+            tiers.Add(m => !m.Fsltl && m.Airline == who && Size(m.Type) == size);
+            tiers.Add(m => m.Fsltl && m.Airline == who && Size(m.Type) == size);
+        }
+        tiers.Add(m => !m.Fsltl && m.Type == type);
+        tiers.Add(m => !m.Fsltl && Family(m.Type) == fam);
+        tiers.Add(m => m.Fsltl && Family(m.Type) == fam);
+        tiers.Add(m => !m.Fsltl);
+        tiers.Add(_ => true);
         foreach (var t in tiers)
         {
             var hits = Models.Where(t).ToList();
@@ -398,9 +433,13 @@ internal sealed class TrafficRenderer : IAsyncDisposable
     {
         var t = o.Latest;
         // A scheduled flight names its exact model; use it if it's installed.
-        var title = t.Model.Length > 0 && _catalog.Models.Any(m => m.Title == t.Model) ? t.Model : _catalog.Pick(t.Airline, t.Type, t.Id.GetHashCode());
+        var title = t.Model.Length > 0 && _catalog.Models.Any(m => m.Title == t.Model) ? t.Model : _catalog.Pick(t.Airline, t.Type, t.Id.GetHashCode(), t.Brand ?? "");
         o.Title = title;
-        Log.Write($"Traffic: creating {t.Callsign} ({t.Type}) as \"{title}\"");
+        var pickedM = _catalog.Models.FirstOrDefault(m => m.Title == title);
+        var why = pickedM is null || title == t.Model ? "" : pickedM.Airline == t.Airline && pickedM.Type == t.Type ? ""
+            : pickedM.Airline == t.Airline || pickedM.Airline == (t.Brand ?? "") ? $" — no {t.Airline} {t.Type} installed; {pickedM.Airline} colours on a {pickedM.Type}"
+            : $" — no {t.Airline}{(string.IsNullOrEmpty(t.Brand) ? "" : "/" + t.Brand)} livery of a {t.Type} or its size installed; {pickedM.Airline}'s";
+        Log.Write($"Traffic: creating {t.Callsign} ({t.Type}) as \"{title}\"{why}");
         try
         {
             await _sc.AICreateNonATCAircraftAsync(title, t.Callsign.Length > 12 ? t.Callsign[..12] : t.Callsign, t.Lat, t.Lon, t.AltFt,

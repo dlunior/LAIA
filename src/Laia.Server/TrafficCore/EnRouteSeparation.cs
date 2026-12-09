@@ -34,6 +34,9 @@ public sealed class EnRouteSeparation
 
     private readonly Dictionary<string, State> _st = new();
     public int Limits { get; private set; }
+    /// <summary>The last Update's size and time (ms): flights, projecting them 5 minutes ahead, the pairs scan, the
+    /// solving (levels, vectors, speeds) — to find what the whole-sky stalls are (8 Dec: ~2 s every 10 s at times).</summary>
+    public (int n, double projMs, double pairsMs, double solveMs) LastTiming { get; private set; }
 
     /// <summary>The flight's altitude as drawn: its schedule's, unless separation changed it.</summary>
     public double Alt(NetLeg l, double clock, double baseAlt) => _st.TryGetValue(l.Id, out var s) ? s.AltAt(clock) : baseAlt;
@@ -81,6 +84,7 @@ public sealed class EnRouteSeparation
     public List<Event> Update(double clock, double lat0, double lon0, IReadOnlyList<NetLeg> legs, IReadOnlyList<Obstacle> obstacles, bool prune = true)
     {
         var events = new List<Event>();
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         var nm = Geo2.MPerNm;
         var live = legs.Select(l => l.Id).ToHashSet();
         if (prune) foreach (var k in _st.Keys.Where(k => !live.Contains(k)).ToList()) _st.Remove(k);
@@ -161,6 +165,7 @@ public sealed class EnRouteSeparation
             return true;
         }
 
+        var tProj = sw.Elapsed.TotalMilliseconds;
         // 1. Two whole-sky flights level at the same level going the same way, one catching the other up.
         var idx = new Dictionary<string, int>();
         for (var i = 0; i < n; i++) if (ok[i]) idx[legs[i].Id] = i;
@@ -205,6 +210,7 @@ public sealed class EnRouteSeparation
                 }
                 else _trail.Remove((legs[L].Id, legs[F].Id));   // speed isn't enough (any more): a level or a vector
             }
+        var tPairs = sw.Elapsed.TotalMilliseconds;
         for (var i = 0; i < n; i++)
         {
             if (!ok[i]) continue;
@@ -370,6 +376,7 @@ public sealed class EnRouteSeparation
             if (!limited) { s.Side = null; s.SideUp = null; }
             if (!limited && Math.Abs(shown - baseNow) < 20) _st.Remove(leg.Id);
         }
+        LastTiming = (n, tProj, tPairs - tProj, sw.Elapsed.TotalMilliseconds - tPairs);
         // The speeds for the next interval; logged when one starts or changes by 10 kt or more.
         for (var i = 0; i < n; i++)
         {

@@ -339,6 +339,31 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
     /// somewhere else): its leg's timing moved so that it is there now. Returns how far off the best fit is (nm), or
     /// null when the whole sky hasn't that flight.
     /// </summary>
+    /// <summary>How far the whole sky's flight of this callsign from this airport would be from here at its best fit
+    /// (nm), without changing anything; null when the whole sky hasn't it.</summary>
+    public double? FitNm(string callsign, string dep, double lat, double lon, double weekMin)
+    {
+        lock (_gate)
+        {
+            double? best = null;
+            foreach (var l in _legs)
+            {
+                if (!l.Located || l.Callsign != callsign || !l.Dep.Equals(dep, StringComparison.OrdinalIgnoreCase)) continue;
+                var keep = l.AdoptMin; var keepClock = l.AdoptClock;
+                l.AdoptClock = double.NaN;
+                for (var lag = -360.0; lag <= 360; lag += 1)
+                {
+                    l.AdoptMin = lag;
+                    if (NetworkModel.At(l, weekMin) is not { } p) continue;
+                    var d = Geo2.DistanceNm(lat, lon, p.Lat, p.Lon);
+                    if (best is null || d < best) best = d;
+                }
+                l.AdoptMin = keep; l.AdoptClock = keepClock;
+            }
+            return best;
+        }
+    }
+
     public double? Adopt(string callsign, string dep, double lat, double lon, double weekMin, double altFt = double.NaN)
     {
         lock (_gate)

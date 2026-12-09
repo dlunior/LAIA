@@ -236,19 +236,41 @@ public sealed class FileLoggerProvider(string path) : ILoggerProvider
     public ILogger CreateLogger(string categoryName) => new FileLogger(this, categoryName);
     public void Dispose() { }
 
-    internal void Write(string line)
+    /// <summary>
+    /// Writes a line: to server.log (the rolling copy, 5 MB) and to the day's own file, logs\server-YYYY-MM-DD.log —
+    /// or, for the overnight learning (user, 8 Dec: "B"), learning.log and learning-YYYY-MM-DD.log. The server is the only
+    /// writer of these day files; LAIA Sim copies them by byte position (8 Dec: its own day file, built by matching the
+    /// last line it had, re-appended the whole 3 MB copy whenever that line wasn't found — the day's log held most of
+    /// the day twice, starting mid-line). Day files are kept 8 days.
+    /// </summary>
+    internal void Write(string line, string category = "")
     {
         lock (_gate)
         {
             try
             {
-                var fi = new FileInfo(path);
-                if (fi.Exists && fi.Length > 5_000_000) File.Move(path, path + ".old", true);
-                File.AppendAllText(path, line + Environment.NewLine);
+                var learning = category == "LearningService";
+                var dir = Path.GetDirectoryName(path)!;
+                var roll = learning ? Path.Combine(dir, "learning.log") : path;
+                var fi = new FileInfo(roll);
+                if (fi.Exists && fi.Length > 5_000_000) File.Move(roll, roll + ".old", true);
+                File.AppendAllText(roll, line + Environment.NewLine);
+                var day = DayFile(dir, learning ? "learning" : "server", DateTime.Now);
+                File.AppendAllText(day, line + Environment.NewLine);
+                if (DateTime.Now.Date != _prunedOn)
+                {
+                    _prunedOn = DateTime.Now.Date;
+                    foreach (var old in Directory.GetFiles(dir, "*-????-??-??.log").Where(f => File.GetLastWriteTime(f) < DateTime.Now.AddDays(-8)))
+                        try { File.Delete(old); } catch { }
+                }
             }
             catch { }
         }
     }
+    private DateTime _prunedOn;
+
+    /// <summary>The day file of a log ("server" or "learning").</summary>
+    public static string DayFile(string dir, string name, DateTime day) => Path.Combine(dir, $"{name}-{day:yyyy-MM-dd}.log");
 
     private sealed class FileLogger(FileLoggerProvider owner, string category) : ILogger
     {
@@ -260,7 +282,7 @@ public sealed class FileLoggerProvider(string path) : ILoggerProvider
             var cat = category.Split('.').Last();
             var line = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {logLevel.ToString()[..4].ToUpper()} {cat}: {formatter(state, exception)}";
             if (exception is not null) line += Environment.NewLine + exception;
-            owner.Write(line);
+            owner.Write(line, cat);
         }
     }
 }
