@@ -2431,7 +2431,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     private static void LimitIntercept(Flight f, List<V2> pts, RunwayEnd? rwy)
     {
-        if (rwy is null || !(f.Route.Contains("vectors") || f.BreakOffs > 0 || f.GoAroundCount > 0)) return;
+        if (!ExperimentSize || rwy is null || !(f.Route.Contains("vectors") || f.BreakOffs > 0 || f.GoAroundCount > 0)) return;
         var nm = Geo2.MPerNm;
         bool OnFinal(V2 q) => Math.Abs(rwy.Offset(q)) < 0.3 * nm && rwy.Along(q) < -0.5 * nm;
         for (var i = 1; i < pts.Count; i++)
@@ -6706,7 +6706,7 @@ public sealed partial class TrafficWorld
         var sh = shape ?? VectorShape.Default;
         // The intercept a controller gives (7110.65 5-9-2; user, 8 Dec): at most 30°, 20° within 2 nm of the approach
         // gate (at least 5 nm out, so joins inside 7 nm).
-        sh = sh with { InterceptDeg = Math.Min(sh.InterceptDeg, sh.JoinNm < 7 ? 20 : 30) };
+        if (ExperimentSize) sh = sh with { InterceptDeg = Math.Min(sh.InterceptDeg, sh.JoinNm < 7 ? 20 : 30) };
         var JoinNm = sh.JoinNm;
         var nm = Geo2.MPerNm;
         var dir = rwy.Dir;
