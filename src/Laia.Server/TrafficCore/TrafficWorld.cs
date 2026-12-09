@@ -2431,7 +2431,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     private static void LimitIntercept(Flight f, List<V2> pts, RunwayEnd? rwy)
     {
-        if (!ExperimentSize || rwy is null || !(f.Route.Contains("vectors") || f.BreakOffs > 0 || f.GoAroundCount > 0)) return;
+        if (rwy is null || !(f.Route.Contains("vectors") || f.BreakOffs > 0 || f.GoAroundCount > 0)) return;
         var nm = Geo2.MPerNm;
         bool OnFinal(V2 q) => Math.Abs(rwy.Offset(q)) < 0.3 * nm && rwy.Along(q) < -0.5 * nm;
         for (var i = 1; i < pts.Count; i++)
@@ -4877,7 +4877,6 @@ public sealed partial class TrafficWorld
     /// <summary>An air route with corners sized for the speed flown there (25° bank).</summary>
     /// <param name="from">The aircraft it's for, when it's already flying: the new path begins with the turn it can
     /// fly from the way it's going now, at its speed (25° of bank) — never a swing round on the spot.</param>
-    internal static bool ExperimentSize = false;
     private static PathGeom AirPath(List<V2> pts, Func<int, double> plannedIas, double altFt, Flight? from = null, Func<int, double>? altAt = null, double? fromDir = null)
     {
         double? startDir = null; double startR = 0;
@@ -6519,7 +6518,7 @@ public sealed partial class TrafficWorld
         var fl = FlowFor(rwy, sector);
         double P(double flowV, double rwyV) => fl is not null && !double.IsNaN(flowV) ? flowV : rwyV;
         var j25 = P(fl?.JoinP25 ?? double.NaN, a.JoinP25); var j75 = P(fl?.JoinP75 ?? double.NaN, a.JoinP75);
-        var join = fixedJoin ?? Math.Clamp(j25 + (j75 - j25) * Rng.NextDouble(), 6, fl is null ? 16 : 25);
+        var join = fixedJoin ?? Math.Clamp(j25 + (j75 - j25) * Rng.NextDouble(), 7, fl is null ? 16 : 25);
         var baseNm = P(fl?.BaseNm ?? double.NaN, a.BaseNm);
         var bas = double.IsNaN(baseNm) ? join + 3 : Math.Clamp(baseNm, join + 1.5, join + 10);
         var dwNm = P(fl?.DownwindNm ?? double.NaN, a.DownwindNm);
@@ -6602,11 +6601,13 @@ public sealed partial class TrafficWorld
             if (ap.Count > 0) Add(sp, sp.Count, "", an, ap, "charted", double.NaN);
         }
         // 2. Off the STAR after one of its points (or straight from where it is), vectors to the final.
-        var joins = new List<double> { 6, 8, 10, 13, 16, 20, 25 };
+        // Joined at least 2 nm outside the approach gate (7110.65 5-9-1: the gate is at least 5 nm out), so the intercept
+        // can be the usual 30° (20° only within 2 nm of the gate).
+        var joins = new List<double> { 7, 8, 10, 13, 16, 20, 25 };
         if (Learned?.Arrivals.TryGetValue(rwy.Ident, out var la) == true && !double.IsNaN(la!.JoinP50))
             joins.AddRange(new[] { la.JoinP25, la.JoinP50, la.JoinP75 }.Where(j => j is >= 4 and <= 30));
         if (FlowFor(rwy, _flowSector) is { } fl0 && !double.IsNaN(fl0.JoinP50)) joins.AddRange(new[] { fl0.JoinP25, fl0.JoinP50, fl0.JoinP75 }.Where(j => j is >= 4 and <= 30));
-        joins = joins.Select(j => Math.Round(j * 2) / 2).Distinct().OrderBy(j => j).ToList();
+        joins = joins.Select(j => Math.Max(7, Math.Round(j * 2) / 2)).Distinct().OrderBy(j => j).ToList();
         // Turn-off points: every point of the STAR, and along its longer legs every 5 nm — wherever it is (no distance
         // limit: 7 Dec, UAL2298 at 117 nm out had no candidates under the old 60 nm one) — and straight from where it is.
         var offs = new List<(List<AirPoint> star, V2 from, string note)>();
@@ -6706,7 +6707,7 @@ public sealed partial class TrafficWorld
         var sh = shape ?? VectorShape.Default;
         // The intercept a controller gives (7110.65 5-9-2; user, 8 Dec): at most 30°, 20° within 2 nm of the approach
         // gate (at least 5 nm out, so joins inside 7 nm).
-        if (ExperimentSize) sh = sh with { InterceptDeg = Math.Min(sh.InterceptDeg, sh.JoinNm < 7 ? 20 : 30) };
+        sh = sh with { InterceptDeg = Math.Min(sh.InterceptDeg, sh.JoinNm < 7 ? 20 : 30) };
         var JoinNm = sh.JoinNm;
         var nm = Geo2.MPerNm;
         var dir = rwy.Dir;
@@ -7159,7 +7160,7 @@ public sealed partial class TrafficWorld
         List<V2> pts = first;
         var joinB = Math.Max(sh0.JoinNm, outNm + 3);
         var ktB = Math.Max(170, Math.Min(f.Ias, 230));
-        foreach (var extra in ExperimentSize ? new[] { 0.0, 3, 6, 9, 12, 15 } : new[] { 0.0 })
+        foreach (var extra in new[] { 0.0, 3, 6, 9, 12, 15 })
         {
             var jB = joinB + extra;
             var shB = sh0 with { JoinNm = jB, BaseNm = Math.Max(sh0.BaseNm, jB + Math.Max(2, sh0.BaseNm - sh0.JoinNm)) };
@@ -7972,7 +7973,7 @@ public sealed partial class TrafficWorld
             {
                 // A smaller dogleg may stay inside (user, 8 Dec: close in — slow down, extend the downwind, a dogleg
                 // inside the cone, and only then break off): down to 40% of the time wanted, in steps.
-                if (ExperimentSize && smaller < 2 && addSec > 40) return Vector(f, addSec * 0.65, why, rejoinNm, maxOffDeg, smaller + 1);
+                if (smaller < 2 && addSec > 40) return Vector(f, addSec * 0.65, why, rejoinNm, maxOffDeg, smaller + 1);
                 if (f.RefusedNote != "cone") { f.RefusedNote = "cone"; Log($"{f.Callsign}: no vectors for spacing — the dogleg would leave the real cone; speed and the way in take the delay"); }
                 f.LastVector = Time;
                 return false;
