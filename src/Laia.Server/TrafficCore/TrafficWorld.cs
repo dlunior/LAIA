@@ -4877,6 +4877,7 @@ public sealed partial class TrafficWorld
     /// <summary>An air route with corners sized for the speed flown there (25° bank).</summary>
     /// <param name="from">The aircraft it's for, when it's already flying: the new path begins with the turn it can
     /// fly from the way it's going now, at its speed (25° of bank) — never a swing round on the spot.</param>
+    internal static bool ExperimentSize = false;
     private static PathGeom AirPath(List<V2> pts, Func<int, double> plannedIas, double altFt, Flight? from = null, Func<int, double>? altAt = null, double? fromDir = null)
     {
         double? startDir = null; double startR = 0;
@@ -4898,7 +4899,7 @@ public sealed partial class TrafficWorld
         {
             var ias = plannedIas(i);
             if (ias <= 1) return 30;
-            if (i < cum.Length && cum[i] < soonM) ias = Math.Max(ias, nowIas);
+            if (i < cum.Length && cum[i] < soonM && ExperimentSize) ias = Math.Max(ias, nowIas);
             var v = Wind.Tas(ias, altAt?.Invoke(i) ?? altFt) * Kt;
             return Math.Max(600, v * v / (G * Math.Tan(25 * Math.PI / 180)));
         }, G * Math.Tan(25 * Math.PI / 180), startDir: startDir, startRadius: startR, flyBy: true);
