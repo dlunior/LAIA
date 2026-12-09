@@ -7111,7 +7111,6 @@ public sealed partial class TrafficWorld
         var thrIndex = bestPts.Count;
         bestPts.Add(best.Threshold); bestPts.Add(best.FarEnd);
         f.Rwy = best; f.Fan = null; f.FanKey = null;
-        LimitIntercept(f, bestPts, f.Rwy);
         f.Path = AirPath(bestPts, i => i >= thrIndex ? 1 : 200, f.AltFt, from: f);
         f.ThrS = f.Path.PointS[thrIndex];
         f.S = 0;
@@ -7191,7 +7190,6 @@ public sealed partial class TrafficWorld
         var thrIndex = pts.Count;
         pts.Add(rwy.Threshold);
         pts.Add(rwy.FarEnd);
-        LimitIntercept(f, pts, f.Rwy);
         f.Path = AirPath(pts, i => i >= thrIndex ? 1 : 200, f.AltFt, from: f);
         f.ThrS = f.Path.PointS[thrIndex];
         f.S = 0;
@@ -7234,7 +7232,6 @@ public sealed partial class TrafficWorld
         var pts = new List<V2> { p };
         pts.AddRange(f.Path!.Points);
         var thrIndex = pts.Count - 2;
-        LimitIntercept(f, pts, f.Rwy);
         f.Path = AirPath(pts, i => i >= thrIndex ? 1 : 180, 3000, from: f, fromDir: dirNow);
         f.ThrS = f.Path.PointS[thrIndex];
         f.S = 0;
@@ -7991,7 +7988,6 @@ public sealed partial class TrafficWorld
             f.LastVector = Time;
             return false;
         }
-        LimitIntercept(f, pts, f.Rwy);
         f.Path = AirPath(pts, i => i >= thrIndex ? 1 : i <= rjIdx ? f.Ias : 180, f.AltFt, from: f);
         f.ThrS = f.Path.PointS[thrIndex];
         var at = f.Path.PointS[rjIdx];
@@ -8152,7 +8148,6 @@ public sealed partial class TrafficWorld
         var oldAlt = f.AltLimits.Where(c => c.S > oldS).ToList();
         var oldChecks = f.Checks.Where(c => c.S > oldS).ToList();
         var oldFixes = f.Fixes.Where(c => c.S > oldS).ToList();
-        LimitIntercept(f, pts, f.Rwy);
         f.Path = AirPath(pts, i => i >= thrIndex ? 1 : i == 0 ? Math.Max(f.Ias, 160) : 200, f.AltFt, from: f);
         var newAS = f.Path.PointS[newA];   // by the point given (the path may add or merge points of its own)
         double Map(double sOld) => sOld <= oldAS ? sOld - oldS : sOld - oldAS + newAS;
@@ -8299,7 +8294,6 @@ public sealed partial class TrafficWorld
         pts.AddRange(remaining);
         var oldLimits = f.SpeedLimits.Where(l => l.S > f.S + 300).Select(l => (off: l.S - f.S, l.Kt)).ToList();
         var thrIndex = pts.Count - 2;
-        LimitIntercept(f, pts, f.Rwy);
         f.Path = AirPath(pts, i => i >= thrIndex ? 1 : i <= 8 ? f.Ias : 180, f.AltFt, from: f);
         f.ThrS = f.Path.PointS[thrIndex];
         var added = f.Path.PointS[Math.Min(8, f.Path.PointS.Length - 1)];
@@ -8347,7 +8341,6 @@ public sealed partial class TrafficWorld
         var oldLimits = f.SpeedLimits.Where(l => l.S > f.S).Select(l => (off: l.S - f.S, l.Kt)).ToList();
         pts.AddRange(remaining);
         var thrIndex = pts.Count - 2;
-        LimitIntercept(f, pts, f.Rwy);
         f.Path = AirPath(pts, i => i >= thrIndex ? 1 : i < holdCount ? holdKt : 180, f.AltFt, from: f);
         f.ThrS = f.Path.PointS[thrIndex];
         // The procedure's speed limits move with the route (they come after the hold now).
