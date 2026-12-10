@@ -145,9 +145,10 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     /// <summary>Every airport, neighbour, destination-ahead and leftover copy stopped at once: traffic is off.</summary>
     private void Shutdown(string why)
     {
+        // The control page's test buttons work with traffic off too (a test departure or arrival is asked for by hand).
         var n = 0;
-        foreach (var w in Worlds().ToList()) { foreach (var f in w.Flights) { if (!f.Done) n++; f.Done = true; } w.Automatic = false; }
-        _world = null; _prep = null; _ahead = null; _aheadPrep = null; _testWorld = null;
+        foreach (var w in Worlds().Where(x => x != _testWorld).ToList()) { foreach (var f in w.Flights) { if (!f.Done) n++; f.Done = true; } w.Automatic = false; }
+        _world = null; _prep = null; _ahead = null; _aheadPrep = null;
         _neighbours.Clear(); _retiring.Clear(); _neighbourFor = null;
         if (n > 0) log.LogInformation("Traffic stopped ({why}): {n} aircraft removed", why, n);
     }
@@ -1579,7 +1580,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     private void UpdateWorld(AircraftState sim)
     {
         UpdateActive(sim);
-        if (!_active) { if (Worlds().Any()) Shutdown("traffic is off"); return; }
+        if (!_active) { if (Worlds().Any(w => w != _testWorld)) Shutdown("traffic is off"); return; }
         try { UpdateWorldCore(sim); UpdateAhead(sim); } finally { UpdateNeighbours(); }
     }
 
