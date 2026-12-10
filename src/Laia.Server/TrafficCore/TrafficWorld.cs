@@ -1291,7 +1291,9 @@ public sealed partial class TrafficWorld
             }
             // (The order itself is kept from 60 flying miles in, or once in the sequence if sooner, so the approach can plan
             // its downwinds; further out it simply follows each one's predicted time.)
-            foreach (var f in g) if (f == UserArr || double.IsNaN(f.OrderKey) || !f.Frozen || !(f.InSeq || f.Path is null || (f.ThrS - f.S) / Geo2.MPerNm <= 60)) f.OrderKey = f.EtaNominal + (f == UserArr ? 0 : LearnedOrderOffset(f, g.Count()));
+            // Frozen too once it's 35 minutes from landing (user, 10 Dec: the order far out kept reshuffling — "number 18",
+            // then behind you, then not — as real metering freezes its sequence about 30–40 minutes out).
+            foreach (var f in g) if (f == UserArr || double.IsNaN(f.OrderKey) || !f.Frozen || !(f.InSeq || f.Path is null || (f.ThrS - f.S) / Geo2.MPerNm <= 60 || f.EtaNominal - Time <= 2100)) f.OrderKey = f.EtaNominal + (f == UserArr ? 0 : LearnedOrderOffset(f, g.Count()));
             // One coming back round (a break-off, a go-around) goes behind every arrival nearer the runway than it — never
             // in front of one already on its way in, which would then be broken off in turn (KORD Peak, 18 Nov: AAL1974
             // broke off, then AAL2616 and UAL415 behind it, each "200+ s short" behind the one before).
@@ -1347,6 +1349,10 @@ public sealed partial class TrafficWorld
                 if (prev is not null)
                 {
                     var gapNeed = ThresholdGapNeeded(prev, f, forDepartures: false);
+                    // The user's hole is planned in full (user, 10 Dec: "that minimum 12 miles gap … between the aircraft
+                    // to follow and the aircraft after the user"): the arrival after the user is planned the same generous
+                    // gap as the user behind the one they follow (close in, it's only broken off for real spacing).
+                    if (prev == UserArr) gapNeed = Math.Max(gapNeed, UserSideGapSec);
                     if (pending > 0 && prev != UserArr && f != UserArr)
                     {
                         var occupancy = Math.Max(RunwayOccupancy(f.Rwy!, prev.P), _rotSeen.GetValueOrDefault(f.Rwy!)) + 10;
@@ -8205,18 +8211,23 @@ public sealed partial class TrafficWorld
         // ahead of them — and the user told Mach .64 to get behind it).
         var ownA = Math.Max(ahead.EtaNominal - Time, double.IsNaN(ahead.EtaSec) ? 0 : ahead.EtaSec);
         var onFinal = da < 15 && ahead.Rwy is { } ar && Math.Abs(ar.Offset(ahead.Pos)) < 0.6 * Geo2.MPerNm && ar.Along(ahead.Pos) < 0;
-        if (onFinal || da < 25) return;
-        // What it would have to lose to land the gap behind the user, and what speed can still take from it (about
-        // 2.2 s a mile beyond 20 nm: 280 → 240 kt high, 250 → 210 low) with the downwind's give (a minute).
+        // A tie goes to the user (user, 10 Dec, KEWR: RPA3662 and the user both 22 flying miles out, RPA3662 put ahead;
+        // they met turning onto the final 0.7 nm and 70 ft apart): an AI arrival that would land within 2 minutes of the
+        // user — either way — goes behind them, because only it can make the room (the user can't be told to). Not once
+        // it's established on the final well ahead (then it's simply ahead, and kept ahead below).
         var lose = meEta + ThresholdGapNeeded(me, ahead, forDepartures: false) - ownA;
-        var canLose = Math.Max(0, da - 20) * 2.2 + (ahead.Fan is { Count: >= 3 } || !double.IsNaN(ahead.BaseTurnNm) ? 60 : 0);
-        if (meEta <= ownA + 30 && du <= da + 10 && lose <= canLose && Time - ahead.BehindUserReleased > 600)
+        var tie = Math.Abs(meEta - ownA) <= 120 && !(onFinal && da < du - 3);
+        if ((tie || (meEta <= ownA + 30 && du <= da + 10)) && Time - ahead.BehindUserReleased > 120 && !onFinal)
         {
             ahead.OrderKey = me.OrderKey + 1;
             ahead.BehindUser = true;
-            Log($"{ahead.Callsign}: now behind {me.Callsign} (you) for {me.Rwy?.Ident} — {(meEta < ownA - 30 ? "you're ahead of it" : "abreast")} ({du:0} against {da:0} flying nm), it takes the {Math.Max(0, lose):0} s");
+            ahead.KeepSpeedTo5 = false;
+            Log($"{ahead.Callsign}: now behind {me.Callsign} (you) for {me.Rwy?.Ident} — {(meEta < ownA - 30 ? "you're ahead of it" : "a tie: within 2 minutes of you at the runway")} ({du:0} against {da:0} flying nm), it takes the {Math.Max(0, lose):0} s");
+            return;
         }
-        else if (ahead.Rwy is { } aRw && me.Rwy is { } mRw && aRw.Runway == mRw.Runway && Time - ahead.FanAt > 60 && Time - ahead.LastTrombone > 30)
+        KeepAheadOfUser(me, ahead, da, du, ownA, g);
+        if (onFinal || da < 25) return;
+        if (ahead.Rwy is { } aRw && me.Rwy is { } mRw && aRw.Runway == mRw.Runway && Time - ahead.FanAt > 60 && Time - ahead.LastTrombone > 30)
         {
             // You behind it and closing on it, with nobody in front of it (user, 6 Dec: "Maybe the user is behind an AI
             // traffic, and no one in front of the AI traffic, LAIA can short cut the AI traffic to make space"): it's given
@@ -8239,6 +8250,42 @@ public sealed partial class TrafficWorld
             }
         }
     }
+
+    /// <summary>
+    /// An AI arrival sequenced ahead of the user is kept ahead (user, 10 Dec: nothing kept RPA3662 ahead of the user —
+    /// spacing is only ever worked from the back, and the one behind was the user): the gap the user needs behind it
+    /// (their generous gap) is checked continuously against where both really are. Short of it, the AI is kept fast —
+    /// "maintain 170 knots to a 5-mile final" — and given no slowing; inside 3 nm of the user and closing (or the
+    /// prediction half the gap needed close in), the last resort: it's broken off like a go-around (flying the airport's
+    /// normal pattern back round) and re-sequenced behind the user.
+    /// </summary>
+    private void KeepAheadOfUser(Flight me, Flight ahead, double da, double du, double ownA, List<Flight> g)
+    {
+        if (ahead.Done || ahead.OnGround || ahead.Path is null || ahead.Phase is "flare" or "landing roll" or "go-around") return;
+        var need = Math.Max(ThresholdGapNeeded(ahead, me, forDepartures: false), UserSideGapSec);
+        var gapNow = me.EtaSec - ownA;
+        var apartNm = (ahead.Pos - me.Pos).Length / Geo2.MPerNm;
+        var vert = Math.Abs(ahead.AltFt - me.AltFt);
+        if (gapNow < need - 10 && da > 5)
+        {
+            ahead.SlowDv = 0;
+            if (!ahead.KeepSpeedTo5)
+            {
+                ahead.KeepSpeedTo5 = true;
+                Log($"{ahead.Callsign}: maintain {Math.Max(170, ahead.P.Vapp + 20):0} knots to a 5-mile final — ahead of {me.Callsign} (you), {gapNow:0} s ahead at the runway, {need:0} wanted");
+            }
+        }
+        var closing = _userApart.TryGetValue(ahead.Id, out var was) && apartNm < was.nm - 0.05 && Time - was.t < 10;
+        _userApart[ahead.Id] = (apartNm, Time);
+        var tooClose = (apartNm < 3 && vert < 1000 && closing) || (da is > 5 and < 14 && gapNow < need * 0.5);
+        if (tooClose && da > 4 && ahead.BreakOffs < 2 && Time - ahead.LastOrbit > 120)
+        {
+            BreakOff(ahead, $"too close ahead of {me.Callsign} (you): {apartNm:0.0} nm, {vert:0} ft, {Math.Max(0, gapNow):0} s ahead at the runway ({need:0} wanted)");
+            ahead.BehindUser = true;
+            ahead.OrderKey = me.OrderKey + 1;
+        }
+    }
+    private readonly Dictionary<string, (double nm, double t)> _userApart = new();
 
     private void AssignSequenceSpeed(Flight f)
     {
@@ -10215,6 +10262,19 @@ public sealed partial class TrafficWorld
     private void WatchSeparation()
     {
         var air = Flights.Where(x => !x.OnGround && !x.Done && x.Kind is "arrival" or "departure" && x.AltFt - Apt.ElevationFt > 800).ToList();
+        // The user is watched too (user, 10 Dec: RPA3662 0.7 nm and 70 ft from the user never logged): any of LAIA's
+        // aircraft within 3 nm and 1,000 ft of the user, outside the runway's last mile.
+        if (UserPos is { } up0 && !UserOnGround && UserAltFt - Apt.ElevationFt > 300)
+            foreach (var o in Flights)
+            {
+                if (o.Done || o.OnGround || o.Phase is "flare" or "landing roll" || o.Test) continue;
+                if ((o.Pos - up0).Length >= 3 * Geo2.MPerNm || Math.Abs(o.AltFt - UserAltFt) >= 1000) continue;
+                if (o.Rwy is { } orw && orw.Runway == UserArr?.Rwy?.Runway && (o.ThrS - o.S) / Geo2.MPerNm < 1) continue;
+                var key = (o.Callsign, "you");
+                if (_losSeen.TryGetValue(key, out var at0) && Time - at0 < 120) continue;
+                _losSeen[key] = Time; _losCount++;
+                Log($"SEPARATION (you): {o.Callsign} ({o.AltFt:N0} ft, {o.Phase}) and {UserCallsign} (you, {UserAltFt:N0} ft) {(o.Pos - up0).Length / Geo2.MPerNm:0.0} nm apart");
+            }
         foreach (var d in air.Where(x => x.Kind == "departure"))
             foreach (var o in air)
             {

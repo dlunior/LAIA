@@ -278,7 +278,7 @@ function detailsHtml(f) {
   if (f.dth != null) rows.splice(5, 0, ["To the runway", `${f.dth} nm`]);
   if (f.fixes && f.fixes.length) rows.splice(6, 0, ["Next fixes", f.fixes.map(x => `${x.fix} ${new Date(Date.now() + x.eta * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (${fmtEta(x.eta)})`).join(" · ")]);
   if (f.etd != null) rows.splice(6, 0, ["Takes off in", `${fmtEta(f.etd)} (${new Date(Date.now() + f.etd * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})${f.depSeq ? ` · number ${f.depSeq} for ${f.runway}` : ""}`]);
-  if (f.eta != null) rows.splice(6, 0, ["Lands in", `${fmtEta(f.eta)} (${new Date(Date.now() + f.eta * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})${f.seq ? ` · number ${f.seq} for ${f.runway}` : ""}`]);
+  if (f.eta != null) rows.splice(6, 0, ["Lands in", `${fmtEta(f.eta)} (${new Date(Date.now() + f.eta * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})${f.seq ? ` · number ${f.seq} for ${f.runway}` : f.meter ? ` · metering: about ${f.meter} min to lose` : ""}`]);
   return `<h2>${f.cs} <small>${f.airline}</small></h2>
     <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
     <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"><button id="bZoomSel">Zoom to it</button>${f.user ? "" : `<button id="bRemove" title="Take this aircraft out of the sim (for one that's stuck)">Remove</button>`}<button id="bClose">Close</button></div>`;
@@ -544,7 +544,7 @@ function renderList() {
   $("count").textContent = `(${fl.length} moving, ${(data?.flights || []).length - fl.length} parked)`;
   const html = fl.map(f => `<div class="row${f.id === selected ? " on" : ""}" data-id="${f.id}">
       <i class="sw" style="background:${colorFor(f)}"></i><span class="cs">${f.cs}</span>
-      <span class="ph">${f.type} · ${phaseText(f)}${f.runway ? " · " + f.runway : ""}${f.eta != null ? ` · #${f.seq} in ${Math.round(f.eta / 60)}m` : ""}${f.depSeq ? ` · #${f.depSeq} for departure` : ""}${f.etd != null ? ` · off in ${Math.round(f.etd / 60)}m` : ""}</span>
+      <span class="ph">${f.type} · ${phaseText(f)}${f.runway ? " · " + f.runway : ""}${f.eta != null ? (f.seq ? ` · #${f.seq} in ${Math.round(f.eta / 60)}m` : ` · lands in ${Math.round(f.eta / 60)}m${f.meter ? `, ${f.meter} min to lose` : ""}`) : ""}${f.depSeq ? ` · #${f.depSeq} for departure` : ""}${f.etd != null ? ` · off in ${Math.round(f.etd / 60)}m` : ""}</span>
       <span class="num">${f.ground ? f.gs + " kt" : Math.round(f.alt / 100).toString().padStart(3, "0")}</span></div>`).join("");
   if (html === lastListHtml) return;   // unchanged: the page isn't rebuilt
   lastListHtml = html;

@@ -1063,7 +1063,10 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                         hdg = Math.Round(f.Heading), drawn, ground = f.OnGround, runway = f.Rwy?.Ident, route = f.Route, gate = f.Spot?.Label,
                         other = f.Other, reg = f.Reg, wake = f.Wake.ToString(), title = f.Title,
                         eta = f.Kind == "arrival" && !f.OnGround && !double.IsNaN(f.EtaSec) ? Math.Round(Math.Max(0, f.EtaSec - (wd.Time - f.EtaAt))) : (double?)null,
-                        seq = f.Kind == "arrival" && !f.OnGround ? f.Seq : 0,
+                        // A landing number only in the landing sequence (~40 nm / 8,000 ft); before it, metering (user,
+                        // 10 Dec: far-out aircraft showed a landing number long before the sequence).
+                        seq = f.Kind == "arrival" && !f.OnGround && f.InSeq ? f.Seq : 0,
+                        meter = f.Kind == "arrival" && !f.OnGround && !f.InSeq && f.Delay > 30 ? Math.Round(f.Delay / 60, 1) : (double?)null,
                         depSeq = f.Kind == "departure" && f.OnGround ? f.DepSeq : 0,
                         mgr = f.Kind == "arrival" && !f.OnGround && f.Mgr.Length > 0 ? f.Mgr : null,
                         slotdev = f.Kind == "arrival" && !f.OnGround && !double.IsNaN(f.SlotDev) ? Math.Round(f.SlotDev) : (double?)null,

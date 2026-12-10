@@ -49,9 +49,10 @@ public sealed partial class TrafficWorld
     public UserSequence? Sequence { get; private set; }
     public List<Notice> Notices { get; private set; } = new();
 
-    /// <summary>Seconds of spacing either side of the user at the threshold: about 5–6 nm at final approach speed, so the
-    /// gap between the aircraft ahead and behind is 10–12 nm (LAIA's own arrivals are spaced 5–7).</summary>
-    private const double UserSideGapSec = 140;
+    /// <summary>Seconds of spacing either side of the user at the threshold: about 6 nm at final approach speed, so the
+    /// gap between the aircraft ahead and behind is at least 12 nm (user, 10 Dec: "that minimum 12 miles gap"; LAIA's own
+    /// arrivals are spaced 5–7).</summary>
+    private const double UserSideGapSec = 155;
 
     private bool UserArriving()
     {
