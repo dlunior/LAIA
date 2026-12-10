@@ -4042,7 +4042,8 @@ public sealed partial class TrafficWorld
             // The real-data safety net (option A, 70%): the departure as built is checked against where real departures
             // this way fly (its first 25 nm); less than 70% inside, it flies the real-data path instead — the vectors
             // real departures this way fly, chosen below.
-            if (BearingTo(f.Other) ?? (pts.Count > 2 ? pts[^1].P.Bearing : (double?)null) is double sb && DepCone(rwy, sb) is { } scone)
+            var sbWant = BearingTo(f.Other) ?? (pts.Count > 2 ? pts[^1].P.Bearing : (double?)null);
+            if (sbWant is double sb && DepCone(rwy, sb) is { } scone)
             {
                 var ins = scone.Score(pts.Select(q => q.P).ToList(), 25).inside;
                 if (ins < 0.70)
