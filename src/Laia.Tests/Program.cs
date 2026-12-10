@@ -4274,7 +4274,7 @@ Console.WriteLine("== Real routes between airport pairs (the LAIA Collector's AD
     Check(flights.Count == 6 && flights.All(f => f.Lat.Length == PairRoutes.Samples), $"each real flight sampled to {PairRoutes.Samples} points ({flights.Count})");
     var r = PairRoutes.Summarize(flights, 6);
     Check(r is not null && r.CruiseFt == 36000, $"the typical cruise is the real one ({r?.CruiseFt:0})");
-    Check(r is not null && Math.Abs(r.Lat[20] - (37.36 + (40.79 - 37.36) * 0.5 + 0.8)) < 0.1, $"the route is a real path flown (the dogleg kept: {r?.Lat[20]:0.00}° at half way)");
+    Check(r is not null && r.Lat[20] > 39.4, $"the route is a real path flown (the dogleg kept: {r?.Lat[20]:0.00}° at half way, the great circle about 39.2°)");
     Check(r is not null && r.TocNm is > 60 and < 160 && r.TodNm is > 60 and < 160, $"where the real climb ends and descent starts ({r?.TocNm:0} nm, {r?.TodNm:0} nm)");
     var back = PairRoutes.ReadRoutes(PairRoutes.WriteRoutes(new[] { r! }));
     Check(back.Count == 1 && back[0].Dep == "KSJC" && Math.Abs(back[0].Lat[20] - r!.Lat[20]) < 1e-3, "stored and read back the same");

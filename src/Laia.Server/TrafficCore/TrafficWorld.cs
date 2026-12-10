@@ -6777,18 +6777,45 @@ public sealed partial class TrafficWorld
             var along = -rwy.Along(p) / nm;
             if (step > 0 && along is >= 7 and <= 14 && Math.Abs(rwy.Offset(p)) < 0.3 * nm && Math.Abs(Geo2.Diff(h, rwy.Heading)) < 20)
                 return Simplify(new[] { from }.Concat(trail).ToList(), 0.3 * nm).Skip(1).ToList();
+            // Near the final (within 4 nm of it, 8–20 nm out): joined with a 30° (or 20°) intercept where real arrivals
+            // fly that way, the join 7–16 nm out.
+            var o = rwy.Offset(p);
+            if (step > 0 && Math.Abs(o) < 4 * nm && along is >= 8 and <= 20 && Math.Abs(Geo2.Diff(h, rwy.Heading)) <= 100 && Math.Abs(o) >= 0.3 * nm)
+                foreach (var ic in new[] { 30.0, 20.0 })
+                {
+                    var jo = along - Math.Abs(o) / Math.Tan(ic * Math.PI / 180) / nm;
+                    if (jo is < 7 or > 16) continue;
+                    var jp = rwy.Threshold - rwy.Dir * (jo * nm);
+                    var seg = jp - p; var sh = seg.Bearing;
+                    if (Math.Abs(Geo2.Diff(h, sh)) > 90) continue;
+                    if (cone.Support(p + seg * 0.5, sh) < cone.MinSupport || cone.Support(jp, rwy.Heading) < cone.MinSupport) continue;
+                    var res = Simplify(new[] { from }.Concat(trail).ToList(), 0.3 * nm).Skip(1).ToList();
+                    res.Add(jp);
+                    return res;
+                }
             var d0 = (p - rwy.Threshold).Length;
             var bs = double.MinValue; var bh = h; var bq = p; var bIn = false;
+            bool Allowed(V2 q, double hh) =>
+                !((q - rwy.Threshold).Length < 14 * nm && -rwy.Along(q) > 0 && Math.Abs(Geo2.Diff(hh, rwy.Heading)) > 30 && Math.Abs(rwy.Offset(q)) < 0.5 * nm)
+                && !(-rwy.Along(q) < 6 * nm && Math.Abs(rwy.Offset(q)) > 0.3 * nm);
             for (var dh = -60; dh <= 60; dh += 10)
             {
                 var hh = Geo2.Norm(h + dh);
                 var q = p + V2.FromBearing(hh, 2 * nm);
                 // Closer than 14 nm: the final is where it has to end up (no more than 30° onto it).
-                if ((q - rwy.Threshold).Length < 14 * nm && -rwy.Along(q) > 0 && Math.Abs(Geo2.Diff(hh, rwy.Heading)) > 30 && Math.Abs(rwy.Offset(q)) < 0.5 * nm) continue;
-                if (-rwy.Along(q) < 6 * nm && Math.Abs(rwy.Offset(q)) > 0.3 * nm) continue;
+                if (!Allowed(q, hh)) continue;
                 var sup = cone.Support(q, hh);
+                // One step ahead too, so it doesn't follow real traffic into a dead end (past where they turned).
+                var ahead = 0;
+                if (sup >= cone.MinSupport)
+                    for (var dh2 = -60; dh2 <= 60; dh2 += 20)
+                    {
+                        var h2 = Geo2.Norm(hh + dh2); var q2 = q + V2.FromBearing(h2, 2 * nm);
+                        if (Allowed(q2, h2)) ahead = Math.Max(ahead, cone.Support(q2, h2));
+                    }
                 var progress = (d0 - (q - rwy.Threshold).Length) / (2 * nm);
-                var sc = sup / (double)Math.Max(1, cone.N) + 0.04 * progress - 0.001 * Math.Abs(dh);
+                var n0 = (double)Math.Max(1, cone.N);
+                var sc = sup / n0 + 0.5 * ahead / n0 + 0.04 * progress - 0.001 * Math.Abs(dh);
                 if (sc > bs) { bs = sc; bh = hh; bq = q; bIn = sup >= cone.MinSupport; }
             }
             if (!bIn) { outNm += 2; if (outNm > 3) return null; } else outNm = 0;
