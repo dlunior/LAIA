@@ -1638,8 +1638,72 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     {
         var close = network.BusyAirportsNear(apt.Data.Lat, apt.Data.Lon, 30, 14, apt.Icao);
         var rest = family.Count > 0 ? network.BusyAmong(family, 14) : network.BusyAirportsNear(apt.Data.Lat, apt.Data.Lon, 40, 14, apt.Icao);
-        return close.Concat(rest).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Where(i => !i.Equals(apt.Icao, StringComparison.OrdinalIgnoreCase)).Take(6).ToList();
+        var fallback = close.Concat(rest).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(i => !i.Equals(apt.Icao, StringComparison.OrdinalIgnoreCase)).ToList();
+        // Chosen from real traffic first (user, 10 Dec): the fields whose real arrivals and departures, below 10,000 ft,
+        // come within about 10 nm of this airport's at overlapping heights — busiest interaction first, up to six. The FAA
+        // approach-control records and the distance are only the fallback, for fields not learned yet (asked for now).
+        var cands = network.BusyAirportsNear(apt.Data.Lat, apt.Data.Lon, 60, 14, apt.Icao).Concat(fallback)
+            .Distinct(StringComparer.OrdinalIgnoreCase).Where(i => !i.Equals(apt.Icao, StringComparison.OrdinalIgnoreCase)).ToList();
+        var rank = InteractionRank(apt.Icao, cands);
+        if (rank is null) return fallback.Take(6).ToList();
+        var chosen = rank.Where(r => r.tracks >= 20 && r.share >= 0.03).OrderByDescending(r => r.tracks).Select(r => r.icao).Take(6).ToList();
+        var unknown = rank.Where(r => r.tracks < 0).Select(r => r.icao).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var i in fallback) if (chosen.Count < 6 && unknown.Contains(i) && !chosen.Contains(i)) chosen.Add(i);
+        var sig = string.Join("; ", rank.OrderByDescending(r => r.tracks).Select(r => r.tracks < 0
+            ? $"{r.icao} not learned yet{(chosen.Contains(r.icao) ? " — a neighbour from the FAA records/distance (fallback)" : "")}"
+            : $"{r.icao} {r.tracks} real flights near yours ({r.share:0%} of its own){(chosen.Contains(r.icao) ? " — neighbour" : r.tracks < 20 || r.share < 0.03 ? " — too few" : " — more than 6 busier")}"));
+        if (sig != _interactionSaid.GetValueOrDefault(apt.Icao)) { _interactionSaid[apt.Icao] = sig; log.LogInformation("{icao} neighbours from real traffic (arrivals and departures below 10,000 ft within 10 nm of yours, at overlapping heights): {why}", apt.Icao, sig); }
+        var learn = unknown.Where(i => history.ProfileFile(i) is null).Select(i => airports.Model(i)).Where(m => m is not null).Select(m => m!).Take(3).ToList();
+        if (learn.Count > 0) history.Want(learn);
+        return chosen;
+    }
+
+    private readonly Dictionary<string, string> _interactionSaid = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (string key, List<(string icao, int tracks, double share)> rank)> _interaction = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _interactionBusy = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>How much each candidate's real traffic mixes with this airport's (worked out in the background; null until
+    /// it's ready). tracks −1: that field isn't learned yet.</summary>
+    private List<(string icao, int tracks, double share)>? InteractionRank(string icao, List<string> cands)
+    {
+        var key = string.Join(",", cands.OrderBy(x => x)) + "|" + string.Join(",", cands.Select(c => history.ProfileFile(c) is { } pf ? File.GetLastWriteTimeUtc(pf).Ticks.ToString() : "0"));
+        lock (_interaction)
+        {
+            if (_interaction.TryGetValue(icao, out var hit) && hit.key == key) return hit.rank;
+            if (!_interactionBusy.Add(icao)) return _interaction.TryGetValue(icao, out var old) ? old.rank : null;
+        }
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                var res = new List<(string, int, double)>();
+                if (history.Profile(icao) is not { } main) return;
+                // This airport's airspace below 10,000 ft: 2-nm cells and 2,000-ft bands, grown by 10 nm and one band.
+                const double cellNm = 2;
+                (int, int, int) Cell(double lat, double lon, double alt) => ((int)Math.Floor(lat * 60 / cellNm), (int)Math.Floor(lon * 60 * Math.Cos(lat * Math.PI / 180) / cellNm), (int)Math.Floor(alt / 2000));
+                var own = new HashSet<(int, int, int)>();
+                foreach (var smp in main.Samples) foreach (var q in smp.Points) if (q.Length >= 3 && q[2] > 0 && q[2] < 10000) own.Add(Cell(q[0], q[1], q[2]));
+                var grown = new HashSet<(int, int, int)>();
+                foreach (var (x, y, z) in own) for (var dx = -5; dx <= 5; dx++) for (var dy = -5; dy <= 5; dy++) for (var dz = -1; dz <= 1; dz++) grown.Add((x + dx, y + dy, z + dz));
+                foreach (var c in cands)
+                {
+                    if (!history.Current(c) || history.Profile(c) is not { } p) { res.Add((c, -1, 0)); continue; }
+                    var n = 0; var all = 0;
+                    foreach (var smp in p.Samples)
+                    {
+                        all++;
+                        if (smp.Points.Any(q => q.Length >= 3 && q[2] > 0 && q[2] < 10000 && grown.Contains(Cell(q[0], q[1], q[2])))) n++;
+                    }
+                    res.Add((c, n, all == 0 ? 0 : n / (double)all));
+                }
+                lock (_interaction) _interaction[icao] = (key, res);
+            }
+            catch (Exception ex) { log.LogInformation("{icao}: neighbours from real traffic failed: {msg}", icao, ex.Message); }
+            finally { lock (_interaction) _interactionBusy.Remove(icao); }
+        });
+        return null;
     }
 
     private void UpdateWorld(AircraftState sim)

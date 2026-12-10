@@ -213,7 +213,7 @@ public sealed class AaupReader(ILogger log)
             var (cycle, _) = Cycle(DateTime.UtcNow);
             var dir = Path.Combine(Paths.DataDir, "aaup", cycle);
             Directory.CreateDirectory(dir);
-            var file = Path.Combine(dir, icao + ".starexpect4.txt");
+            var file = Path.Combine(dir, icao + ".starexpect5.txt");
             if (File.Exists(file))
             {
                 foreach (var l in await File.ReadAllLinesAsync(file))
@@ -247,6 +247,9 @@ public sealed class AaupReader(ILogger log)
                             .Select(x => string.Join(" ", ws.Skip(Math.Max(0, x.i - 3)).Take(10))).ToList();
                         if (hits.Count > 0) log.LogInformation("{icao} {star} chart, \"expect\" text: {hits}", icao, key, string.Join(" | ", hits));
                     }
+                    // How many it found on each chart (user, 10 Dec: reading checked per STAR).
+                    log.LogInformation("{icao} {star} chart: {n} \"expect\" restriction(s) read{what}", icao, key, found.Count,
+                        found.Count > 0 ? ": " + string.Join(", ", found.Select(StarCharts.Describe)) : "");
                     if (found.Count == 0) continue;
                     var list = exp.TryGetValue(key, out var l0) ? l0 : exp[key] = new();
                     foreach (var e in found) { list.RemoveAll(x => x.Fix == e.Fix && x.When == e.When); list.Add(e); }

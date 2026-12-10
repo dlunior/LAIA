@@ -1242,12 +1242,37 @@ public sealed partial class TrafficWorld
         foreach (var f in Flights.Where(f => f.Done && f.Spot is not null)) f.Spot = null;
         foreach (var f in _coneReplan.ToList())
         {
-            _coneReplan.Remove(f);
+            if (_coneReplanAt.TryGetValue(f, out var ra) && Time < ra) continue;
+            _coneReplan.Remove(f); _coneReplanAt.Remove(f);
             if (f.Done || f.OnGround || f.Rwy is null) continue;
+            // Every in-flight re-plan passes the planned traffic check (user, 10 Dec, KSLC: FFT1268 re-planned onto the
+            // real-data path straight into DAL1049's climb, 0.7 nm apart): the new way is kept only when it meets nobody
+            // within 3 nm and 1,000 ft over the next 4 minutes that the old way didn't meet anyway; otherwise the old way
+            // stays (logged) and it's tried again in a minute.
+            var oldMeet = PlannedMeet(f);
+            var (oPath, oS, oThr, oVia, oWays, oIn) = (f.Path, f.S, f.ThrS, f.Via, f.ConeWays, f.ConeInside);
+            var (oRoute, oStar, oApp, oRej, oDet) = (f.Route, f.StarNm, f.AppNm, f.VectorRejoinS, f.DetourSec);
+            var (oSpd, oAlt, oChk, oFix) = (f.SpeedLimits.ToList(), f.AltLimits.ToList(), f.Checks.ToList(), f.Fixes.ToList());
             f.ConeFollow = true;
-            try { BuildArrivalPath(f, null, f.Pos); Log($"{f.Callsign}: off the real cone — re-planned onto the real-data path from where it is ({f.Route})"); }
+            var built = false;
+            try { BuildArrivalPath(f, null, f.Pos); built = true; }
             catch (Exception ex) { Log($"{f.Callsign}: re-plan onto the real data failed: {ex.Message}"); }
             finally { f.ConeFollow = false; }
+            if (!built) continue;
+            var saveS = f.S; f.S = 0;
+            var meet = PlannedMeet(f);
+            static string Who(string? m) => m is null ? "" : m.Split(" in ")[0];
+            if (meet is not null && Who(meet) != Who(oldMeet) && oPath is not null)
+            {
+                f.Path = oPath; f.S = oS; f.ThrS = oThr; f.Via = oVia; f.ConeWays = oWays; f.ConeInside = oIn;
+                (f.Route, f.StarNm, f.AppNm, f.VectorRejoinS, f.DetourSec) = (oRoute, oStar, oApp, oRej, oDet);
+                (f.SpeedLimits, f.AltLimits, f.Checks, f.Fixes) = (oSpd, oAlt, oChk, oFix);
+                Log($"{f.Callsign}: re-plan onto the real-data path held — it would meet {meet}; keeps its way for now, tried again in a minute");
+                _coneReplanAt[f] = Time + 60; _coneReplan.Add(f);
+                continue;
+            }
+            f.S = saveS;
+            Log($"{f.Callsign}: off the real cone — re-planned onto the real-data path from where it is ({f.Route}){(meet is null ? "; planned traffic check clear" : "")}");
             f.S = 0; f.Frozen = false; f.EtaAt = -99;
             RefreshEta(f);
         }
@@ -1825,6 +1850,7 @@ public sealed partial class TrafficWorld
                     if (near2 is null && !SameRunway(g) && short2 <= 0)
                     {
                         Log($"{g.Callsign}: taken over from the whole sky, sequenced: starts {(g.ThrS - g.S) / Geo2.MPerNm:0} track nm out (it was {mine:0}, {(why.Length > 0 ? why : $"too close to {(near is not null ? $"{near.Callsign} ({near.Airport})" : "the traffic ahead")}")}), {g.Route} for runway {g.Rwy?.Ident}");
+                        RoomToDescend(g);
                         return g;
                     }
                     stepNm = short2 > 0 ? short2 / 12 + 1 : 0;
@@ -1836,7 +1862,31 @@ public sealed partial class TrafficWorld
             }
         }
         if (f is not null) Log($"{f.Callsign}: taken over from the whole sky {Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon):0} nm out at {np.AltFt:0} ft ({np.Phase}), {f.Route} for runway {f.Rwy?.Ident}");
+        if (f is not null) RoomToDescend(f);
         return f;
+    }
+
+    /// <summary>
+    /// Room to get down (user, 10 Dec, LGA: RPA5637 taken over 21 nm out at 7,850 ft, too high to make it, went around):
+    /// an arrival with fewer track miles left than a normal descent needs (300 ft per nm, and 2 nm level to slow) is
+    /// given a longer way in inside the real cone, as a controller would; logged.
+    /// </summary>
+    private void RoomToDescend(Flight f)
+    {
+        if (f.Rwy is not { } rwy || f.Path is null || f.Test) return;
+        var nm = Geo2.MPerNm;
+        var have = (f.ThrS - f.S) / nm;
+        var need = Math.Max(0, f.AltFt - rwy.ElevationFt) / 300 + 2;
+        if (have >= need) return;
+        var was = have;
+        f.ConeWantNm = need + 3;
+        try { BuildArrivalPath(f, null, f.Pos); } catch (Exception ex) { Log($"{f.Callsign}: a longer way in failed: {ex.Message}"); }
+        finally { f.ConeWantNm = double.NaN; }
+        f.S = 0; f.EtaAt = -99;
+        var now = f.ThrS / nm;
+        Log(now >= need
+            ? $"{f.Callsign}: too high for the miles left ({f.AltFt:0} ft, {was:0} track nm; needs about {need:0}) — given a longer way in, {now:0} track nm ({f.Route})"
+            : $"{f.Callsign}: too high for the miles left ({f.AltFt:0} ft, {was:0} track nm; needs about {need:0}) — the longest way in inside the real cone is {now:0} nm; it slows and descends as steeply as it can");
     }
 
     private double Until(int weekMin) => ((weekMin - SchedNow) % 10080 + 10080 + 5040) % 10080 - 5040;
@@ -2538,7 +2588,12 @@ public sealed partial class TrafficWorld
             sum += dh;
             // After a go-around or a break-off the way back round to the final is one circuit (about 360°): more than that is a loop.
             // A loop is a full circle: 360° the same way (a way in from the far side can turn 270–330° without one).
-            if (Math.Abs(sum) >= (f.WentAround || f.BreakOffs > 0 ? 450 : 360)) Fault("loop", $"a loop: turned {Math.Abs(sum):0}° {(sum > 0 ? "right" : "left")} within 15 minutes");
+            // Measured against what real traffic does here (user, 10 Dec, KEWR 04L: real departures to the southwest turn
+            // 291° in all, half of them, about 7 nm north and 5 nm west of the field): never flagged for turning as much as
+            // 98 in 100 real departures off this runway do (plus 30°).
+            var loopAt = f.WentAround || f.BreakOffs > 0 ? 450.0 : 360.0;
+            if (f.Kind == "departure" && f.Rwy is { } lr && ShapeReference("departure", lr) is { N: >= 30 } dref) loopAt = Math.Max(loopAt, dref.TurnP98 + 30);
+            if (Math.Abs(sum) >= loopAt) Fault("loop", $"a loop: turned {Math.Abs(sum):0}° {(sum > 0 ? "right" : "left")} within 15 minutes");
             // Crossing its own track (segments a minute or more old, within 2,000 ft).
             for (var i = 1; i < f.Flown.Count - 12; i++)
             {
@@ -3880,6 +3935,102 @@ public sealed partial class TrafficWorld
                 var po = o.Path.At(Math.Min(o.Path.Length, o.S + Math.Max(150, o.Gs) * Kt * t)).p;
                 var zo = Math.Min(o.AltFt + Math.Clamp(o.Vs, 0, 4000) * t / 60, double.IsNaN(oTop) ? double.MaxValue : oTop);
                 if ((pf - po).Length < 3 * nm && Math.Abs(zf - zo) < 1000) return o.Callsign;
+            }
+        }
+        // The planned cross-check (user, 10 Dec): this airport's arrivals and missed approaches, the neighbouring fields'
+        // traffic and the whole sky, over the same first 5 minutes. Traffic above it is passed under — the departure
+        // levels off 1,000 ft below (its climb is stopped under arrivals in flight; the real crossing height) — unless
+        // that would be lower than 2,000 ft above the field; then the take-off waits a little until it's clear.
+        bool Meets(Func<double, (V2 p, double z)> other, out double atT)
+        {
+            atT = 0;
+            for (var t = 40.0; t <= 300; t += 15)
+            {
+                var pf = At(1800 + (t - 35) * 190 * Kt);
+                var zf = rwy.ElevationFt + (t - 35) * f.P.ClimbFpm * 0.8 / 60;
+                var (po, zo) = other(t);
+                if ((pf - po).Length >= 3 * nm) continue;
+                if (zo - 1000 >= Math.Max(zf, rwy.ElevationFt + 2000) - 1) continue;   // passed under, levelled off below it
+                if (zf >= zo + 1000) continue;
+                atT = t; return true;
+            }
+            return false;
+        }
+        foreach (var o in Flights)
+        {
+            if (o == f || o.Done || o.OnGround || o.Kind != "arrival" || o.Path is null || o.Pos.Length > 30 * nm) continue;
+            if (o.Rwy?.Runway == rwy.Runway && o.Phase != "go-around") continue;   // its own runway's arrivals: the runway rules
+            var oo = o;
+            if (Meets(t => (oo.Path.At(Math.Min(oo.Path.Length, oo.S + Math.Max(120, oo.Gs) * Kt * t)).p, Math.Max(oo.Rwy?.ElevationFt ?? 0, oo.AltFt + Math.Clamp(oo.Vs, -3000, 3000) * t / 60)), out _))
+                return o.Callsign;
+        }
+        foreach (var o in Others)
+        {
+            if (o.Pos.Length > 35 * nm || o.Phase is "parked" or "taxi") continue;
+            var oo = o;
+            if (Meets(t => (oo.Pos + V2.FromBearing(oo.Track, oo.GsKt * Kt * t), Math.Max(0, oo.AltFt + Math.Clamp(oo.Vs, -3000, 3000) * Math.Min(t, 120) / 60)), out _))
+                return $"{o.Callsign} ({o.Airport})";
+        }
+        return null;
+    }
+
+    private readonly Dictionary<Flight, double> _coneReplanAt = new();
+
+    /// <summary>
+    /// The planned traffic check for a flight in the air on its (new) path: the first aircraft — this airport's, a
+    /// neighbouring field's or the whole sky's — it would come within 3 nm and 1,000 ft of over the next 4 minutes, both
+    /// flown as planned (its path at its speed, climbing or descending as now, towards its limits). Null when clear.
+    /// </summary>
+    internal string? PlannedMeet(Flight f, double seconds = 240)
+    {
+        if (f.Path is not { } path) return null;
+        return PlannedMeetAlong(f, d => path.At(Math.Min(path.Length, f.S + d)).p, seconds);
+    }
+
+    /// <summary>The same check along a way not yet flown (points from where it is).</summary>
+    internal string? PlannedMeet(Flight f, List<V2> pts, double seconds = 240)
+    {
+        if (pts.Count < 2) return null;
+        var cum = new double[pts.Count];
+        for (var i = 1; i < pts.Count; i++) cum[i] = cum[i - 1] + (pts[i] - pts[i - 1]).Length;
+        V2 At(double d)
+        {
+            if (d >= cum[^1]) return pts[^1];
+            var i = Array.BinarySearch(cum, d); if (i < 0) i = ~i; i = Math.Clamp(i, 1, cum.Length - 1);
+            var seg = cum[i] - cum[i - 1];
+            return seg < 1 ? pts[i] : pts[i - 1] + (pts[i] - pts[i - 1]) * ((d - cum[i - 1]) / seg);
+        }
+        return PlannedMeetAlong(f, At, seconds);
+    }
+
+    private string? PlannedMeetAlong(Flight f, Func<double, V2> along, double seconds)
+    {
+        var nm = Geo2.MPerNm;
+        var gs = Math.Max(140, f.Gs);
+        double Z(Flight x, double t)
+        {
+            var z = x.AltFt + Math.Clamp(x.Vs, -3000, 3000) * t / 60;
+            return Math.Max(x.Rwy?.ElevationFt ?? Apt.ElevationFt, z);
+        }
+        for (var t = 15.0; t <= seconds; t += 15)
+        {
+            var pf = along(gs * Kt * t);
+            var zf = Z(f, t);
+            foreach (var o in Flights)
+            {
+                if (o == f || o.Done || o.OnGround || o.Path is null) continue;
+                if ((o.Pos - f.Pos).Length > 40 * nm) continue;
+                // Two arrivals to the same runway are spaced by the sequence, not by this check.
+                if (o.Kind == "arrival" && f.Kind == "arrival" && o.Rwy?.Runway == f.Rwy?.Runway) continue;
+                var po = o.Path.At(Math.Min(o.Path.Length, o.S + Math.Max(120, o.Gs) * Kt * t)).p;
+                if ((pf - po).Length < 3 * nm && Math.Abs(zf - Z(o, t)) < 1000) return $"{o.Callsign} in {t / 60:0.0} min";
+            }
+            foreach (var o in Others)
+            {
+                if ((o.Pos - f.Pos).Length > 40 * nm) continue;
+                var po = o.Pos + V2.FromBearing(o.Track, o.GsKt * Kt * t);
+                var zo = Math.Max(0, o.AltFt + Math.Clamp(o.Vs, -3000, 3000) * Math.Min(t, 120) / 60);
+                if ((pf - po).Length < 3 * nm && Math.Abs(zf - zo) < 1000) return $"{o.Callsign} ({o.Airport}) in {t / 60:0.0} min";
             }
         }
         return null;
@@ -5244,6 +5395,10 @@ public sealed partial class TrafficWorld
             var ias = plannedIas(i);
             if (ias <= 1) return 30;
             if (i < cum.Length && cum[i] < soonM) ias = Math.Max(ias, nowIas);
+            // Still cruising there (more than 100 nm from the end of the way, high up): at the speed it flies now — at
+            // FL310–390 a jet's true airspeed is 400 kt and more (user, 10 Dec, SLC–EWR: 33 "turned 10° in 5 s at 240 kt"
+            // high up, corners drawn for the slower speed it would only have once descending).
+            else if (i < cum.Length && nowIas > 0 && altFt > 18000 && cum[^1] - cum[i] > 100 * Geo2.MPerNm) ias = Math.Max(ias, nowIas);
             // Further on, the speed it can have slowed to by then (about 15 kt a minute, descending and slowing): every
             // corner flyable at the speed it will really be doing there (9 Dec, KSFO: ASA33 "flew 1.1 nm wide" of a
             // corner 4 minutes ahead drawn for its planned speed, which started the break-off chain).
@@ -6900,6 +7055,7 @@ public sealed partial class TrafficWorld
     /// middle length): the shorter and longer ones inside are what spacing may switch to. All of them are kept on the
     /// flight for that.
     /// </summary>
+    private readonly HashSet<string> _curvedSaid = new();
     private ConeWay? ConeWayIn(Flight f, RunwayEnd rwy, List<AirPoint> starPts, (int cut, List<V2> pts)? model, V2? entry, List<V2> via, ArrivalCone cone)
     {
         var nm = Geo2.MPerNm;
@@ -6926,6 +7082,26 @@ public sealed partial class TrafficWorld
             var sp = starPts.ToList();
             var (an, ap) = ApproachPoints(rwy, sp);
             if (ap.Count > 0) Add(sp, sp.Count, "", an, ap, "charted", double.NaN);
+        }
+        // Curved finals (user, 10 Dec, JFK 13L; LGA, DCA 19 too): where most real arrivals line up less than 5 nm out, the
+        // final is a published curve (an RNAV/RNP or visual approach), not a vectored intercept — vectored to the start of
+        // the published approach and flown as published. The 7 nm / 20–30° intercept rule is only for straight-in
+        // vectored joins.
+        if (Learned?.Arrivals.TryGetValue(rwy.Ident, out var lcv) == true && !double.IsNaN(lcv!.JoinP50) && lcv.JoinP50 < 5)
+        {
+            if (cands.Count == 0 && lead.Count > 0)
+            {
+                var (an0, ap0) = ApproachPoints(rwy, new List<AirPoint> { new(lead[^1], "") });
+                if (ap0.Count > 0) Add(new List<AirPoint>(), 0, " (vectors to the start of the published approach)", an0, ap0, "charted", double.NaN);
+            }
+            if (cands.FirstOrDefault(c => c.Kind == "charted") is { } cc)
+            {
+                if (_curvedSaid.Add(f.Callsign + "|" + rwy.Ident))
+                    Log($"{f.Callsign}: {rwy.Ident} has a curved final (real arrivals line up {lcv.JoinP50:0.0} nm out, half of them) — flying {cc.AppName} as published, not a vectored intercept");
+                f.ConeWays = new List<ConeWay> { cc };
+                f.ConeInside = cc.Inside;
+                return cc;
+            }
         }
         // 2. Off the STAR after one of its points (or straight from where it is), vectors to the final.
         // Joined at least 2 nm outside the approach gate (7110.65 5-9-1: the gate is at least 5 nm out), so the intercept
@@ -7644,6 +7820,7 @@ public sealed partial class TrafficWorld
         var joinB = Math.Max(sh0.JoinNm, outNm + 3);
         var cone = ConeFor(rwy);
         (List<V2> pts, double wait, double extra)? fallback = null;
+        string? meetNote = null; List<V2>? meetWay = null;
         var fitted = false;
         foreach (var extra in new[] { 0.0, 3, 6, 9, 12, 15 })
         {
@@ -7656,6 +7833,10 @@ public sealed partial class TrafficWorld
                 var way = cand.ToList(); way.Add(rwy.Threshold);
                 if (cone.Score(way).inside < 0.6) continue;
             }
+            // The planned traffic check (user, 10 Dec): a way back round that would meet someone — this airport's
+            // departures and arrivals, a neighbouring field's, the whole sky's — within 3 nm and 1,000 ft in the next
+            // 4 minutes isn't flown while another is clear.
+            if (PlannedMeet(f, cand) is { } bm) { meetNote ??= bm; meetWay ??= cand; continue; }
             var at = PredictLanding(f, cand, rwy);
             var wait = Math.Max(EarliestSlot(rwy.Runway, at, f), DependentWait(f, at)) - at;
             if (fallback is null || wait < fallback.Value.wait - 1) fallback = (cand, wait, extra);
@@ -7666,6 +7847,8 @@ public sealed partial class TrafficWorld
                 break;
             }
         }
+        if (meetNote is not null) Log($"{f.Callsign}: a way back round passed over — it would meet {meetNote}{(fallback is null ? "; none was clear, so the way round as planned (the separation watch has it)" : "")}");
+        if (!fitted && fallback is null && meetWay is not null) pts = meetWay;
         if (!fitted && fallback is { } fb)
         {
             pts = fb.pts;
@@ -7751,14 +7934,35 @@ public sealed partial class TrafficWorld
             Log($"{f.Callsign}: go-around turns {(turn > 0 ? "right" : "left")} heading {hdg:000} away from {dep.Callsign} departing");
         }
         var dirNow = f.Path!.At(Math.Clamp(f.S, 0, f.Path.Length)).dir;   // before the path is built again
-        BuildArrivalPath(f, climbOut);
-        // Prepend the current position so the path starts where the aircraft is.
-        var pts = new List<V2> { p };
-        pts.AddRange(f.Path!.Points);
-        var thrIndex = pts.Count - 2;
-        f.Path = AirPath(pts, i => i >= thrIndex ? 1 : 180, 3000, from: f, fromDir: dirNow);
-        f.ThrS = f.Path.PointS[thrIndex];
-        f.S = 0;
+        void Build(V2 co)
+        {
+            BuildArrivalPath(f, co);
+            // Prepend the current position so the path starts where the aircraft is.
+            var pts0 = new List<V2> { p };
+            pts0.AddRange(f.Path!.Points);
+            var thr0 = pts0.Count - 2;
+            f.Path = AirPath(pts0, i => i >= thr0 ? 1 : 180, 3000, from: f, fromDir: dirNow);
+            f.ThrS = f.Path.PointS[thr0];
+            f.S = 0;
+        }
+        Build(climbOut);
+        // The planned traffic check (user, 10 Dec: "the go-around has to be within the normal traffic patterns of the
+        // airport — key in congested areas like NorCal, SoCal and N90"): the climb-out the tower gives — runway heading,
+        // as published missed approaches begin — unless it would meet someone (this airport's departures, a neighbouring
+        // field's traffic, the whole sky) within 3 nm and 1,000 ft in the next 4 minutes; then 25° either way, the first
+        // that's clear.
+        if (PlannedMeet(f) is { } gm)
+        {
+            var fixedIt = false;
+            foreach (var turn in new[] { 25.0, -25.0 })
+            {
+                var hdg = Geo2.Norm(rwy.Heading + turn);
+                var co = p + rwy.Dir * (0.5 * Geo2.MPerNm) + V2.FromBearing(hdg) * (3.5 * Geo2.MPerNm);
+                Build(co);
+                if (PlannedMeet(f) is null) { Log($"{f.Callsign}: go-around turns {(turn > 0 ? "right" : "left")} heading {hdg:000} — straight out it would meet {gm}"); fixedIt = true; break; }
+            }
+            if (!fixedIt) { Build(climbOut); Log($"{f.Callsign}: go-around straight out — it would meet {gm}, and no 25° turn is clear either (the separation watch has it)"); }
+        }
         f.LandingChecked = false;
         f.StableChecked = false;
         f.SpeedLimits.Clear(); // radar vectors back around: no procedure limits
