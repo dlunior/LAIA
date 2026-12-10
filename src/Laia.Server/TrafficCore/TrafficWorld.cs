@@ -128,6 +128,9 @@ public sealed class Flight
     /// <summary>The length (nm to go) the next rebuild of its way in should be nearest to: spacing along the cone.</summary>
     public double ConeWantNm = double.NaN;
     public double ConeOutM;
+    /// <summary>Re-planned onto the real-data path once already (in flight, off the cone), and the flag that asks the
+    /// next build of its way in for only the real-data path from where it is.</summary>
+    public bool ConeReplanned, ConeFollow;
     /// <summary>A departure that has been airborne 6,000 ft down its runway, past its end, or turned away (3-9-6).</summary>
     public bool DepClear;
     public string Reg = "";                 // registration (scheduled flights: the same airframe flies on)
@@ -1179,6 +1182,17 @@ public sealed partial class TrafficWorld
             catch (Exception ex) { Log($"{f.Callsign}: {ex.Message}; removed"); f.Done = true; }
         }
         foreach (var f in Flights.Where(f => f.Done && f.Spot is not null)) f.Spot = null;
+        foreach (var f in _coneReplan.ToList())
+        {
+            _coneReplan.Remove(f);
+            if (f.Done || f.OnGround || f.Rwy is null) continue;
+            f.ConeFollow = true;
+            try { BuildArrivalPath(f, null, f.Pos); Log($"{f.Callsign}: off the real cone — re-planned onto the real-data path from where it is ({f.Route})"); }
+            catch (Exception ex) { Log($"{f.Callsign}: re-plan onto the real data failed: {ex.Message}"); }
+            finally { f.ConeFollow = false; }
+            f.S = 0; f.Frozen = false; f.EtaAt = -99;
+            RefreshEta(f);
+        }
         if (Time - _lastDepPredict >= 5) { _lastDepPredict = Time; try { PredictDepartures(); } catch { } }
         if (Time - _lastSepWatch >= 2) { _lastSepWatch = Time; try { WatchSeparation(); } catch { } try { SeparateOwnArrivals(); } catch { } }
         // Landing order on each runway, by predicted time, and the arrival manager: each arrival's slot is the later of
@@ -2361,7 +2375,12 @@ public sealed partial class TrafficWorld
                     else
                     {
                         f.ConeOutM += (cur.p - last.p).Length;
-                        if (f.ConeOutM >= 1.5 * nm) Fault("cone", $"outside the real cone {rr:0} nm from {rc.Ident} ({(f.Mgr.Length > 0 ? f.Mgr : "on its way in")}; {f.Route})");
+                        if (f.ConeOutM >= 1.5 * nm)
+                        {
+                            Fault("cone", $"outside the real cone {rr:0} nm from {rc.Ident} ({(f.Mgr.Length > 0 ? f.Mgr : "on its way in")}; {f.Route})");
+                            // Put back on the real data (once): re-planned onto the real-data path from where it is.
+                            if (!f.ConeReplanned && rr > 12 && f.Phase != "go-around") { f.ConeReplanned = true; _coneReplan.Add(f); }
+                        }
                     }
                 }
             }
@@ -3814,6 +3833,12 @@ public sealed partial class TrafficWorld
     /// climb on a heading); "hybrid" — vectors first or in the middle (a VM/FM leg with fixes after it, or a SID that
     /// starts at a fix ATC vectors it to — KMSP's TOTTZ1: "expect radar vectors to HTDSH"); "vectors" — no fixes at all.
     /// </summary>
+    /// <summary>The fixes a SID needs (legs to or from a fix) that have no position (9 Dec: LOUPE1's MLPTS, LOUPE,
+    /// BMRNG at 0°/0° in the MSFS data). A SID with any is never half-flown: the real-data path is flown instead.</summary>
+    internal static List<string> SidHoles(IEnumerable<ProcedureLeg> legs) =>
+        legs.Where(l => l.Fix.Length > 0 && l.Type is 1 or 4 or 7 or 11 or 15 or 17 or 18 && Math.Abs(l.Lat) < 0.0001 && Math.Abs(l.Lon) < 0.0001)
+            .Select(l => l.Fix).Distinct().ToList();
+
     internal static string SidKind(IReadOnlyList<ProcedureLeg> legs)
     {
         static bool NavFix(ProcedureLeg l) => l.Type is 1 or 4 or 7 or 15 or 17 or 18 && (Math.Abs(l.Lat) > 0.0001 || Math.Abs(l.Lon) > 0.0001);
@@ -3983,6 +4008,14 @@ public sealed partial class TrafficWorld
         f.DepRoute = "";
         var sid = PickSid(f, rwy, out var sidLegs);
         var vectors = sid is null;
+        var holeNote = "";
+        if (sid is not null && SidHoles(sidLegs) is { Count: > 0 } holes)
+        {
+            // Never half-flown (user, 9 Dec): a SID with fixes that have no position is flown as real departures fly it.
+            holeNote = $"{sid.Name} has fixes with no position ({string.Join(", ", holes)}) — flying the real-data path instead";
+            f.DepRoute = sid.Name + " (as real departures fly it)";
+            sid = null; sidLegs = new(); vectors = true;
+        }
         if (sid is not null && sidLegs.Count > 0)
         {
             var sp = Apt.LegsToPoints(sidLegs, rwy.FarEnd, rwy.ElevationFt + 400, out var endsInVectors, hybrid: true);
@@ -4005,6 +4038,21 @@ public sealed partial class TrafficWorld
                 f.DepConeNote = cv.note;
             }
             if (sp.Count > 0) { pts.AddRange(sp); f.DepRoute = sid.Name; }
+            // The real-data safety net (option A, 70%): the departure as built is checked against where real departures
+            // this way fly (its first 25 nm); less than 70% inside, it flies the real-data path instead — the vectors
+            // real departures this way fly, chosen below.
+            if (BearingTo(f.Other) ?? (pts.Count > 2 ? pts[^1].P.Bearing : (double?)null) is double sb && DepCone(rwy, sb) is { } scone)
+            {
+                var ins = scone.Score(pts.Select(q => q.P).ToList(), 25).inside;
+                if (ins < 0.70)
+                {
+                    holeNote = $"{sid.Name} as built was {ins:0%} inside real departures — flying the real-data path instead";
+                    pts.RemoveRange(2, pts.Count - 2);
+                    f.DepRoute = sid.Name + " (as real departures fly it)";
+                    f.SidKind = ""; f.DepConeNote = "";
+                    vectors = true;
+                }
+            }
         }
         // Radar vectors (no SID, a radar-vector SID, or a SID that ends in vectors), chosen against the real-data cone:
         // from where the SID leaves off, the vectors real departures to this direction fly.
@@ -4021,7 +4069,7 @@ public sealed partial class TrafficWorld
             if (targets.Count > 0 && ConeVectors(vcone, rwy, pts, targets, $"{rwy.Ident}|vec|{(f.DepRoute.Length > 0 ? f.DepRoute : "-")}|{bkt}|{pts.Count}") is { } vv)
             {
                 pts.AddRange(vv.pts);
-                f.DepConeNote = vv.note;
+                f.DepConeNote = vv.note + (holeNote.Length > 0 ? $" ({holeNote})" : "");
                 if (f.DepRoute.Length == 0) f.DepRoute = "vectors";
                 vectors = false;
                 if (f.SidKind.Length == 0) f.SidKind = "vectors";
@@ -4619,12 +4667,15 @@ public sealed partial class TrafficWorld
             }
             return best;
         }
+        // Fixes on or by the field (within 3 nm: SJC's VOR, which every departure passes) tell nothing about which SID
+        // was flown (9 Dec: LOUPE1, whose other fixes had no position, "matched" every KSJC departure by its SJC fix).
         List<V2> Fixes(IEnumerable<ProcedureLeg> legs) => legs.Where(l => l.Fix.Length > 0 && (Math.Abs(l.Lat) > 0.0001 || Math.Abs(l.Lon) > 0.0001))
-            .DistinctBy(l => l.Fix).Select(l => Apt.Map.ToXY(l.Lat, l.Lon)).Where(q => q.Length < 28 * nm).ToList();
+            .DistinctBy(l => l.Fix).Select(l => Apt.Map.ToXY(l.Lat, l.Lon)).Where(q => q.Length < 28 * nm && q.Length >= 3 * nm).ToList();
         string best = "?"; double bf = -1; var bm = 0; var bmin = double.MaxValue; var any = false;
         foreach (var sid in Apt.Data.Departures.Where(d => Serves(d, rwy)))
         {
             var rt = sid.RunwayTransitions.FirstOrDefault(t => t.Name == rwy.Ident);
+            if (SidHoles((rt?.Legs ?? new()).Concat(sid.Legs)).Count > 0) continue;   // can't tell (or fly) it
             var sets = new List<List<V2>> { Fixes((rt?.Legs ?? new()).Concat(sid.Legs)) };
             if (sets[0].Count == 0) sets = sid.EnrouteTransitions.Select(t => Fixes(t.Legs)).Where(x => x.Count > 0).ToList();
             foreach (var fx in sets)
@@ -5453,6 +5504,7 @@ public sealed partial class TrafficWorld
                 }
             }
             if (star is not null && starPts.Count > 0) names.Add(star.Name + turnOffNote);
+            else if (coneWay is not null && coneWay.Note.Contains("real-data path")) names.Add("vectors" + turnOffNote);
             // The STAR's restrictions, kept before the approach join trims the STAR (the joining fix keeps its restriction).
             altFixes.AddRange(starPts.Where(p => p.AltMinFt > 0 || p.AltMaxFt > 0 || p.SpeedKt is >= 100 and < 400));
             named.AddRange(starPts.Where(p => p.Fix.Length > 0));
@@ -5551,6 +5603,15 @@ public sealed partial class TrafficWorld
                 _routeModelTry++;
                 try { BuildArrivalPath(f, from, entry); } finally { _routeModelTry = 0; }
                 return;
+            }
+            // Taken over part-way in (9 Dec: 54 "crosses its own track" refusals when KSFO was set up with flights
+            // already 26 nm out): the real-data path from where it is, before the old standard way.
+            if (!f.ConeFollow && ConeFor(rwy) is not null && f.Pos.Length > 1)
+            {
+                f.ConeFollow = true;
+                var was = f.Route;
+                try { BuildArrivalPath(f, from, entry); } finally { f.ConeFollow = false; }
+                if (f.Route.Contains("real-data path")) { Log($"{f.Callsign}: route refused — {why}; joins the real-data path from where it is instead"); return; }
             }
             Log($"{f.Callsign}: route refused — {why}; flies the standard way in instead");
             _noRealWay = true;
@@ -6651,8 +6712,38 @@ public sealed partial class TrafficWorld
             var (an, ap) = FinalFrom(rwy, st[^1].P);
             Add(st, Math.Max(0, rv.cut + 1), " (the learned way)", an, ap, "model", double.NaN);
         }
+        // The real-data safety net (user, 9 Dec: "We have the data for the love of god use it" — option A, 70%): when no
+        // way built from the procedures and LAIA's own vectors is at least 70% inside where real arrivals fly — or the
+        // flight is being put back on the real data in flight, or taken over where nothing built fits — the real-data
+        // path: following where real arrivals to this runway fly, from where it is (or from where it's turned off its
+        // STAR), until it's lined up on the final as they are.
+        var builtBest = cands.Count == 0 ? 0 : cands.Max(c => c.Inside);
+        if (f.ConeFollow) cands.Clear();
+        if (f.ConeFollow || builtBest < 0.70)
+        {
+            var froms = new List<(List<AirPoint> star, V2 from, double hdg)>();
+            if (lead.Count > 0) froms.Add((new List<AirPoint>(), lead[^1], lead.Count > 1 ? (lead[^1] - lead[^2]).Bearing : f.Heading));
+            if (!f.ConeFollow)
+                for (var k = 0; k < starPts.Count; k++)
+                {
+                    var r = (starPts[k].P - rwy.Threshold).Length / nm;
+                    if (r is > 45 or < 12) continue;
+                    var h = k > 0 ? (starPts[k].P - starPts[k - 1].P).Bearing : (rwy.Threshold - starPts[k].P).Bearing;
+                    froms.Add((starPts.Take(k + 1).ToList(), starPts[k].P, h));
+                }
+            foreach (var (stOff, from, hdg) in froms)
+            {
+                if (ConeFollowIn(cone, rwy, from, hdg) is not { } fol) continue;
+                var (lbl, inside) = ApproachInside(rwy, fol[^1]);
+                var st = stOff.ToList();
+                st.AddRange(fol.Select(v => new AirPoint(v, "")));
+                Add(st, stOff.Count, $" (the real-data path: where real arrivals to {rwy.Ident} fly{(builtBest < 0.70 && !f.ConeFollow ? $"; the built ways were only {builtBest:0%} inside" : "")})", lbl, inside, "vectors", double.NaN);
+            }
+        }
         if (cands.Count == 0) return null;
         var best = cands.Max(c => c.Inside);
+        if (builtBest < 0.70 && best >= 0.70 && cands.FirstOrDefault(c => c.Inside == best && c.Note.Contains("real-data path")) is { } rd)
+            Log($"{f.Callsign}: way in to {rwy.Ident} as built was {builtBest:0%} inside real arrivals — flying the real-data path instead ({rd.Inside:0%} inside)");
         var ok = cands.Where(c => c.Inside >= best - 0.02).ToList();
         ConeWay pick;
         if (!double.IsNaN(f.ConeWantNm)) pick = ok.OrderBy(c => Math.Abs(c.LenNm - f.ConeWantNm)).First();
@@ -6667,6 +6758,41 @@ public sealed partial class TrafficWorld
         if (pick.Inside < 0.9)
             Log($"{f.Callsign}: no way in to {rwy.Ident} fully inside the real cone — the best is {pick.Inside:0%} inside (outside {pick.OutNm:0.0} nm, from {pick.FirstOutNm:0} nm out); flies that");
         return pick;
+    }
+
+    /// <summary>
+    /// Where real arrivals to the runway fly, from a point and heading: 2 nm at a time on the heading (within 60° of the
+    /// last) most real arrivals there fly, until it's lined up on the final (within 0.3 nm of the centreline, within
+    /// 20° of the runway heading, 7–14 nm out) — the turn onto it then kept to 20–30° by the intercept rules. Null if
+    /// it doesn't get there inside 90 nm, or leaves the cone for more than 3 nm.
+    /// </summary>
+    internal List<V2>? ConeFollowIn(ArrivalCone cone, RunwayEnd rwy, V2 from, double hdg)
+    {
+        var nm = Geo2.MPerNm;
+        var p = from; var h = hdg; var trail = new List<V2>(); var outNm = 0.0;
+        for (var step = 0; step < 45; step++)
+        {
+            var along = -rwy.Along(p) / nm;
+            if (step > 0 && along is >= 7 and <= 14 && Math.Abs(rwy.Offset(p)) < 0.3 * nm && Math.Abs(Geo2.Diff(h, rwy.Heading)) < 20)
+                return Simplify(new[] { from }.Concat(trail).ToList(), 0.3 * nm).Skip(1).ToList();
+            var d0 = (p - rwy.Threshold).Length;
+            var bs = double.MinValue; var bh = h; var bq = p; var bIn = false;
+            for (var dh = -60; dh <= 60; dh += 10)
+            {
+                var hh = Geo2.Norm(h + dh);
+                var q = p + V2.FromBearing(hh, 2 * nm);
+                // Closer than 14 nm: the final is where it has to end up (no more than 30° onto it).
+                if ((q - rwy.Threshold).Length < 14 * nm && -rwy.Along(q) > 0 && Math.Abs(Geo2.Diff(hh, rwy.Heading)) > 30 && Math.Abs(rwy.Offset(q)) < 0.5 * nm) continue;
+                if (-rwy.Along(q) < 6 * nm && Math.Abs(rwy.Offset(q)) > 0.3 * nm) continue;
+                var sup = cone.Support(q, hh);
+                var progress = (d0 - (q - rwy.Threshold).Length) / (2 * nm);
+                var sc = sup / (double)Math.Max(1, cone.N) + 0.04 * progress - 0.001 * Math.Abs(dh);
+                if (sc > bs) { bs = sc; bh = hh; bq = q; bIn = sup >= cone.MinSupport; }
+            }
+            if (!bIn) { outNm += 2; if (outNm > 3) return null; } else outNm = 0;
+            h = bh; p = bq; trail.Add(p);
+        }
+        return null;
     }
 
     /// <summary>The airport's real arrivals to a runway from the sector given (or the next one, if that has more), with
@@ -7525,6 +7651,7 @@ public sealed partial class TrafficWorld
         Log($"{f.Callsign}: runway {pick.Ident} instead of {cur.Ident} for less delay ({best:0} s instead of {was:0} s)");
     }
     private int _rwySwitches, _leftOut, _fanMoves;
+    private readonly List<Flight> _coneReplan = new();
 
     /// <summary>
     /// Spacing along the real tracks (user, 18 Nov): while still on its STAR before it's turned off, an arrival is moved

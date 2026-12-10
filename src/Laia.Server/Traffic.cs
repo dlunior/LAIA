@@ -1808,6 +1808,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     if (live && now - _enrouteAt > 2) { _enrouteAt = now; _enroute = EnRoute(sim!); Part("en route"); }
                     if (live && now - _farAt > 10 && Level != TrafficLevel.Off) { _farAt = now; try { SeparateFarSky(sim!); } catch (Exception ex) { log.LogWarning("Whole-sky separation failed: {msg}", ex.Message); } Part("whole sky"); }
                     if (live) UpdateWinds(sim!, now);
+                    if (AirportStore.Nav is null && nasrDb.Nav is { } navLoaded) { AirportStore.Nav = navLoaded; airports.NavLoaded(); }
                     if (now - _routesAt >= 60 && routesDb.Routes is { } prr && nasrDb.Nav is { } navr) { _routesAt = now; try { network.ApplyRoutes(prr, navr); } catch (Exception ex) { log.LogInformation("Whole-sky routes failed: {msg}", ex.Message); } }
                     if (now - _meterAt >= 30) { _meterAt = now; try { MeterArrivals(); } catch (Exception ex) { log.LogInformation("Metering failed: {msg}", ex.Message); } Part("metering"); }
                     foreach (var w in Worlds().ToList())

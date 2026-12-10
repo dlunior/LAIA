@@ -46,6 +46,7 @@ public sealed class AirportStore(ILogger<AirportStore> log)
             d.Icao = d.Icao.Trim().ToUpperInvariant();
             _data[d.Icao] = d;
             _models.Remove(d.Icao);
+            _filled.Remove(d.Icao);
             try
             {
                 Directory.CreateDirectory(Dir);
@@ -87,6 +88,7 @@ public sealed class AirportStore(ILogger<AirportStore> log)
             EnsureLoaded();
             if (_models.TryGetValue(icao, out var m)) return m;
             if (!_data.TryGetValue(icao, out var d)) return null;
+            FillFixes(d);
             try { m = new AirportModel(d); }
             catch (Exception ex) { log.LogWarning("Airport {icao} layout couldn't be used: {msg}", icao, ex.Message); return null; }
             _models[icao] = m;
@@ -112,6 +114,60 @@ public sealed class AirportStore(ILogger<AirportStore> log)
     }
 
     public int Count { get { lock (_gate) { EnsureLoaded(); return _data.Count; } } }
+
+    /// <summary>The FAA's fix and navaid positions (NASR), set once they're loaded.</summary>
+    public static NavDb? Nav { get; set; }
+    private readonly HashSet<string> _filled = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Procedure fixes that MSFS gave no position (9 Dec, KSJC: 43 fixes at 0°/0° — LOUPE, MLPTS, BMRNG … — so LOUPE1's
+    /// middle couldn't be flown and the departure was half-flown): filled in place from the FAA's NASR fix and navaid
+    /// positions (the nearest of that name within 150 nm of the airport). Checked when an airport is first used and
+    /// again once the NASR data has loaded; logged with what's still missing.
+    /// </summary>
+    internal int FillFixes(AirportData d)
+    {
+        if (_filled.Contains(d.Icao)) return 0;
+        var legs = AllLegs(d).Where(l => l.Fix.Length > 0 && l.Lat == 0 && l.Lon == 0).ToList();
+        if (legs.Count == 0) { _filled.Add(d.Icao); return 0; }
+        var nav = Nav;
+        if (nav is null) { log.LogInformation("{icao}: {n} procedure fixes have no position in the MSFS data ({names}) — filled once the FAA's NASR data is loaded", d.Icao, legs.Select(l => l.Fix).Distinct().Count(), string.Join(", ", legs.Select(l => l.Fix).Distinct().Take(8))); return 0; }
+        _filled.Add(d.Icao);
+        var got = new List<string>(); var missing = new List<string>();
+        foreach (var g in legs.GroupBy(l => l.Fix, StringComparer.OrdinalIgnoreCase))
+        {
+            if (nav.Point(g.Key, d.Lat, d.Lon) is { } p && Geo2.DistanceNm(d.Lat, d.Lon, p.lat, p.lon) < 150)
+            {
+                foreach (var l in g) { l.Lat = p.lat; l.Lon = p.lon; }
+                got.Add(g.Key);
+            }
+            else missing.Add(g.Key);
+        }
+        log.LogInformation("{icao}: {n} procedure fixes had no position in the MSFS data — {got} filled from the FAA's NASR ({gl}){miss}", d.Icao, got.Count + missing.Count, got.Count,
+            string.Join(", ", got.Take(10)) + (got.Count > 10 ? " …" : ""), missing.Count == 0 ? "" : $"; still missing: {string.Join(", ", missing)} (procedures using them are flown on the real-data path)");
+        return got.Count;
+    }
+
+    /// <summary>Every procedure leg of an airport (SIDs, STARs, approaches).</summary>
+    internal static IEnumerable<ProcedureLeg> AllLegs(AirportData d)
+    {
+        foreach (var p in d.Departures.Concat(d.Arrivals))
+        {
+            foreach (var l in p.Legs) yield return l;
+            foreach (var t in p.RunwayTransitions.Concat(p.EnrouteTransitions)) foreach (var l in t.Legs) yield return l;
+        }
+        foreach (var a in d.Approaches)
+        {
+            foreach (var l in a.FinalLegs) yield return l;
+            foreach (var t in a.Transitions) foreach (var l in t.Legs) yield return l;
+        }
+    }
+
+    /// <summary>Once NASR has loaded: airports already in use get their missing fixes filled.</summary>
+    public void NavLoaded()
+    {
+        lock (_gate) { EnsureLoaded(); foreach (var d in _data.Values.Where(x => _models.ContainsKey(x.Icao))) FillFixes(d); }
+    }
 }
 
 /// <summary>Real schedules per airport, sent by LAIA Sim from the AIG flight plans (kept for the session, and on disk).</summary>
