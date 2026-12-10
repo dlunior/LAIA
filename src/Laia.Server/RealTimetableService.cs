@@ -185,6 +185,34 @@ public sealed class RealTimetableService(SettingsStore settings, NetworkStore ne
         var byReg = new Dictionary<string, RealTimetable.AigInfo>(StringComparer.OrdinalIgnoreCase);
         var route = new Dictionary<string, (string, string)>(StringComparer.OrdinalIgnoreCase);
         var aigWeekly = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        // Whose flight it is, for an operator flying for several airlines (SkyWest: United, Delta, American, Alaska):
+        // AIG's brand for the same callsign, else for the operator on that route, else at either airport.
+        var brandByCs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var brandCount = new Dictionary<(string op, string key), Dictionary<string, int>>();
+        void Count(string op, string key, string brand)
+        {
+            if (!brandCount.TryGetValue((op, key), out var d)) brandCount[(op, key)] = d = new(StringComparer.OrdinalIgnoreCase);
+            d[brand] = d.GetValueOrDefault(brand) + 1;
+        }
+        foreach (var l in aig)
+        {
+            if (l.Airline.Length == 3 && l.Operator.Length == 3 && !l.Airline.Equals(l.Operator, StringComparison.OrdinalIgnoreCase))
+            {
+                brandByCs[l.Callsign] = l.Airline;
+                Count(l.Operator, l.Dep + "-" + l.Arr, l.Airline);
+                Count(l.Operator, l.Dep, l.Airline); Count(l.Operator, l.Arr, l.Airline);
+            }
+        }
+        string? BrandFor(string cs, string op, string dep, string arr)
+        {
+            if (brandByCs.TryGetValue(cs, out var b)) return b;
+            foreach (var key in new[] { dep + "-" + arr, arr + "-" + dep })
+                if (brandCount.TryGetValue((op, key), out var d)) return d.MaxBy(kv => kv.Value).Key;
+            var both = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var key in new[] { dep, arr })
+                if (brandCount.TryGetValue((op, key), out var d)) foreach (var (k, v) in d) both[k] = both.GetValueOrDefault(k) + v;
+            return both.Count > 0 ? both.MaxBy(kv => kv.Value).Key : null;
+        }
         foreach (var l in aig)
         {
             if (l.Reg.Length > 0 && l.Title.Length > 0) byReg[l.Reg] = new RealTimetable.AigInfo(l.Airline, l.Title, l.Operator);
@@ -192,7 +220,7 @@ public sealed class RealTimetableService(SettingsStore settings, NetworkStore ne
             aigWeekly[l.Dep] = aigWeekly.GetValueOrDefault(l.Dep) + 1;
             aigWeekly[l.Arr] = aigWeekly.GetValueOrDefault(l.Arr) + 1;
         }
-        var res = RealTimetable.Build(all, source.HasLivery, byReg, route, c => world.Find(c) is { } p ? (p.lat, p.lon) : null);
+        var res = RealTimetable.Build(all, source.HasLivery, byReg, route, c => world.Find(c) is { } p ? (p.lat, p.lon) : null, BrandFor);
         var good = RealTimetable.GoodAirports(res, c => aigWeekly.GetValueOrDefault(c));
         var byAirport = new Dictionary<string, List<ScheduleLeg>>(StringComparer.OrdinalIgnoreCase);
         foreach (var l in res.Legs)

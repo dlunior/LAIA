@@ -39,9 +39,12 @@ public static class RealTimetable
     /// <param name="byReg">AIG airframes by registration.</param>
     /// <param name="routeByCallsign">AIG flights by callsign: their two ends.</param>
     /// <param name="locate">An airport's position (for a missing time from the distance).</param>
+    /// <param name="brandFor">For an airframe AIG doesn't have: whose flight it is (the brand) from AIG's schedules —
+    /// the same callsign, else the brand the operator flies that route for most, else at either airport (9 Dec: every
+    /// SkyWest flight drawn in Alaska colours).</param>
     public static Result Build(IEnumerable<List<TraceLegs.Leg>> days, Func<string, string, bool> hasLivery,
         IReadOnlyDictionary<string, AigInfo> byReg, IReadOnlyDictionary<string, (string dep, string arr)> routeByCallsign,
-        Func<string, (double lat, double lon)?> locate)
+        Func<string, (double lat, double lon)?> locate, Func<string, string, string, string, string?>? brandFor = null)
     {
         var res = new Result();
         // Most recent first, so the first one kept for a weekday is the newest.
@@ -74,6 +77,7 @@ public static class RealTimetable
             if (!seen.Add(key)) continue;
             var title = ""; var brand = op;
             if (l.Reg.Length > 0 && byReg.TryGetValue(l.Reg, out var ai)) { title = ai.Title; if (ai.Brand.Length > 0) brand = ai.Brand; }
+            else if (brandFor?.Invoke(l.Callsign, op, dep, arr) is { Length: 3 } bf) brand = bf;
             if (title.Length == 0 && !hasLivery(brand, l.Type) && !hasLivery(op, l.Type)) { res.NoLivery++; seen.Remove(key); continue; }
             var leg = new ScheduleLeg
             {

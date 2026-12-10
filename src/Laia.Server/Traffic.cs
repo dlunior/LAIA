@@ -910,6 +910,8 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     /// </summary>
     private readonly Dictionary<string, DateTime> _handedOut = new();
 
+    // Since 9 Dec LAIA Sim is given the operator and the brand as they are and picks by both (brand first for an operator
+    // flying for another airline — SkyWest's Alaska E175 had been drawn for every SkyWest flight).
     private string LiveryAirline(string op, string? brand, string type)
     {
         brand ??= "";
@@ -937,7 +939,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         var gs = p.GsKt + l.SpdKt;
         return new TrafficAircraft
         {
-            Id = l.Id, Callsign = l.Callsign, Airline = LiveryAirline(l.Operator, l.Airline, l.Type), Brand = OtherLivery(l.Operator, l.Airline, l.Type), Type = l.Type, Model = l.Title,
+            Id = l.Id, Callsign = l.Callsign, Airline = l.Operator.Length > 0 ? l.Operator : l.Airline, Brand = l.Airline.Equals(l.Operator, StringComparison.OrdinalIgnoreCase) ? "" : l.Airline, Type = l.Type, Model = l.Title,
             Lat = p.Lat, Lon = p.Lon, AltFt = p.AltFt + FlCorrection(p.AltFt), AglFt = p.AltFt, OnGround = false, TimeMs = _stampMs, Heading = p.Heading,
             Pitch = Math.Clamp(2.5 + Math.Atan2(vs / 60, Math.Max(gs, 120) * 1.688) * 180 / Math.PI, -3, 12), Bank = 0,
             GroundSpeed = gs, VerticalSpeed = vs, GearDown = false, Phase = p.Phase,
@@ -1028,7 +1030,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         if (!f.OnGround && f.Rwy is not null && (f.Phase is "final" or "flare" or "climbing" or "takeoff roll")) ground = f.Rwy.ElevationFt;
         return new TrafficAircraft
         {
-            Id = f.Id, Callsign = f.Callsign, Airline = LiveryAirline(f.Airline, f.Brand, f.Type), Brand = OtherLivery(f.Airline, f.Brand, f.Type), Type = f.Type, Model = f.Title, Lat = lat, Lon = lon, AltFt = f.AltFt,
+            Id = f.Id, Callsign = f.Callsign, Airline = f.Airline.Length > 0 ? f.Airline : f.Brand ?? "", Brand = f.Brand is { Length: > 0 } fb && !fb.Equals(f.Airline, StringComparison.OrdinalIgnoreCase) ? fb : "", Type = f.Type, Model = f.Title, Lat = lat, Lon = lon, AltFt = f.AltFt,
             AglFt = f.OnGround ? 0 : Math.Max(0, f.AltFt - ground), OnGround = f.OnGround, TimeMs = _stampMs, Heading = f.Heading,
             Pitch = f.Pitch, Bank = f.Bank, GroundSpeed = f.Gs, VerticalSpeed = f.Vs, GearDown = f.Gear, Phase = f.Phase, Lights = w.ShownLights(f),
         };

@@ -188,40 +188,83 @@ internal sealed class AigCatalog
         var f => f,
     };
 
+    // The airlines whose colours regional operators fly in, by the words their liveries' titles use.
+    private static readonly Dictionary<string, string[]> BrandWords = new()
+    {
+        ["UAL"] = new[] { "United" }, ["DAL"] = new[] { "Delta" }, ["AAL"] = new[] { "American" }, ["ASA"] = new[] { "Alaska" },
+        ["ACA"] = new[] { "Air Canada" }, ["WJA"] = new[] { "WestJet" }, ["JBU"] = new[] { "JetBlue" }, ["FFT"] = new[] { "Frontier" },
+    };
+    private static readonly Dictionary<string, string[]> OperatorWords = new()
+    {
+        ["SKW"] = new[] { "SkyWest" }, ["RPA"] = new[] { "Republic" }, ["ASH"] = new[] { "Mesa" }, ["ENY"] = new[] { "Envoy" },
+        ["EDV"] = new[] { "Endeavor" }, ["JIA"] = new[] { "PSA" }, ["QXE"] = new[] { "Horizon" }, ["GJS"] = new[] { "GoJet" },
+        ["AWI"] = new[] { "Air Wisconsin" }, ["PDT"] = new[] { "Piedmont" }, ["CPZ"] = new[] { "Compass" }, ["JZA"] = new[] { "Jazz" },
+        ["UCA"] = new[] { "CommutAir" }, ["SKV"] = new[] { "Sky Regional" },
+    };
+    private static bool Says(string title, string[]? words) => words is not null && words.Any(w => title.Contains(w, StringComparison.OrdinalIgnoreCase));
+    /// <summary>A livery in another airline's colours than the one whose flight this is (SkyWest's Alaska E175 for a
+    /// United Express flight).</summary>
+    private static bool OtherBrand(Model m, string brand) =>
+        brand.Length > 0 && BrandWords.Any(kv => kv.Key != brand && Says(m.Title, kv.Value)) && !Says(m.Title, BrandWords.GetValueOrDefault(brand));
+
     /// <summary>
     /// Best model for an airline and type. The airline's colours come first (user, 8 Dec: "option A" — right colours
     /// on a slightly different model rather than the right model in a foreign airline's): the exact type, then the
     /// same family, then a type of the same size (AIG before FSLTL at each); then the brand's colours the same way;
-    /// only then another airline's livery of the type.
+    /// only then another airline's livery of the type. For an operator flying for another airline (the brand — SkyWest
+    /// for United, Delta, American and Alaska; user, 9 Dec: every SkyWest flight in Alaska colours), the brand comes
+    /// first: the brand's livery flown by this operator, then the brand's own; the operator's liveries in another
+    /// airline's colours never.
     /// </summary>
-    public string Pick(string airline, string type, int seed, string brand = "")
+    public string Pick(string airline, string type, int seed, string brand = "") => Pick(airline, type, seed, brand, out _);
+
+    public string Pick(string airline, string type, int seed, string brand, out string why)
     {
+        why = "";
         if (Models.Count == 0) return Fallback;
         var fam = Family(type == "A220" ? "BCS3" : type);
         var size = Size(type == "A220" ? "BCS3" : type);
-        var tiers = new List<Func<Model, bool>>();
-        var whos = new[] { airline, brand }.Where(x => x.Length > 0).Distinct().ToList();
-        foreach (var who in whos)
+        var tiers = new List<(Func<Model, bool> ok, string why)>();
+        var forOther = brand.Length > 0 && !brand.Equals(airline, StringComparison.OrdinalIgnoreCase);
+        if (forOther)
         {
-            tiers.Add(m => !m.Fsltl && m.Airline == who && m.Type == type);
-            tiers.Add(m => !m.Fsltl && m.Airline == who && Family(m.Type) == fam);
-            tiers.Add(m => m.Fsltl && m.Airline == who && m.Type == type);
-            tiers.Add(m => m.Fsltl && m.Airline == who && Family(m.Type) == fam);
+            var opWords = OperatorWords.GetValueOrDefault(airline);
+            bool Brand(Model m) => m.Airline == brand || (m.Airline == airline && Says(m.Title, BrandWords.GetValueOrDefault(brand)));
+            tiers.Add((m => Brand(m) && Says(m.Title, opWords) && m.Type == type, $"{brand} colours, flown by {airline}"));
+            tiers.Add((m => Brand(m) && Says(m.Title, opWords) && Family(m.Type) == fam, $"{brand} colours, flown by {airline}"));
+            tiers.Add((m => !m.Fsltl && Brand(m) && m.Type == type, $"{brand} colours"));
+            tiers.Add((m => !m.Fsltl && Brand(m) && Family(m.Type) == fam, $"{brand} colours"));
+            tiers.Add((m => m.Fsltl && Brand(m) && m.Type == type, $"{brand} colours"));
+            tiers.Add((m => m.Fsltl && Brand(m) && Family(m.Type) == fam, $"{brand} colours"));
+            tiers.Add((m => m.Airline == airline && !OtherBrand(m, brand) && Family(m.Type) == fam, $"{airline}'s own colours"));
+            tiers.Add((m => Brand(m) && Size(m.Type) == size, $"{brand} colours on a similar type"));
+            tiers.Add((m => m.Airline == airline && !OtherBrand(m, brand) && Size(m.Type) == size, $"{airline}'s own colours on a similar type"));
         }
-        foreach (var who in whos)
+        else
         {
-            tiers.Add(m => !m.Fsltl && m.Airline == who && Size(m.Type) == size);
-            tiers.Add(m => m.Fsltl && m.Airline == who && Size(m.Type) == size);
+            var whos = new[] { airline, brand }.Where(x => x.Length > 0).Distinct().ToList();
+            foreach (var who in whos)
+            {
+                tiers.Add((m => !m.Fsltl && m.Airline == who && m.Type == type, ""));
+                tiers.Add((m => !m.Fsltl && m.Airline == who && Family(m.Type) == fam, ""));
+                tiers.Add((m => m.Fsltl && m.Airline == who && m.Type == type, ""));
+                tiers.Add((m => m.Fsltl && m.Airline == who && Family(m.Type) == fam, ""));
+            }
+            foreach (var who in whos)
+            {
+                tiers.Add((m => !m.Fsltl && m.Airline == who && Size(m.Type) == size, ""));
+                tiers.Add((m => m.Fsltl && m.Airline == who && Size(m.Type) == size, ""));
+            }
         }
-        tiers.Add(m => !m.Fsltl && m.Type == type);
-        tiers.Add(m => !m.Fsltl && Family(m.Type) == fam);
-        tiers.Add(m => m.Fsltl && Family(m.Type) == fam);
-        tiers.Add(m => !m.Fsltl);
-        tiers.Add(_ => true);
-        foreach (var t in tiers)
+        tiers.Add((m => !m.Fsltl && m.Type == type, ""));
+        tiers.Add((m => !m.Fsltl && Family(m.Type) == fam, ""));
+        tiers.Add((m => m.Fsltl && Family(m.Type) == fam, ""));
+        tiers.Add((m => !m.Fsltl, ""));
+        tiers.Add((_ => true, ""));
+        foreach (var (t, w) in tiers)
         {
             var hits = Models.Where(t).ToList();
-            if (hits.Count > 0) return hits[Math.Abs(seed) % hits.Count].Title;
+            if (hits.Count > 0) { why = w; return hits[Math.Abs(seed) % hits.Count].Title; }
         }
         return Fallback;
     }
@@ -433,10 +476,11 @@ internal sealed class TrafficRenderer : IAsyncDisposable
     {
         var t = o.Latest;
         // A scheduled flight names its exact model; use it if it's installed.
-        var title = t.Model.Length > 0 && _catalog.Models.Any(m => m.Title == t.Model) ? t.Model : _catalog.Pick(t.Airline, t.Type, t.Id.GetHashCode(), t.Brand ?? "");
+        var pickWhy = "";
+        var title = t.Model.Length > 0 && _catalog.Models.Any(m => m.Title == t.Model) ? t.Model : _catalog.Pick(t.Airline, t.Type, t.Id.GetHashCode(), t.Brand ?? "", out pickWhy);
         o.Title = title;
         var pickedM = _catalog.Models.FirstOrDefault(m => m.Title == title);
-        var why = pickedM is null || title == t.Model ? "" : pickedM.Airline == t.Airline && pickedM.Type == t.Type ? ""
+        var why = pickedM is null || title == t.Model ? "" : pickWhy.Length > 0 ? $" — {pickWhy}{(string.IsNullOrEmpty(t.Brand) ? "" : $" (a {t.Brand} flight)")}" : pickedM.Airline == t.Airline && pickedM.Type == t.Type ? ""
             : pickedM.Airline == t.Airline || pickedM.Airline == (t.Brand ?? "") ? $" — no {t.Airline} {t.Type} installed; {pickedM.Airline} colours on a {pickedM.Type}"
             : $" — no {t.Airline}{(string.IsNullOrEmpty(t.Brand) ? "" : "/" + t.Brand)} livery of a {t.Type} or its size installed; {pickedM.Airline}'s";
         Log.Write($"Traffic: creating {t.Callsign} ({t.Type}) as \"{title}\"{why}");
