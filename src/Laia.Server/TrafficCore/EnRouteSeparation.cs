@@ -73,13 +73,26 @@ public sealed class EnRouteSeparation
     private readonly Dictionary<string, (string other, double kt)> _trailObs = new();
 
     /// <summary>The next level of a flight's own direction at or beyond an altitude (odd thousands east, even west).</summary>
-    private static double DirLevel(NetLeg l, double alt, bool up)
+    /// Never below 2,000 ft above the higher of its two airports (9 Dec, SJC–SLC: a level asked for below the ground
+    /// came out as a negative odd thousand; "k % 2" is -1 for those in C#, never 1, so the search ran ~4 billion
+    /// times — the 1.4 s whole-sky freezes). Odd/even is now worked out on the absolute value, and the search
+    /// starts at the minimum when the altitude asked for is below it.
+    internal static double DirLevel(NetLeg l, double alt, bool up)
     {
-        var east = (int)Math.Round(NetworkModel.CruiseFt(l) / 1000) % 2 == 1;
+        var east = Odd((int)Math.Round(NetworkModel.CruiseFt(l) / 1000));
+        var minFt = MinLevelFt(l);
+        if (double.IsNaN(alt)) alt = minFt;
+        alt = Math.Clamp(alt, minFt, 60000);
         var k = (int)(up ? Math.Ceiling(alt / 1000 - 0.01) : Math.Floor(alt / 1000 + 0.01));
-        while ((k % 2 == 1) != east) k += up ? 1 : -1;
+        for (var n = 0; n < 3 && Odd(k) != east; n++) k += up ? 1 : -1;
+        if (k * 1000 < minFt) { k = (int)Math.Ceiling(minFt / 1000 - 0.01); if (Odd(k) != east) k++; }
         return k * 1000;
+
+        static bool Odd(int v) => (Math.Abs(v) & 1) == 1;
     }
+
+    /// <summary>The lowest level the whole sky may give a flight: 2,000 ft above the higher of its two airports.</summary>
+    internal static double MinLevelFt(NetLeg l) => Math.Max(l.DepElev, l.ArrElev) + 2000;
 
     public List<Event> Update(double clock, double lat0, double lon0, IReadOnlyList<NetLeg> legs, IReadOnlyList<Obstacle> obstacles, bool prune = true)
     {

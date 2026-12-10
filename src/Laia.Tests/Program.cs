@@ -4178,6 +4178,27 @@ Console.WriteLine("== A world's log wrapped in another that calls it (the server
     Check(got.Count == 2 && got[0] == "first hello" && got[1] == "second hello", "both logs get the line once, no endless loop");
 }
 
+Console.WriteLine("== Whole-sky levels never below the ground and never an endless search (9 Dec SJC–SLC freezes)");
+{
+    var east = new NetLeg { Airline = "DAL", Type = "A321", Dep = "KSJC", Arr = "KSLC", DepLat = 37.36, DepLon = -121.93, DepElev = 62,
+        ArrLat = 40.79, ArrLon = -111.98, ArrElev = 4227, DistNm = 509 };
+    var west = new NetLeg { Airline = "DAL", Type = "A321", Dep = "KSLC", Arr = "KSJC", DepLat = 40.79, DepLon = -111.98, DepElev = 4227,
+        ArrLat = 37.36, ArrLon = -121.93, ArrElev = 62, DistNm = 509 };
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    var lows = new List<double>();
+    foreach (var l in new[] { east, west })
+        foreach (var alt in new[] { -3000.0, -1000, 0, 1000, 2500, 5000, double.NaN })
+            foreach (var up in new[] { true, false })
+                lows.Add(EnRouteSeparation.DirLevel(l, alt, up));
+    var ms = sw.Elapsed.TotalMilliseconds;
+    Check(ms < 50, $"levels asked for below the ground are worked out at once ({ms:0.0} ms)");
+    Check(lows.All(v => v >= 4227 + 2000), $"never below 2,000 ft above the higher airport (lowest {lows.Min():0})");
+    var e = EnRouteSeparation.DirLevel(east, 30500, true); var w2 = EnRouteSeparation.DirLevel(west, 30500, true);
+    Check(e == 31000 && w2 == 32000, $"direction levels still odd eastbound, even westbound ({e:0}, {w2:0})");
+    var d = EnRouteSeparation.DirLevel(east, 30500, false);
+    Check(d == 29000, $"down to the next eastbound level below ({d:0})");
+}
+
 Console.WriteLine("== Loops and unrealistic turns, in everything flown above (user, 28 Nov: \"Even one loop or unrealistic turn is a failure\")");
 {
     sectionOut.Drain();
