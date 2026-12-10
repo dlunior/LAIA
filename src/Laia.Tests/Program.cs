@@ -3612,7 +3612,7 @@ Console.WriteLine("== The user's place holds while they slow to keep their spaci
         if (r.Along(u) >= 0) userLand = world.Time;
         world.UserPos = u;
         world.Step(0.5);
-        if (world.Sequence is { } sq && t > 15) { if (seqs.Count == 0 || seqs[^1] != sq.Number) seqs.Add(sq.Number); if (sq.SpeedAdvice is { } sa && (sa.Contains("kt keeps your spacing") || sa.Contains("no speed change needed"))) advice ??= sa; }
+        if (world.Sequence is { } sq && t > 15) { if (seqs.Count == 0 || seqs[^1] != sq.Number) seqs.Add(sq.Number); if (sq.SpeedAdvice is { } sa && (sa.Contains("would keep your spacing") || sa.Contains("spacing behind") || sa.Contains("keep your speed"))) advice ??= sa; }
         if (!b.OnGround && !double.IsNaN(prevIas)) maxUp = Math.Max(maxUp, (b.Ias - prevIas) / 0.5);
         prevIas = b.Ias;
     }
@@ -3620,7 +3620,7 @@ Console.WriteLine("== The user's place holds while they slow to keep their spaci
     Console.WriteLine($"  your numbers: {string.Join(", ", seqs)}; advice: {advice ?? "none"}; the one behind sped up at most {maxUp:0.0} kt/s");
     Check(!log.Any(x => x.Contains("now ahead of N456CD") || x.Contains("(you): new sequence") || x.Contains("re-sequenced")), "nobody behind is put ahead of the user for slowing down, and no new sequence");
     Check(seqs.Zip(seqs.Skip(1)).All(p => p.Second < p.First), "the user's number only goes down (as the ones ahead land)");
-    Check(advice is not null && (advice.Contains("kt keeps your spacing") || advice.Contains("no speed change needed")), "the notice says what speed keeps the spacing (or that none is needed)");
+    Check(advice is not null && (advice.Contains("would keep your spacing") || advice.Contains("keep your speed")), "the notice says what speed keeps the spacing (or that none is needed)");
     Check(maxUp <= 1.55, "speeding up comes in gradually (1.5 kt a second or less)");
 }
 

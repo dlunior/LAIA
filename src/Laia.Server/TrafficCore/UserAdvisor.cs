@@ -546,9 +546,10 @@ public sealed partial class TrafficWorld
         }
         else if (ahead is not null && !double.IsNaN(ahead.EtaSec) && !double.IsNaN(me.EtaSec) && me.EtaSec - ahead.EtaSec < 0)
         {
-            // Predicted to land before the one it's sequenced behind (it's held up): no slowing to get behind it —
-            // the order is put right (UserAmongArrivals).
-            advice = $"you'll reach the runway before {ahead.Callsign} — no speed change needed";
+            // Predicted to land before the one it's sequenced behind: the notice still follows the sequence the traffic is
+            // flying (user, 10 Dec: told twice "you'll reach the runway before …" while sequenced behind RPA3662, which then
+            // merged 0.7 nm from him) — the one ahead is being kept ahead (or moved behind you); you follow it.
+            advice = $"follow {ahead.Callsign} — it's kept ahead of you; you're catching it, so don't speed up";
         }
         else if (ahead is not null && !double.IsNaN(ahead.EtaSec) && !double.IsNaN(me.EtaSec) && toGoNm > 8 && me.EtaSec > 120)
         {
@@ -557,7 +558,7 @@ public sealed partial class TrafficWorld
             var err = need - gapNow;          // > 0: too close by that many seconds
             var aheadNm = (ahead.Pos - u).Length / Geo2.MPerNm;
             if (err <= 15)
-                advice = $"no speed change needed — at the published speeds you'll be about {Math.Round(gapNow / 60 * 2) / 2:0.#} min behind {ahead.Callsign} at the runway ({need / 60:0.#} needed)";
+                advice = $"your spacing behind {ahead.Callsign} is good — about {Math.Round(gapNow / 60 * 2) / 2:0.#} min behind it at the runway at the published speeds ({need / 60:0.#} needed); keep your speed";
             else if (toGoNm > 25)
             {
                 // The scale on the user's speed beyond 20 nm that loses err seconds (found by halving: the prediction
@@ -580,8 +581,8 @@ public sealed partial class TrafficWorld
                     var mNow = tasNow / a; var mNew = Math.Max(Math.Round(mNow * scale, 2), Math.Min(Math.Round(mNow, 2), 0.74));
                     var desc = Math.Max(250, Math.Round(280 * scale / 10) * 10);
                     if (mNow - mNew >= 0.015)
-                        advice = $"Mach {mNew:.00}, then {desc:0} kt in the descent — keeps your spacing behind {ahead.Callsign} ({aheadNm:0} nm, {(gapNow / 60):0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA spaces the rest");
-                    else advice = $"no speed change needed — {ahead.Callsign} will be about {gapNow / 60:0.#} min ahead at the runway ({need / 60:0.#} needed)";
+                        advice = $"slowing to Mach {mNew:.00} now, then {desc:0} kt in the descent, would keep your spacing behind {ahead.Callsign} ({aheadNm:0} nm, {(gapNow / 60):0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA spaces the rest");
+                    else advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed";
                 }
                 else
                 {
@@ -589,8 +590,8 @@ public sealed partial class TrafficWorld
                     var kt = Math.Round(Math.Max(me.P.Vapp + 20, iasNow * scale) / 10) * 10;
                     if (UserAltFt < 10500) kt = Math.Min(kt, 250);
                     if (iasNow - kt >= 10)
-                        advice = $"about {kt:0} kt keeps your spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA spaces the rest");
-                    else advice = $"no speed change needed — {ahead.Callsign} will be about {gapNow / 60:0.#} min ahead at the runway ({need / 60:0.#} needed)";
+                        advice = $"slowing to {kt:0} kt now would keep your spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA spaces the rest");
+                    else advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed";
                 }
             }
         }
@@ -660,13 +661,14 @@ public sealed partial class TrafficWorld
                     (sq0.SpeedAdvice is null ? "" : $". {char.ToUpper(sq0.SpeedAdvice[0])}{sq0.SpeedAdvice[1..]}"), false));
             else if (Sequence is { } sq)
             {
-                var between = sq.AheadCallsign is null && sq.BehindCallsign is null ? "no traffic either side"
+                var between = sq.AheadCallsign is null && sq.BehindCallsign is null ? "nobody behind you either"
                     : $"between {sq.AheadCallsign ?? "—"}{(sq.AheadType is null ? "" : " (" + sq.AheadType + ")")} and {sq.BehindCallsign ?? "—"}{(sq.BehindType is null ? "" : " (" + sq.BehindType + ")")}";
-                list.Add(new Notice("seq", $"{(sq.Replanned ? "New sequence: " : "")}Number {sq.Number} for {sq.Runway}, {between}" +
+                var why = !sq.Replanned ? "" : sq.AheadCallsign is null ? " (nobody ahead of you now)" : $" ({sq.AheadCallsign} reaches the runway before you)";
+                list.Add(new Notice("seq", $"{(sq.Replanned ? "New sequence" + why + ": " : "")}Number {sq.Number} for {sq.Runway}, {(sq.AheadCallsign is null ? "nobody ahead of you" : $"follow {sq.AheadCallsign}")}; {between}" +
                     (sq.AheadWhere is null ? "" : $" — {sq.AheadCallsign} is at your {sq.AheadWhere}") +
                     (sq.SpeedAdvice is null ? "" : $". {char.ToUpper(sq.SpeedAdvice[0])}{sq.SpeedAdvice[1..]}"), sq.Replanned));
             }
-            Notices = list; return;
+            Notices = list; LogNotices(); return;
         }
         var nm = Geo2.MPerNm;
         // The runway the user is on or holding short of (within 90 m of its centreline, beside it or on it).
@@ -724,7 +726,22 @@ public sealed partial class TrafficWorld
             list.Add(new Notice("wait-" + o.Id, $"{o.Callsign} ({o.Type}) is {(o.Phase == "boarding" || o.Phase == "pushback" ? "waiting to push back" : "holding")} for you", false));
         AllClear(u, list);
         Notices = list.GroupBy(n => n.Id).Select(g => g.First()).OrderBy(n => n.Clear).Take(4).ToList();
+        LogNotices();
     }
+
+    /// <summary>Every notice shown to the user, word for word, when it appears or its wording changes (user, 10 Dec:
+    /// the notices weren't in the logs, so a review couldn't compare what he was told with what the traffic did).</summary>
+    private void LogNotices()
+    {
+        foreach (var n in Notices)
+        {
+            if (_noticeSaid.TryGetValue(n.Id, out var was) && was == n.Text) continue;
+            _noticeSaid[n.Id] = n.Text;
+            Log($"Notice to you: {n.Text}");
+        }
+        foreach (var id in _noticeSaid.Keys.Where(k => Notices.All(n => n.Id != k)).ToList()) _noticeSaid.Remove(id);
+    }
+    private readonly Dictionary<string, string> _noticeSaid = new();
 
     /// <summary>
     /// Give way on the taxiways (user, 16 Nov: "does LAIA notify the user if they need to give way to another aircraft
