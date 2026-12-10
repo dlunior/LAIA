@@ -31,22 +31,122 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     public string Motion => "laia";
     public void SetMotion(string mode) { }
 
-    public TrafficLevel Level
-    {
-        get => (settings.Get("traffic_level") ?? "medium") switch { "off" => TrafficLevel.Off, "light" => TrafficLevel.Light, "busy" => TrafficLevel.Busy, "real" => TrafficLevel.RealWorld, "peak" => TrafficLevel.Peak, _ => TrafficLevel.Medium };   // "normal" (older) = Medium
-    }
+    /// <summary>
+    /// The traffic level in force: the chosen level while traffic is on, Off while it's off (user, 9 Dec: "traffic off
+    /// by default until the user spawns at their gate of their departure field of their SimBrief plan. Then when they
+    /// get to their gate at the arrival field for 5 minutes it turns back off automatically").
+    /// </summary>
+    public TrafficLevel Level => _active ? ChosenLevel : TrafficLevel.Off;
 
-    /// <summary>The level's setting name ("normal" from older versions reads as "medium").</summary>
-    private string LevelName => (settings.Get("traffic_level") ?? "medium") is "normal" ? "medium" : settings.Get("traffic_level") ?? "medium";
+    /// <summary>The level picked on the control page (how busy), kept while traffic is off. A saved "off" from older
+    /// versions reads as medium: on and off are now their own switch.</summary>
+    private TrafficLevel ChosenLevel => ChosenName switch { "light" => TrafficLevel.Light, "busy" => TrafficLevel.Busy, "real" => TrafficLevel.RealWorld, "peak" => TrafficLevel.Peak, _ => TrafficLevel.Medium };
+    private string ChosenName => (settings.Get("traffic_level") ?? "medium") is "normal" or "off" ? "medium" : settings.Get("traffic_level") ?? "medium";
+
+    /// <summary>The level's name for the control page: "off" while traffic is off.</summary>
+    private string LevelName => _active ? ChosenName : "off";
 
     public void SetLevel(string level)
     {
         if (level == "normal") level = "medium";
         if (level is not ("off" or "light" or "medium" or "busy" or "real" or "peak")) return;
-        settings.Update(System.Text.Json.JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["traffic_level"] = level }));
-        if (LevelName != level) { log.LogWarning("Traffic level {level} wasn't saved (still {now})", level, LevelName); return; }
-        lock (_gate) foreach (var w in Worlds()) w.Level = Level;   // the destination ahead and the neighbouring fields too
+        lock (_gate)
+        {
+            if (level == "off")
+            {
+                // Off by hand: stays off for this flight plan (it isn't turned straight back on at the gate).
+                SetActive(false, "turned off on the control page", PlanKey(simBrief.Plan));
+                Shutdown("turned off on the control page");
+                return;
+            }
+            settings.Update(System.Text.Json.JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["traffic_level"] = level }));
+            if (ChosenName != level) { log.LogWarning("Traffic level {level} wasn't saved (still {now})", level, ChosenName); return; }
+            if (!_active) { SetActive(true, "turned on on the control page", null); _flown = false; _gateSince = double.NaN; }
+            foreach (var w in Worlds()) w.Level = Level;   // the destination ahead and the neighbouring fields too
+        }
         log.LogInformation("Traffic level: {level}", level);
+    }
+
+    // ------------------------------------------------------------------ traffic on and off by itself
+
+    private bool _active = (settings.Get("traffic_on") ?? "0") == "1";
+    private string _activeWhy = (settings.Get("traffic_on") ?? "0") == "1" ? "on (kept from before LAIA Server restarted)" : "off until you're at a gate at your SimBrief origin";
+    private bool _flown = (settings.Get("traffic_on") ?? "0") == "1";   // after a restart, a flight in progress counts as flown
+    private double _gateSince = double.NaN;
+    private string? _gateAt;
+    private double _originSince = double.NaN;
+
+    /// <summary>A flight plan's identity: callsign, origin, destination and route (a new plan is a new flight).</summary>
+    private static string? PlanKey(FlightPlan? p) => p is null ? null : $"{p.Callsign}|{p.Origin}|{p.Destination}|{p.Route}".ToUpperInvariant();
+
+    private void SetActive(bool on, string why, string? stopKey)
+    {
+        var changed = _active != on;
+        _active = on;
+        _activeWhy = (on ? "on: " : "off: ") + why;
+        var save = new Dictionary<string, string> { ["traffic_on"] = on ? "1" : "0" };
+        if (stopKey is not null) save["traffic_off_plan"] = stopKey;
+        settings.Update(System.Text.Json.JsonSerializer.SerializeToElement(save));
+        if (changed) log.LogInformation("Traffic {state}: {why}", on ? "ON" : "OFF", why);
+    }
+
+    /// <summary>
+    /// Turns traffic on at a parking spot of the SimBrief origin, and off after 5 minutes parked at a gate after a
+    /// flight (the arrival field, or wherever the user diverted or returned to). Starting elsewhere, or with no
+    /// SimBrief plan, traffic stays off until it's turned on on the control page. Turned off by hand, it stays off
+    /// for that flight plan.
+    /// </summary>
+    private void UpdateActive(AircraftState sim)
+    {
+        var now = Environment.TickCount64 / 1000.0;
+        var plan = simBrief.Plan;
+        var key = PlanKey(plan);
+        if (!_active)
+        {
+            if (plan is null || plan.Origin.Length == 0 || !sim.OnGround || sim.GroundSpeed > 3) { _originSince = double.NaN; return; }
+            if (key is not null && key == settings.Get("traffic_off_plan")) return;   // turned off (by hand or at the arrival gate) for this plan
+            var spot = ParkingAt(sim, plan.Origin, out var known);
+            // Without the airport's layout yet (LAIA Sim sends it once MSFS has loaded the airport), 60 s stopped on the
+            // ground within 2 nm of the origin counts as at the gate.
+            var near = !known && airports.Nearest(sim.Lat, sim.Lon, 2) is { } here && here.model.Icao.Equals(plan.Origin, StringComparison.OrdinalIgnoreCase)
+                       || !known && worldAirports.Find(plan.Origin) is { } op && Geo2.DistanceNm(sim.Lat, sim.Lon, op.lat, op.lon) < 2;
+            if (spot is null && !near) { _originSince = double.NaN; return; }
+            if (spot is null) { if (double.IsNaN(_originSince)) _originSince = now; if (now - _originSince < 60) return; }
+            SetActive(true, $"you're at {spot ?? "a stand"} at {plan.Origin}, your SimBrief origin ({plan.Callsign} to {plan.Destination})", null);
+            _flown = false; _gateSince = double.NaN; _originSince = double.NaN;
+            return;
+        }
+        // On: off again after 5 minutes parked after a flight.
+        if (!sim.OnGround && sim.AglFt > 500) _flown = true;
+        if (!_flown || !sim.OnGround || sim.GroundSpeed > 1) { _gateSince = double.NaN; return; }
+        var at = airports.Nearest(sim.Lat, sim.Lon, 3) is { } a ? a.model.Icao : null;
+        var gate = at is null ? null : ParkingAt(sim, at, out _);
+        if (gate is null) { _gateSince = double.NaN; return; }
+        if (double.IsNaN(_gateSince) || _gateAt != at + gate) { _gateSince = now; _gateAt = at + gate; return; }
+        if (now - _gateSince < 300) return;
+        SetActive(false, $"5 minutes at {gate} at {at} after your flight — back on at a gate of your next SimBrief origin", key);
+        Shutdown("parked at the arrival gate");
+    }
+
+    /// <summary>The parking spot the user is at (its label), or null; known says whether the airport's layout is in.</summary>
+    private string? ParkingAt(AircraftState sim, string icao, out bool known)
+    {
+        var model = airports.Model(icao);
+        known = model is { HasGround: true };
+        if (!known) return null;
+        var p = model!.Map.ToXY(sim.Lat, sim.Lon);
+        var best = model.Spots.MinBy(sp => (sp.P - p).Length);
+        return best is not null && (best.P - p).Length <= Math.Max(best.RadiusM + 15, 30) ? best.Label : null;
+    }
+
+    /// <summary>Every airport, neighbour, destination-ahead and leftover copy stopped at once: traffic is off.</summary>
+    private void Shutdown(string why)
+    {
+        var n = 0;
+        foreach (var w in Worlds().ToList()) { foreach (var f in w.Flights) { if (!f.Done) n++; f.Done = true; } w.Automatic = false; }
+        _world = null; _prep = null; _ahead = null; _aheadPrep = null; _testWorld = null;
+        _neighbours.Clear(); _retiring.Clear(); _neighbourFor = null;
+        if (n > 0) log.LogInformation("Traffic stopped ({why}): {n} aircraft removed", why, n);
     }
 
     public void Clear()
@@ -1267,6 +1367,8 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             return new
             {
                 level = (LevelName),
+                chosenLevel = ChosenName,
+                onOff = _activeWhy,
                 // The traffic airport's checklist, or (en route, no traffic airport) the destination's being prepared ahead.
                 preparing = _prep is { Ready: false } pp && w is not null && pp.Icao == w.Apt.Icao
                     ? new { icao = pp.Icao, ahead = false, seconds = (int)pp.Secs, items = pp.Items.Select(i => new { i.item, i.done, i.note }).ToList() }
@@ -1439,6 +1541,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             if (_neighbours.Any(n => n.Apt.Icao == icao)) continue;
             // Never a second copy of an airport LAIA already runs in full (the destination prepared ahead).
             if (_ahead?.Apt.Icao == icao) continue;
+            OneOwner(icao);
             var nb = new TrafficWorld(model, source)
             {
                 RunwayOnly = true, Level = Level, ClockFrom = () => main.ScheduleClock, ClockOwner = main, Automatic = _prep?.Ready ?? true,
@@ -1470,7 +1573,26 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
 
     private void UpdateWorld(AircraftState sim)
     {
+        UpdateActive(sim);
+        if (!_active) { if (Worlds().Any()) Shutdown("traffic is off"); return; }
         try { UpdateWorldCore(sim); UpdateAhead(sim); } finally { UpdateNeighbours(); }
+    }
+
+    /// <summary>
+    /// One airport, one owner (9 Dec, SJC–SLC: KSFO was rebuilt at 17:19 while the old copy still ran its close-in
+    /// arrivals, so SKW3011 and UAL2313 were sequenced to 28L by two copies at once, 0.4 nm apart): before a new copy of
+    /// an airport starts, any leftover copy of it is stopped and its airborne flights go back to the whole sky, which the
+    /// new copy takes them over from (sequenced).
+    /// </summary>
+    private void OneOwner(string icao)
+    {
+        foreach (var old in _retiring.Where(r => r.Apt.Icao.Equals(icao, StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            var n = old.Flights.Count(f => !f.Done);
+            foreach (var f in old.Flights) f.Done = true;
+            _retiring.Remove(old);
+            log.LogInformation("{icao}: an older copy of it was still running {n} flights — stopped, so only one copy runs it (they carry on from the whole sky)", icao, n);
+        }
     }
 
     /// <summary>
@@ -1496,6 +1618,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         }
         if (!want || _ahead is not null || model is null) return;
         if (!source.CatalogKnown) return;
+        OneOwner(model.Icao);
         _ahead = new TrafficWorld(model, source) { Level = Level, Automatic = false, HoldRunways = true, GenericTraffic = false, Log = s => log.LogInformation("{msg}", s) };
         _aheadPrep = new Prep(model.Icao);
         if (metar.Wind(model.Icao) is { } mw) _ahead.Wind = new Wind(mw.dir ?? 0, mw.kt);
@@ -1610,6 +1733,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     _testWorld = null;
                     return;
                 }
+                OneOwner(n.model.Icao);
                 _world = new TrafficWorld(n.model, source) { Level = Level, Automatic = false, HoldRunways = true, GenericTraffic = false, Log = s => log.LogInformation("{msg}", s) };
                 _prep = new Prep(n.model.Icao);
                 _world.Wind = new Wind(sim.WindDirection, sim.WindSpeed);
