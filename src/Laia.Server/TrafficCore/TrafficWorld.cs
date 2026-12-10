@@ -145,6 +145,7 @@ public sealed class Flight
     public List<(double S, double Kt)> SpeedLimits = new();
     /// <summary>The procedure's altitude restrictions on the path: at the fix at S, at or above Min and at or below Max (0 = none).</summary>
     public List<(double S, double Min, double Max)> AltLimits = new();
+    public string RealBandNote = "";
     /// <summary>The procedure restrictions still to be crossed (fix, altitude window, speed limit), to check they are met.</summary>
     public List<(double S, string Fix, double Min, double Max, double Kt)> Checks = new();
     public int ChecksMet;
@@ -4400,6 +4401,56 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>
+    /// Real traffic's heights along the whole way in (user, 10 Dec, KEWR: "even if LAIA couldn't read the chart, the descent
+    /// profile should be evident in the ADS-B data" — real FQM3 arrivals cross 30 nm out at 6,500–6,850 ft, LAIA's at
+    /// 10,600–11,800). Every 3 nm from where it is to 8 nm out, the middle half of the real arrivals to this runway near
+    /// there going the same way: no higher than the higher-than-most (3 in 4 lower) + 300 ft, and — where at least ten
+    /// passed — no lower than the lower-than-most (1 in 4 lower) − 300 ft. Published restrictions win: nothing within 2 nm
+    /// of a published limit, no ceiling under a published floor still ahead, none so soon after a published floor that it
+    /// couldn't be met at 300 ft per nm, and no floor above a published "at or below" ahead or above what a normal descent
+    /// still allows for the miles left. Where the data is thin, LAIA's own descent (a logged fallback) decides.
+    /// Close in (within 12 nm of the runway) a ceiling far under its own descent is still skipped (27 Nov, KJFK: a real
+    /// downwind crossing the final 2 nm out became a ceiling 25 flying miles from landing).
+    /// Applied after every plan and re-plan of an arrival's way in.
+    /// </summary>
+    private void RealDescentBand(Flight f, RunwayEnd rwy)
+    {
+        if (Learned is not { Samples.Count: > 0 } || f.Path is null) return;
+        var published = f.AltLimits.ToList();
+        var nmR = Geo2.MPerNm;
+        int ceilings = 0, floors = 0;
+        for (var sR = f.S; sR < f.ThrS - 8 * nmR; sR += 3 * nmR)
+        {
+            var at = f.Path.At(sR);
+            var hi = RealAltAt(rwy, at.p, at.dir, "arrival", 0.75, 5);
+            if (double.IsNaN(hi)) continue;
+            var lo = RealAltAt(rwy, at.p, at.dir, "arrival", 0.25, 10);
+            var left = (f.ThrS - sR) / nmR;
+            if (published.Any(c => Math.Abs(c.S - sR) < 2 * nmR && (c.Max > 0 || c.Min > 0))) continue;   // a published one right there
+            var ceil = Math.Ceiling((hi + 300) / 100) * 100;
+            var radialNm = (at.p - rwy.Threshold).Length / nmR;
+            var skipCeil = radialNm < 12 && ceil < ProfileLow(rwy, left) - 1500;
+            if (!skipCeil)
+            {
+                var floorAhead = published.Where(c => c.S >= sR && c.Min > 0).Select(c => c.Min).DefaultIfEmpty(0).Max();
+                var behind = published.Where(c => c.S < sR && c.Min > 0).Select(c => c.Min - (sR - c.S) / nmR * 300).DefaultIfEmpty(0).Max();
+                f.AltLimits.Add((sR, 0, Math.Max(Math.Max(ceil, floorAhead), behind)));
+                ceilings++;
+            }
+            if (!double.IsNaN(lo))
+            {
+                var floor = Math.Floor((lo - 300) / 100) * 100;
+                var capAhead = published.Where(c => c.S >= sR && c.Max > 0).Select(c => c.Max + (c.S - sR) / nmR * 300).DefaultIfEmpty(double.MaxValue).Min();
+                var reachable = rwy.ElevationFt + left * 300 - 500;
+                floor = Math.Min(floor, Math.Min(capAhead, reachable));
+                if (floor > rwy.ElevationFt + 1500 && floor < f.AltFt + 100) { f.AltLimits.Add((sR, floor, 0)); floors++; }
+            }
+        }
+        f.AltLimits.Sort((x, y) => x.S.CompareTo(y.S));
+        f.RealBandNote = ceilings + floors > 0 ? $"real heights: {ceilings} ceilings, {floors} floors" : "real heights: too few real arrivals here — LAIA's own descent";
+    }
+
+    /// <summary>
     /// Climbs no higher than real departures do where they go (7 Dec, KMSP: DAL1839 and SCX387 climbed into the
     /// arrivals' level, needed climb stops for SCX392 again and again, and DAL1839 still came within 2.5 nm / 830 ft of
     /// it): every 3 nm from 3 to 25 nm after the runway, the higher-than-most altitude (3 in 4 lower) of the real
@@ -5902,39 +5953,7 @@ public sealed partial class TrafficWorld
             if (c.AltMinFt > 0 || c.AltMaxFt > 0) f.AltLimits.Add((f.Path.PointS[i], c.AltMinFt, c.AltMaxFt));
             if (c.Fix.Length > 0 && !onRoute.Any(x => x.Item2.Fix == c.Fix)) onRoute.Add((f.Path.PointS[i], c));
         }
-        // Real traffic's altitudes along the whole way in, as ceilings where nothing published says otherwise (user, 19
-        // Nov: "at the very least it could give the injection some guidance at what altitudes to start aircraft if the
-        // STAR data is missing or not specified"): every 3 nm from where it is to 8 nm out, no higher than the real
-        // arrivals to this runway near there (median + 500 ft, five or more needed) — never below a published floor
-        // still ahead. The hand-over starts an arrival no higher than these allow (and down in time for them).
-        if (Learned is { Samples.Count: > 0 })
-        {
-            var published = f.AltLimits.ToList();
-            var nmR = Geo2.MPerNm;
-            for (var sR = 0.0; sR < f.ThrS - 8 * nmR; sR += 3 * nmR)
-            {
-                var at = f.Path.At(sR);
-                var alt = RealAltAt(rwy, at.p, at.dir);
-                if (double.IsNaN(alt)) continue;
-                var ceil = Math.Ceiling((alt + 500) / 100) * 100;
-                // Never one far under this arrival's own descent for the miles it still has to fly (27 Nov, KJFK: the
-                // real-track downwind for 22L crosses the final 2 nm out; the real arrivals' altitude there — on short
-                // final — became a ceiling 25 flying miles from landing, and AAL234, JBU1119, AAL307 and JBU2824 came down
-                // to 853 ft, flew the downwind level there and went around "not stable, 12 nm out at 855 ft").
-                if (ceil < ProfileLow(rwy, (f.ThrS - sR) / nmR) - 1500) continue;
-                // Published restrictions win (user, 19 Nov: "make sure STAR altitude restrictions trump ADSB data"): no
-                // real-traffic ceiling under a published floor still ahead, none near a published limit, and none
-                // tighter than the 3:1 descent to a published "at or below" ahead would allow anyway is needed.
-                var floor = published.Where(c => c.S >= sR && c.Min > 0).Select(c => c.Min).DefaultIfEmpty(0).Max();
-                if (published.Any(c => Math.Abs(c.S - sR) < 2 * nmR && c.Max > 0)) continue;   // a published one right there
-                // …nor so soon after a published floor that it couldn't be met: room to be at that floor over its fix and
-                // come down at 300 ft per nm after it (Midway, 19 Nov: STKNY/HALIE "at 6,000" crossed at 5,550 ft — a
-                // real-traffic ceiling 2–3 nm past the fix pulled the descent through it).
-                var behind = published.Where(c => c.S < sR && c.Min > 0).Select(c => c.Min - (sR - c.S) / nmR * 300).DefaultIfEmpty(0).Max();
-                f.AltLimits.Add((sR, 0, Math.Max(Math.Max(ceil, floor), behind)));
-            }
-            f.AltLimits.Sort((x, y) => x.S.CompareTo(y.S));
-        }
+        RealDescentBand(f, rwy);
         SetChecks(f, onRoute);
         // Every named fix still on the route (for the predicted times at the fixes).
         f.Fixes.Clear(); f.FixEtas.Clear(); f.FixPred10.Clear();
@@ -7237,6 +7256,12 @@ public sealed partial class TrafficWorld
         // Descent speed above 10,000 ft (about 280 kt for jets), slowing to 250 kt on the level piece at 10,000 ft.
         var high = f.Rwy is not null && d > D10(f.Rwy) + 4;
         double t = high ? (f.P.Family == "turboprop" ? 230 : 280) : d > 20 ? 250 : d > 12 ? 210 : d > 7 ? 180 : d > 5 ? 170 : f.P.Vapp;
+        // Real traffic's speed here (user, 10 Dec: "can we also incorporate avg speed data from ADS-B data too?"): the
+        // median indicated speed of the real arrivals to this runway with this many track miles to go (ground speed
+        // over many days, so the winds average out, turned into indicated for the height they flew). Jets only, within
+        // 30 kt of the standard speed; the rules (250 below 10,000, published limits) and the spacing still win below.
+        if (f.Rwy is { } rr && f.P.Family != "turboprop" && d > 12 && RealIasBand(rr, d) is { } band)
+            t = Math.Clamp(band.p50, t - 30, high ? t + 20 : Math.Min(250, t + 30));
         // The learned way (Release 4b): below 10,000 ft, the speed real controllers have this kind of aircraft fly at
         // this distance to go when nothing's in the way — within 40 kt of the standard steps, never over 250 kt.
         if (!high && Atc is { } atc && d >= AtcModel.NomFrom)
@@ -7259,6 +7284,53 @@ public sealed partial class TrafficWorld
         if (f.P.Family == "turboprop" && d <= 20) t = Math.Min(t, d > 5 ? 170 : f.P.Vapp);
         if (d < 12) t = Math.Min(t, f.P.Vapp + 10 * Math.Max(0, d - 3));
         return Math.Max(t, f.P.Vapp);
+    }
+
+    private AirportProfile? _iasFor;
+    private readonly Dictionary<string, SortedDictionary<int, List<double>>> _ias = new();
+    /// <summary>
+    /// The real arrivals' indicated speed with <paramref name="toGoNm"/> track miles to go to this runway: the middle half
+    /// and the median (ten or more needed in the 2-nm band). From the learned tracks: ground speed between points (their
+    /// seconds to landing), over many days and winds, made indicated for the height flown (2% per 1,000 ft).
+    /// </summary>
+    internal (double p25, double p50, double p75, int n)? RealIasBand(RunwayEnd rwy, double toGoNm)
+    {
+        if (Learned is not { Samples.Count: > 0 } prof) return null;
+        Dictionary<string, SortedDictionary<int, List<double>>> map;
+        lock (_ias)
+        {
+            if (!ReferenceEquals(_iasFor, prof)) { _ias.Clear(); _iasFor = prof; }
+            if (!_ias.TryGetValue(rwy.Ident, out var bands))
+            {
+                bands = new();
+                foreach (var smp in prof.Samples)
+                {
+                    if (smp.Kind != "arrival" || smp.Runway != rwy.Ident || smp.Points.Count < 3) continue;
+                    var pts = smp.Points.Where(q => q.Length >= 4).ToList();
+                    var toGo = 0.0;
+                    for (var i = pts.Count - 1; i > 0; i--)
+                    {
+                        var a = pts[i - 1]; var b = pts[i];
+                        var dNm = Geo2.DistanceNm(a[0], a[1], b[0], b[1]);
+                        var dt = Math.Abs(a[3] - b[3]);
+                        toGo += dNm;
+                        if (dt < 5 || dNm < 0.2) continue;
+                        var gs = dNm / dt * 3600;
+                        var alt = (a[2] + b[2]) / 2;
+                        if (gs < 100 || gs > 650 || alt <= 0) continue;
+                        var ias = gs * 100 / Wind.Tas(100, alt);
+                        var key = (int)(toGo / 2);
+                        if (!bands.TryGetValue(key, out var l)) bands[key] = l = new();
+                        l.Add(ias);
+                    }
+                }
+                foreach (var l in bands.Values) l.Sort();
+                _ias[rwy.Ident] = bands;
+            }
+            map = _ias;
+        }
+        if (!map[rwy.Ident].TryGetValue((int)(toGoNm / 2), out var v) || v.Count < 10) return null;
+        return (v[v.Count / 4], v[v.Count / 2], v[v.Count * 3 / 4], v.Count);
     }
 
     /// <summary>Predicted seconds until this arrival crosses the threshold, flying its planned speeds (and the wind on final).</summary>
@@ -7516,6 +7588,7 @@ public sealed partial class TrafficWorld
         f.S = 0;
         f.SpeedLimits.Clear();
         f.AltLimits.Clear(); f.Checks.Clear(); f.Fixes.Clear(); f.FixEtas.Clear();
+        RealDescentBand(f, best);
         f.LandingChecked = false; f.StableChecked = false;
         if (f.Phase == "final") f.SetPhase("approach", Time);
         f.Frozen = false; f.Rejoin = true; f.SlowDv = 0; f.EtaAt = -99;
@@ -7613,6 +7686,7 @@ public sealed partial class TrafficWorld
         f.S = 0;
         f.SpeedLimits.Clear();
         f.AltLimits.Clear(); f.Checks.Clear(); f.Fixes.Clear(); f.FixEtas.Clear();   // vectored: ATC's altitudes now
+        RealDescentBand(f, rwy);   // …within the real arrivals' heights
         f.LandingChecked = false;
         f.StableChecked = false;
         if (f.Phase == "final") f.SetPhase("approach", Time);
