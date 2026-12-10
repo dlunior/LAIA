@@ -220,6 +220,9 @@ public sealed class Flight
     public bool Rejoin;
     /// <summary>Sequenced behind the user (it takes the delay; kept there unless the user falls clearly behind it).</summary>
     public bool BehindUser;
+    // Ahead of the user when the user was 35 minutes or less from landing: stays ahead (the user's place doesn't flip
+    // back and forth) unless the tie rule or a break-off moves it behind.
+    public bool AheadOfUser;
     public double BehindUserReleased = double.NegativeInfinity;
     /// <summary>The real tracks off its STAR (shortest to longest), which one it flies, and where that one leaves the STAR.</summary>
     public List<(int cut, List<V2> pts, double lenNm)>? Fan;
@@ -1291,9 +1294,8 @@ public sealed partial class TrafficWorld
             }
             // (The order itself is kept from 60 flying miles in, or once in the sequence if sooner, so the approach can plan
             // its downwinds; further out it simply follows each one's predicted time.)
-            // Frozen too once it's 35 minutes from landing (user, 10 Dec: the order far out kept reshuffling — "number 18",
-            // then behind you, then not — as real metering freezes its sequence about 30–40 minutes out).
-            foreach (var f in g) if (f == UserArr || double.IsNaN(f.OrderKey) || !f.Frozen || !(f.InSeq || f.Path is null || (f.ThrS - f.S) / Geo2.MPerNm <= 60 || f.EtaNominal - Time <= 2100)) f.OrderKey = f.EtaNominal + (f == UserArr ? 0 : LearnedOrderOffset(f, g.Count()));
+            // (The user's own place is frozen 35 minutes out — see UserAmongArrivals.)
+            foreach (var f in g) if (f == UserArr || double.IsNaN(f.OrderKey) || !f.Frozen || !(f.InSeq || f.Path is null || (f.ThrS - f.S) / Geo2.MPerNm <= 60)) f.OrderKey = f.EtaNominal + (f == UserArr ? 0 : LearnedOrderOffset(f, g.Count()));
             // One coming back round (a break-off, a go-around) goes behind every arrival nearer the runway than it — never
             // in front of one already on its way in, which would then be broken off in turn (KORD Peak, 18 Nov: AAL1974
             // broke off, then AAL2616 and UAL415 behind it, each "200+ s short" behind the one before).
@@ -8172,11 +8174,30 @@ public sealed partial class TrafficWorld
     /// - one behind the user stays behind (it takes the delay) — a few seconds of estimate either way never flips it —
     ///   until the user is clearly later than it would land on its own (3 minutes) or it's much nearer the runway.
     /// </summary>
+    private readonly HashSet<string> _userHeldBehind = new();
     private void UserAmongArrivals(Flight me, List<Flight> g)
     {
         var meEta = me.EtaSec;
         if (double.IsNaN(meEta)) return;
         var du = me.ThrS / Geo2.MPerNm;
+        // The user's place is frozen once they're 35 minutes from landing (user, 10 Dec, KEWR: "number 18", then behind
+        // RPA3662, then ahead of it again — real metering freezes its order about 30–40 minutes out). An AI arrival ahead
+        // of the user then stays ahead: the user's number doesn't jump in front of it as the predictions wobble. Only the
+        // tie rule (within 2 minutes), a break-off or a go-around moves it behind, and those are logged with the reason.
+        if (meEta <= 2100)
+        {
+            foreach (var o in g)
+            {
+                if (o == me || o.Path is null || o.BehindUser || o.Rejoin || o.WentAround) { o.AheadOfUser = false; continue; }
+                if (o.OrderKey <= me.OrderKey) o.AheadOfUser = true;
+                else if (o.AheadOfUser)
+                {
+                    me.OrderKey = o.OrderKey + 0.5;
+                    if (_userHeldBehind.Add(o.Callsign)) Log($"{me.Callsign} (you): kept behind {o.Callsign} — the order is frozen 35 minutes out and it was ahead of you");
+                }
+            }
+        }
+        else foreach (var o in g) o.AheadOfUser = false;
         foreach (var o in g)
         {
             if (o == me || o.Path is null) continue;

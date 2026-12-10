@@ -13,6 +13,10 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
 {
     private readonly object _gate = new();
     private readonly LogRepeatGuard _repeat = new();
+    /// <summary>The flight source, one caller at a time: the airports now step side by side on their own cores.</summary>
+    private readonly SyncFlightSource _syncSource = new(source);
+    /// <summary>Who's flying at each airport, taken before the airports step side by side (a callsign in use elsewhere).</summary>
+    private Dictionary<TrafficWorld, HashSet<string>> _callsigns = new();
     /// <summary>The airports' log lines, the same line again within 5 minutes left out.</summary>
     private void WorldLog(string s) { if (_repeat.Pass(s) is { } line) log.LogInformation("{msg}", line); }
     private readonly List<TrafficWorld> _neighbours = new();
@@ -598,17 +602,33 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
 
     public void RestartSelfTest() { lock (_gate) { _shadowDoneFor = null; _shadow = null; _shadowDone.Clear(); _shadowSummary.Clear(); } }
 
+    // Airports waiting for their self-test (the world as it was set up: its data is only read).
+    private readonly List<TrafficWorld> _selfTestQueue = new();
+    private double _parkedSince = double.NaN;
+
     private void SelfTestStep()
     {
+        var ver = typeof(TrafficEngine).Assembly.GetName().Version?.ToString(3);
+        // Every airport in play is queued once (the traffic airport, the destination prepared ahead, the neighbours).
+        if (_world is not null && _prep is { Ready: true })
+            foreach (var x in new[] { _world }.Concat(_ahead is null ? Array.Empty<TrafficWorld>() : new[] { _ahead }).Concat(_neighbours))
+                if (x.Learned is not null && x.Schedule is { Legs.Count: > 0 } && !_shadowDone.Contains($"{ver}|{x.Apt.Icao}") && _selfTestQueue.All(q => q.Apt.Icao != x.Apt.Icao))
+                    _selfTestQueue.Add(x);
+        // Never while the user is flying (user, 10 Dec, KEWR: the self-test switching airports during the arrival froze the
+        // traffic 3 and 8.5 s): only with traffic off, or parked (stopped on the ground for 2 minutes — at the gate before
+        // the flight). Paused, not lost, as soon as they move.
+        var sim = state.Sim;
+        var parked = sim is { Connected: true, OnGround: true } && sim.GroundSpeed < 1;
+        if (!parked) _parkedSince = double.NaN; else if (double.IsNaN(_parkedSince)) _parkedSince = Environment.TickCount64 / 1000.0;
+        var allowed = !_active || (parked && Environment.TickCount64 / 1000.0 - _parkedSince > 120);
+        if (!allowed) return;
         if (_shadow is null)
         {
             // Every airport in play, one after another (plan: "a self-test across several airports"): the traffic
             // airport first, then the destination prepared ahead and the neighbouring fields — each replayed as a full
             // airport at Peak — so a change is judged at airports of different shapes, not one.
-            if (_world is null || _prep is not { Ready: true }) return;
-            var ver = typeof(TrafficEngine).Assembly.GetName().Version?.ToString(3);
-            var w = new[] { _world }.Concat(_ahead is null ? Array.Empty<TrafficWorld>() : new[] { _ahead }).Concat(_neighbours)
-                .FirstOrDefault(x => x.Learned is not null && x.Schedule is { Legs.Count: > 0 } && !_shadowDone.Contains($"{ver}|{x.Apt.Icao}"));
+            var w = _selfTestQueue.FirstOrDefault(x => !_shadowDone.Contains($"{ver}|{x.Apt.Icao}"));
+            _selfTestQueue.RemoveAll(x => _shadowDone.Contains($"{ver}|{x.Apt.Icao}") || x == w);
             if (w is null) return;
             _shadowKey = $"{ver}|{w.Apt.Icao}";
             if (_shadowDoneFor == _shadowKey) return;
@@ -643,13 +663,25 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         _shadowDoneFor = _shadowKey;
         if (_shadowKey is not null) _shadowDone.Add(_shadowKey);
         var mins = (DateTime.UtcNow.Ticks - _shadowStartedAt) / TimeSpan.TicksPerMinute;
-        var card = Scorecard(_shadowLog, sh, mins);
-        foreach (var line in card) log.LogInformation("{line}", line);
-        // One line across the airports tested so far.
-        var landed = _shadowLog.Count(l => l.Contains(": landed runway"));
-        int C(string k) => _shadowLog.Count(l => l.Contains(k));
-        _shadowSummary.Add($"{sh.Apt.Icao} {landed} landings, break-offs {C("breaking off")}, go-arounds {C("going around")}, separation {C("SEPARATION")}, removed {C("removed after")}{(sh.SlotSummary is { } ss ? ", " + ss : "")}");
-        if (_shadowSummary.Count > 1) log.LogInformation("Self-test, all airports so far ({n}): {s}", _shadowSummary.Count, string.Join(" | ", _shadowSummary));
+        // The scorecard is worked out away from the traffic (reading 20,000 lines took seconds — part of the freezes).
+        var lines = _shadowLog.ToList();
+        var slotSummary = sh.SlotSummary;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                var card = Scorecard(lines, sh, mins);
+                foreach (var line in card) log.LogInformation("{line}", line);
+                var landed = lines.Count(l => l.Contains(": landed runway"));
+                int C(string k) => lines.Count(l => l.Contains(k));
+                lock (_shadowSummary)
+                {
+                    _shadowSummary.Add($"{sh.Apt.Icao} {landed} landings, break-offs {C("breaking off")}, go-arounds {C("going around")}, separation {C("SEPARATION")}, removed {C("removed after")}{(slotSummary is { } ss ? ", " + ss : "")}");
+                    if (_shadowSummary.Count > 1) log.LogInformation("Self-test, all airports so far ({n}): {s}", _shadowSummary.Count, string.Join(" | ", _shadowSummary));
+                }
+            }
+            catch (Exception ex) { log.LogInformation("Self-test scorecard failed: {msg}", ex.Message); }
+        });
     }
 
     /// <summary>The self-test's scorecard: what happened in the hour, per 10 landings, and the worst moments.</summary>
@@ -1475,7 +1507,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 if (_testWorld is null || _testWorld.Apt.Icao != rwy.Airport)
                 {
                     var model = AirportModel.RunwayOnly(rwy.Airport, rwy.Lat, rwy.Lon, rwy.ElevationFt, rwy.TrueHeading, rwy.LengthFt, rwy.Id, rwy.Lat, rwy.Lon);
-                    _testWorld = new TrafficWorld(model, source) { Automatic = false, Log = WorldLog };
+                    _testWorld = new TrafficWorld(model, _syncSource) { Automatic = false, Log = WorldLog };
                 }
                 w = _testWorld;
             }
@@ -1551,7 +1583,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             // Never a second copy of an airport LAIA already runs in full (the destination prepared ahead).
             if (_ahead?.Apt.Icao == icao) continue;
             OneOwner(icao);
-            var nb = new TrafficWorld(model, source)
+            var nb = new TrafficWorld(model, _syncSource)
             {
                 RunwayOnly = true, Level = Level, ClockFrom = () => main.ScheduleClock, ClockOwner = main, Automatic = _prep?.Ready ?? true,
                 Log = WorldLog,
@@ -1628,7 +1660,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         if (!want || _ahead is not null || model is null) return;
         if (!source.CatalogKnown) return;
         OneOwner(model.Icao);
-        _ahead = new TrafficWorld(model, source) { Level = Level, Automatic = false, HoldRunways = true, GenericTraffic = false, Log = WorldLog };
+        _ahead = new TrafficWorld(model, _syncSource) { Level = Level, Automatic = false, HoldRunways = true, GenericTraffic = false, Log = WorldLog };
         _aheadPrep = new Prep(model.Icao);
         if (metar.Wind(model.Icao) is { } mw) _ahead.Wind = new Wind(mw.dir ?? 0, mw.kt);
         _aheadNeighbourWant = NeighbourWant(model, Family(model));
@@ -1743,7 +1775,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     return;
                 }
                 OneOwner(n.model.Icao);
-                _world = new TrafficWorld(n.model, source) { Level = Level, Automatic = false, HoldRunways = true, GenericTraffic = false, Log = WorldLog };
+                _world = new TrafficWorld(n.model, _syncSource) { Level = Level, Automatic = false, HoldRunways = true, GenericTraffic = false, Log = WorldLog };
                 _prep = new Prep(n.model.Icao);
                 _world.Wind = new Wind(sim.WindDirection, sim.WindSpeed);
                 log.LogInformation("Traffic airport: {icao} {name} ({nm:0} nm away); taxi map {cal}; {desc}", n.model.Icao, n.model.Name, n.nm, n.model.Calibration, n.model.Describe());
@@ -1882,14 +1914,30 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                             var icaoM = w.Apt.Icao;
                             w.MeterOf ??= l => MeterFor(icaoM, l);
                             var self = w;
-                            w.CallsignInUse ??= cs => Worlds().Any(o => o != self && o.Flights.Any(f => !f.Done && f.Kind != "parked" && f.Callsign == cs));
+                            w.CallsignInUse ??= cs => _callsigns.Any(kv => kv.Key != self && kv.Value.Contains(cs));
                             if (w == _world) UpdatePrep(w, _prep, _neighbours);
                             else if (w == _ahead) UpdatePrep(w, _aheadPrep, Array.Empty<TrafficWorld>());
                         }
                         w.WeekMinute = live && sim!.ZuluWeekMinute >= 0 ? sim.ZuluWeekMinute : WeekMinuteNow();
-                        // Don't run traffic while nobody is flying (sim closed): it would all depart unseen.
-                        if (live || w.Flights.Any(f => f.Test)) w.Step(dt);
-                        Part(w.Apt.Icao);
+                        Part(w.Apt.Icao + " set-up");
+                    }
+                    // The airports step side by side, each on its own core (user, 10 Dec: the server PC sat at 1% while
+                    // each airport waited for the one before — one slow airport held up all the traffic). Don't run
+                    // traffic while nobody is flying (sim closed): it would all depart unseen.
+                    {
+                        var stepping = Worlds().Where(w => live || w.Flights.Any(f => f.Test)).ToList();
+                        _callsigns = Worlds().ToDictionary(w => w, w => w.Flights.Where(f => !f.Done && f.Kind != "parked").Select(f => f.Callsign).ToHashSet());
+                        var times = new System.Collections.Concurrent.ConcurrentDictionary<string, double>();
+                        Parallel.ForEach(stepping, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 2) }, w =>
+                        {
+                            var sw1 = System.Diagnostics.Stopwatch.StartNew();
+                            try { w.Step(dt); }
+                            catch (Exception ex) { log.LogWarning("{icao} step failed: {msg}", w.Apt.Icao, ex.Message); }
+                            times[w.Apt.Icao] = sw1.Elapsed.TotalMilliseconds;
+                        });
+                        partSw.Restart();
+                        foreach (var (k, v) in times.OrderByDescending(x => x.Value)) parts.Add((k, v));
+                        Part("airports side by side");
                     }
                     _retiring.RemoveAll(w => w.Flights.Count == 0 || w.Flights.All(f => f.Kind == "parked"));
                     // LAIA's own track recording (map replay, and the log reviews): each world's log lines about an
