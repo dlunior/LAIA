@@ -12,6 +12,9 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     SimBriefService simbrief, ServerState state, ScheduleStore schedules, RealTimetableService timetable, NetworkStore network, WorldAirports worldAirports, RoutesDb routesDb, NasrDb nasrDb, AdsbHistory history, MetarReader metar, WindsAloftReader winds, LiveRunways liveRunways, SimBriefService simBrief, PerfMonitor perf, ILogger<TrafficEngine> log) : BackgroundService
 {
     private readonly object _gate = new();
+    private readonly LogRepeatGuard _repeat = new();
+    /// <summary>The airports' log lines, the same line again within 5 minutes left out.</summary>
+    private void WorldLog(string s) { if (_repeat.Pass(s) is { } line) log.LogInformation("{msg}", line); }
     private readonly List<TrafficWorld> _neighbours = new();
     private List<string> _neighbourWant = new();
     private TrafficWorld? _neighbourFor;
@@ -1466,7 +1469,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 if (_testWorld is null || _testWorld.Apt.Icao != rwy.Airport)
                 {
                     var model = AirportModel.RunwayOnly(rwy.Airport, rwy.Lat, rwy.Lon, rwy.ElevationFt, rwy.TrueHeading, rwy.LengthFt, rwy.Id, rwy.Lat, rwy.Lon);
-                    _testWorld = new TrafficWorld(model, source) { Automatic = false, Log = s => log.LogInformation("{msg}", s) };
+                    _testWorld = new TrafficWorld(model, source) { Automatic = false, Log = WorldLog };
                 }
                 w = _testWorld;
             }
@@ -1545,7 +1548,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             var nb = new TrafficWorld(model, source)
             {
                 RunwayOnly = true, Level = Level, ClockFrom = () => main.ScheduleClock, ClockOwner = main, Automatic = _prep?.Ready ?? true,
-                Log = s => log.LogInformation("{msg}", s),
+                Log = WorldLog,
             };
             nb.Wind = main.Wind;
             nb.SelectRunways(true);
@@ -1619,7 +1622,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         if (!want || _ahead is not null || model is null) return;
         if (!source.CatalogKnown) return;
         OneOwner(model.Icao);
-        _ahead = new TrafficWorld(model, source) { Level = Level, Automatic = false, HoldRunways = true, GenericTraffic = false, Log = s => log.LogInformation("{msg}", s) };
+        _ahead = new TrafficWorld(model, source) { Level = Level, Automatic = false, HoldRunways = true, GenericTraffic = false, Log = WorldLog };
         _aheadPrep = new Prep(model.Icao);
         if (metar.Wind(model.Icao) is { } mw) _ahead.Wind = new Wind(mw.dir ?? 0, mw.kt);
         _aheadNeighbourWant = NeighbourWant(model, Family(model));
@@ -1734,7 +1737,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     return;
                 }
                 OneOwner(n.model.Icao);
-                _world = new TrafficWorld(n.model, source) { Level = Level, Automatic = false, HoldRunways = true, GenericTraffic = false, Log = s => log.LogInformation("{msg}", s) };
+                _world = new TrafficWorld(n.model, source) { Level = Level, Automatic = false, HoldRunways = true, GenericTraffic = false, Log = WorldLog };
                 _prep = new Prep(n.model.Icao);
                 _world.Wind = new Wind(sim.WindDirection, sim.WindSpeed);
                 log.LogInformation("Traffic airport: {icao} {name} ({nm:0} nm away); taxi map {cal}; {desc}", n.model.Icao, n.model.Name, n.nm, n.model.Calibration, n.model.Describe());

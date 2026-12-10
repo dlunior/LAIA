@@ -4286,6 +4286,19 @@ Console.WriteLine("== Real routes between airport pairs (the LAIA Collector's AD
     PairRoutes.Set(Array.Empty<PairRoutes.Route>());   // not used by the other checks
 }
 
+Console.WriteLine("== The log's repeat guard: the same line again within 5 minutes left out, then counted");
+{
+    var now = 0.0;
+    var g = new LogRepeatGuard(() => now);
+    var a = g.Pass("SKW4042: descending early to 10,000 ft below DAL1196 (you)");
+    now = 10; var b = g.Pass("SKW4042: descending early to 10,000 ft below DAL1196 (you)");
+    now = 20; var c = g.Pass("SKW4042: descending early to 10,000 ft below DAL1196 (you)");
+    now = 30; var d = g.Pass("SWA2516: departing runway 01L");
+    now = 400; var e = g.Pass("SKW4042: descending early to 10,000 ft below DAL1196 (you)");
+    Check(a is not null && b is null && c is null && d is not null, "repeats within 5 minutes are left out, other lines go through");
+    Check(e is not null && e.Contains("also 2 more times"), $"next time it says how many were left out ({e})");
+}
+
 Console.WriteLine("== Loops and unrealistic turns, in everything flown above (user, 28 Nov: \"Even one loop or unrealistic turn is a failure\")");
 {
     sectionOut.Drain();

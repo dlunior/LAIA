@@ -1962,6 +1962,7 @@ public sealed partial class TrafficWorld
         // guard (JFK at Peak had been capped at 16 at once, arrivals and departures together — taken over up to 50
         // minutes out, its inbound traffic alone filled that).
         var (_, cap, _, _) = Budget;
+        active += ReleaseQueue(cap - active);
         foreach (var l in legs)
         {
             if (active >= cap)
@@ -1973,9 +1974,9 @@ public sealed partial class TrafficWorld
             {
                 var u = Until(l.DepMin);
                 if (u > -12 || u < -16 || _done.Contains(Key(l, 'D'))) continue;
-                if (CallsignBusy(l.Callsign)) continue;
+                if (CallsignBusy(l.Callsign) || _depQueue.Any(q => q.f.Callsign == l.Callsign)) continue;
                 if (l.Reg.Length > 0 && Flights.Any(f => !f.Done && f.Reg == l.Reg)) continue;
-                if (SpawnLinedUp(l) is not null) { _done.Add(Key(l, 'D')); active++; Movements++; }
+                if (QueueDeparture(l)) _done.Add(Key(l, 'D'));
             }
             else if (l.Arr == me && Keep(l))
             {
@@ -2002,6 +2003,104 @@ public sealed partial class TrafficWorld
             }
         }
     }
+
+    // ------------------------------------------------------------------ neighbouring fields: the hidden departure queue
+
+    /// <summary>
+    /// A neighbouring field's departures wait in a queue on the server, unseen (user, 9 Dec: "create a hidden queue and
+    /// just have them spawn on the runway and take off on a realistic cadence, and fly the proper SID and enroute on the
+    /// way to their destination"): the runway and SID chosen once as it joins; it appears lined up only when it can go
+    /// (runway clear, the next arrival far enough out, nothing on a crossing runway in the way, wake spacing done) and
+    /// at the rhythm real departures off that runway keep at that hour (the ADS-B), never closer than the rules allow.
+    /// </summary>
+    private readonly List<(Flight f, double since)> _depQueue = new();
+    private readonly Dictionary<int, double> _lastRelease = new();
+
+    private bool QueueDeparture(ScheduleLeg l)
+    {
+        if (DepRwy is null) SelectRunways(true);
+        if (DepRwy is null) return false;
+        var f = new Flight
+        {
+            Id = NewId(), Callsign = l.Callsign, Airline = l.Operator, Type = l.Type, Other = l.Arr, Kind = "departure", P = Perf.For(l.Type),
+            Reg = l.Reg, Title = l.Title, Brand = l.Airline,
+        };
+        f.Rwy = DepartureRunwayFor(f);
+        if (f.Rwy is null) return false;
+        _depQueue.Add((f, Time));
+        Log($"{f.Callsign}: in the departure queue for {f.Rwy.Ident} (unseen until it can go; real departures there go about every {RealCadenceSec(f.Rwy):0} s at this hour)");
+        return true;
+    }
+
+    /// <summary>Lets queued departures go (lined up, rolling within seconds) when each can; returns how many went.</summary>
+    private int ReleaseQueue(int room)
+    {
+        var n = 0;
+        foreach (var (f, since) in _depQueue.OrderBy(q => q.since).ToList())
+        {
+            if (n >= room) break;
+            var rwy = f.Rwy!;
+            // The runway in use changed while it waited: the runway (and SID) chosen again, once.
+            if (!DepRwys.Any(e => e.Runway == rwy.Runway && e.Ident == rwy.Ident) && DepRwys.Count > 0)
+            {
+                f.SidPick = null;
+                f.Rwy = DepartureRunwayFor(f);
+                if (f.Rwy is null) { _depQueue.RemoveAll(q => q.f == f); continue; }
+                rwy = f.Rwy;
+            }
+            if (Time - since > 1800) { _depQueue.RemoveAll(q => q.f == f); Log($"{f.Callsign}: left the departure queue for {rwy.Ident} after 30 minutes (never a gap)"); continue; }
+            // One at a time per runway, in order.
+            if (_depQueue.Where(q => q.f.Rwy?.Runway == rwy.Runway).MinBy(q => q.since).f != f) continue;
+            if (_lastRelease.TryGetValue(rwy.Runway, out var lr) && Time - lr < RealCadenceSec(rwy)) continue;
+            if (Flights.Any(o => !o.Done && o.Rwy?.Runway == rwy.Runway && o.OnGround) || OppositeArrival(rwy) is not null || UserOnRunway(rwy.Runway)) continue;
+            f.Pos = rwy.Threshold + rwy.Dir * 60;
+            f.Heading = rwy.Heading;
+            f.AltFt = rwy.ElevationFt;
+            f.OnGround = true;
+            f.SetPhase("lined up", Time);
+            // It must be able to go within the few seconds after it appears (the line-up time added).
+            if (ArrivalEta(rwy.Runway) < TimeToClearForArrival(f) + 15 || !CrossingRunwayClearForTakeoff(f, 10) || WakeRemaining(f) > 0 || GoAroundAhead(f) is not null) continue;
+            f.Timer = 3 + Rng.NextDouble() * 3;
+            f.Lights = Nav | Beacon | Logo | Strobes | Landing | Taxi;
+            Flights.Add(f);
+            _depQueue.RemoveAll(q => q.f == f);
+            _lastRelease[rwy.Runway] = Time;
+            Movements++; n++;
+            if (Time - since > 60) Log($"{f.Callsign}: out of the departure queue after {(Time - since) / 60:0.0} min — lined up on {rwy.Ident}");
+        }
+        return n;
+    }
+
+    /// <summary>
+    /// How often real departures go off a runway at this hour (UTC, ±1 hour, as the real departures are timed), from the real
+    /// departures learned: the 25th percentile of the gaps between one and the next under 10 minutes (how close they're
+    /// sent when there's traffic). 90 s with too little data (under 10 gaps).
+    /// </summary>
+    internal double RealCadenceSec(RunwayEnd rwy)
+    {
+        if (Learned is not { } lp) return 90;
+        var hour = (int)Math.Floor(((SchedNow % 1440) + 1440) % 1440 / 60.0);
+        var key = (rwy.Ident, hour);
+        lock (_cadence)
+        {
+            if (!ReferenceEquals(_cadenceFor, lp)) { _cadence.Clear(); _cadenceFor = lp; }
+            if (_cadence.TryGetValue(key, out var hit)) return hit;
+        }
+        var deps = lp.Samples.Where(x => x.Kind == "departure" && x.Runway == rwy.Ident && x.T > 0).Select(x => x.T).OrderBy(t => t).ToList();
+        var gaps = new List<double>();
+        for (var i = 1; i < deps.Count; i++)
+        {
+            var g = deps[i] - deps[i - 1];
+            var h = (int)Math.Floor(deps[i] % 86400 / 3600.0);
+            if (g > 0 && g < 600 && Math.Abs(((h - hour) % 24 + 36) % 24 - 12) <= 1) gaps.Add(g);
+        }
+        var res = 90.0;
+        if (gaps.Count >= 10) { gaps.Sort(); res = Math.Clamp(gaps[gaps.Count / 4], 45, 600); }
+        lock (_cadence) _cadence[key] = res;
+        return res;
+    }
+    private readonly Dictionary<(string, int), double> _cadence = new();
+    private object? _cadenceFor;
 
     /// <summary>A neighbour's departure, lined up on the runway for its SID's side (runway-only fields).</summary>
     internal Flight? SpawnLinedUp(ScheduleLeg l)
