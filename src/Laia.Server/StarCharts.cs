@@ -267,7 +267,7 @@ public static class StarCharts
             while (z + 1 < line.Count && line[z + 1].X0 - line[z].X1 < 12) z++;
             return line.GetRange(a, z - a + 1);
         }
-        foreach (var e in words.Where(w => w.U == "EXPECT"))
+        foreach (var e in words.Where(w => w.U.TrimEnd(':', ',', '.') == "EXPECT"))
         {
             var li = lines.FindIndex(l => l.words.Contains(e));
             if (li < 0) continue;
@@ -333,6 +333,18 @@ public static class StarCharts
             var after = lines[li].words.Where(w => w.X0 >= e.X1 - 1 && w.X0 - e.X1 < 20).Take(4).ToList();
             if (after.Count == 0 && li + 1 < lines.Count && lines[li + 1].y - lines[li].y < e.Size * 2.2)
                 after = lines[li + 1].words.Where(w => Math.Abs(w.X0 - e.X0) < 20).Take(4).ToList();
+            // Stacked and centred (user, 10 Dec, FQM3: "Expect 13000" at PENNS and "Expect 7000 / 210K" at SWEET, read as
+            // none): the word "Expect" over (or under) its altitude, centred on it rather than starting where it starts.
+            bool Num(Wd w) => w.U.Split('/', StringSplitOptions.RemoveEmptyEntries).Any(part => AltTok.IsMatch(part.Trim(',', '.')) || KtTok.IsMatch(part.Trim(',', '.')));
+            if (!after.Any(Num))
+            {
+                foreach (var lk in new[] { li + 1, li - 1, li + 2 })
+                {
+                    if (lk < 0 || lk >= lines.Count || Math.Abs(lines[lk].y - lines[li].y) > e.Size * 2.6) continue;
+                    var stack = lines[lk].words.Where(w => Math.Abs(w.Cx - e.Cx) < Math.Max(25, (e.X1 - e.X0) * 0.8) && Num(w)).Take(3).ToList();
+                    if (stack.Count > 0) { after = stack; break; }
+                }
+            }
             double? altFt = null; Wd? altW = null; double ktV = 0;
             foreach (var w in after)
             {

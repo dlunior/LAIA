@@ -289,7 +289,10 @@ internal sealed class TrafficRenderer : IAsyncDisposable
     private static readonly string?[] LightOn = { "NAV_LIGHTS_ON", "BEACON_LIGHTS_ON", "STROBES_ON", "LANDING_LIGHTS_ON", "TAXI_LIGHTS_ON", null, "WING_LIGHTS_ON", "CABIN_LIGHTS_ON" };
     private static readonly string?[] LightOff = { "NAV_LIGHTS_OFF", "BEACON_LIGHTS_OFF", "STROBES_OFF", "LANDING_LIGHTS_OFF", "TAXI_LIGHTS_OFF", null, "WING_LIGHTS_OFF", "CABIN_LIGHTS_OFF" };
     private const uint EvPotBase = 140, EvLightOnBase = 175, EvLightOffBase = 185;
-    private const double RenderDelay = 0.6; // seconds behind the server (server updates arrive 4x a second)
+    // Seconds behind the server (server updates arrive 4x a second). 1.0 s, not 0.6 (user, 10 Dec, KEWR: "very choppy
+    // aircraft movement" — 160–460 frames every 10 s ran past the newest sample and were guessed ahead, then snapped back
+    // when the late update came): drawn a little further behind, a late update is still in hand when it's needed.
+    private const double RenderDelay = 1.0;
     private readonly SimConnectClient _sc;
     private readonly AigCatalog _catalog;
     private readonly object _gate = new();

@@ -2860,6 +2860,26 @@ Console.WriteLine("== Flown and recorded tracks judged against real traffic (use
     Check(jz.Any(x => x.StartsWith("crooked")), "in, back out and in again is flagged as crooked");
     Check(js.Any(x => x.StartsWith("strayed") || x.StartsWith("outside the real cone")), "a way in where no real traffic flies is flagged (outside the real cone)");
 
+    // The travelled lanes (user, 10 Dec: the extremes are the boundary; inside them, fly where most real traffic flies).
+    {
+        var lanes = new List<List<V2>>();
+        var rng2 = new Random(9);
+        for (var k = 0; k < 40; k++)
+        {
+            double j2() => rng2.NextDouble() * 2 - 1;
+            var wideK = k < 4;   // four of forty flew a wide base, 4 nm further out
+            lanes.Add(Dense(At(45 + j2(), 15 + j2()), At(18 + j2() * 0.3, (wideK ? 11 : 6) + j2() * 0.3), At(14 + j2() * 0.3, 0), At(0, 0)));
+        }
+        var lref = TrackReference.Build("arrival", "27", lanes, rwy.Threshold)!.Cone!;
+        var mainWay = Dense(At(45, 15), At(18, 6), At(14, 0), At(0, 0));
+        var edgeWay = Dense(At(45, 15), At(18, 11), At(14, 0), At(0, 0));
+        var fm = lref.ScoreFull(mainWay); var fe = lref.ScoreFull(edgeWay);
+        Console.WriteLine($"  lanes: the main lane {fm.typical:0%} typical ({fm.inside:0%} inside); the wide edge {fe.typical:0%} typical ({fe.inside:0%} inside)");
+        Check(fm.typical >= 0.9 && fe.inside >= 0.85 && fe.typical < fm.typical - 0.15,
+            "inside the extremes, the travelled lane scores as typical and the edge four in forty flew doesn't (Score's 'inside' is the typical share)");
+        Check(Math.Abs(lref.Score(edgeWay).inside - fe.typical) < 1e-9, "Score gives the typical share");
+    }
+
     // The recording, read back: a world that knows those real tracks, a file of 5-second frames as LAIA writes them.
     var prof = new AirportProfile { Icao = "TEST", Version = AirportProfile.CurrentVersion, Day = "test days" };
     foreach (var t in real)
@@ -3612,7 +3632,7 @@ Console.WriteLine("== The user's place holds while they slow to keep their spaci
         if (r.Along(u) >= 0) userLand = world.Time;
         world.UserPos = u;
         world.Step(0.5);
-        if (world.Sequence is { } sq && t > 15) { if (seqs.Count == 0 || seqs[^1] != sq.Number) seqs.Add(sq.Number); if (sq.SpeedAdvice is { } sa && (sa.Contains("kt keeps your spacing") || sa.Contains("no speed change needed"))) advice ??= sa; }
+        if (world.Sequence is { } sq && t > 15) { if (seqs.Count == 0 || seqs[^1] != sq.Number) seqs.Add(sq.Number); if (sq.SpeedAdvice is { } sa && (sa.Contains("would keep your spacing") || sa.Contains("spacing behind") || sa.Contains("keep your speed"))) advice ??= sa; }
         if (!b.OnGround && !double.IsNaN(prevIas)) maxUp = Math.Max(maxUp, (b.Ias - prevIas) / 0.5);
         prevIas = b.Ias;
     }
@@ -3620,7 +3640,7 @@ Console.WriteLine("== The user's place holds while they slow to keep their spaci
     Console.WriteLine($"  your numbers: {string.Join(", ", seqs)}; advice: {advice ?? "none"}; the one behind sped up at most {maxUp:0.0} kt/s");
     Check(!log.Any(x => x.Contains("now ahead of N456CD") || x.Contains("(you): new sequence") || x.Contains("re-sequenced")), "nobody behind is put ahead of the user for slowing down, and no new sequence");
     Check(seqs.Zip(seqs.Skip(1)).All(p => p.Second < p.First), "the user's number only goes down (as the ones ahead land)");
-    Check(advice is not null && (advice.Contains("kt keeps your spacing") || advice.Contains("no speed change needed")), "the notice says what speed keeps the spacing (or that none is needed)");
+    Check(advice is not null && (advice.Contains("would keep your spacing") || advice.Contains("keep your speed")), "the notice says what speed keeps the spacing (or that none is needed)");
     Check(maxUp <= 1.55, "speeding up comes in gradually (1.5 kt a second or less)");
 }
 

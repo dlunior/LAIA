@@ -142,7 +142,7 @@ public sealed class TrackReference
             // Outside the real-data cone for 1.5 nm or more (user, 6 Dec: the cone, not a fixed 3-nm tube, is the yardstick).
             var (inside, outNm, firstOut) = cone.Score(ins, TrackShape.RadiusNm);
             if (outNm >= 1.5)
-                res.Add($"outside the real cone for {outNm:0.0} nm (from {firstOut:0} nm out; {inside:0%} of its way {(arrival ? "in" : "out")} is where {who} fly)");
+                res.Add($"outside the real cone for {outNm:0.0} nm (from {firstOut:0} nm out; {inside:0%} of its way {(arrival ? "in" : "out")} is in the lanes {who} fly)");
         }
         else if (N >= 30)
         {
@@ -232,6 +232,57 @@ public sealed class ArrivalCone
 
     public bool Inside(V2 p, double dirDeg) => Support(p, dirDeg) >= MinSupport;
 
+    // ---- the travelled lanes (user, 10 Dec: "when I hear cone I think inside the horizontal and vertical extremes of the
+    // ADS-B data" — the extremes are the hard boundary; inside them, fly where most real traffic flies, not along the edge).
+    /// <summary>A point is in a travelled lane when at least this share of the busiest lane at the same distance from the
+    /// runway passed near it going the same way (a smaller STAR's stream is still a lane; one aircraft's odd vector is not).</summary>
+    public const double LaneShare = 0.15;
+    private double[]? _ringMax;
+    private readonly object _ringGate = new();
+
+    /// <summary>The busiest lane's support at each whole nm from the runway (from the most-flown cells of that ring).</summary>
+    private double[] RingMax()
+    {
+        lock (_ringGate)
+        {
+            if (_ringMax is not null) return _ringMax;
+            var byRing = new Dictionary<int, List<((int x, int y, int b) k, int n)>>();
+            foreach (var (k, bits) in _cells)
+            {
+                var c = new V2((k.x + 0.5) * CellNm * Nm, (k.y + 0.5) * CellNm * Nm);
+                var r = (int)(c.Length / Nm);
+                var n = 0; foreach (var v in bits) n += System.Numerics.BitOperations.PopCount(v);
+                if (!byRing.TryGetValue(r, out var l)) byRing[r] = l = new();
+                l.Add((k, n));
+            }
+            var max = new double[byRing.Count == 0 ? 1 : byRing.Keys.Max() + 2];
+            foreach (var (r, l) in byRing)
+                foreach (var (k, _) in l.OrderByDescending(x => x.n).Take(8))
+                {
+                    var c = new V2((k.x + 0.5) * CellNm * Nm, (k.y + 0.5) * CellNm * Nm) + _thr;
+                    max[r] = Math.Max(max[r], Support(c, k.b * 30 + 15));
+                }
+            // Smoothed over the neighbouring rings (a ring with few cells isn't the measure on its own).
+            var sm = new double[max.Length];
+            for (var r = 0; r < max.Length; r++) sm[r] = Math.Max(max[r], Math.Max(r > 0 ? max[r - 1] : 0, r + 1 < max.Length ? max[r + 1] : 0));
+            return _ringMax = sm;
+        }
+    }
+
+    /// <summary>How travelled the place is: the real aircraft near it going this way, as a share of the busiest lane at
+    /// the same distance from the runway (0 off the data, about 1 in the busiest lane).</summary>
+    public double Lane(V2 p, double dirDeg)
+    {
+        var sup = Support(p, dirDeg);
+        if (sup < MinSupport) return 0;
+        var rm = RingMax();
+        var r = Math.Min(rm.Length - 1, (int)((p - _thr).Length / Nm));
+        return rm[r] <= 0 ? 1 : Math.Min(1.5, sup / rm[r]);
+    }
+
+    /// <summary>In a travelled lane (see <see cref="LaneShare"/>), and of course inside the extremes.</summary>
+    public bool Typical(V2 p, double dirDeg) => Lane(p, dirDeg) >= LaneShare;
+
     /// <summary>
     /// How much of a path (points to the runway, the airport's frame) is inside the cone, from <paramref name="maxNm"/>
     /// to 1 nm from the runway: the share inside (1 = all), the nm outside, and the furthest-out place it's outside
@@ -239,8 +290,19 @@ public sealed class ArrivalCone
     /// </summary>
     public (double inside, double outsideNm, double firstOutNm) Score(IReadOnlyList<V2> path, double maxNm = 40)
     {
+        var f = ScoreFull(path, maxNm);
+        return (f.typical, f.outsideNm, f.firstOutNm);
+    }
+
+    /// <summary>
+    /// A path against the real data (user, 10 Dec): how much of it is in the travelled lanes (<c>typical</c> — what "inside"
+    /// means everywhere a way is chosen or judged), how much is merely within the extremes (<c>inside</c>), the nm outside
+    /// the extremes and where that starts. <see cref="Score"/> gives the typical share as its "inside".
+    /// </summary>
+    public (double typical, double inside, double outsideNm, double firstOutNm) ScoreFull(IReadOnlyList<V2> path, double maxNm = 40)
+    {
         var rs = TrackShape.Resample(path, 0.5);
-        int tot = 0, inn = 0; var firstOut = double.NaN;
+        int tot = 0, inn = 0, typ = 0; var firstOut = double.NaN;
         for (var i = 0; i < rs.Count; i++)
         {
             var r = (rs[i] - _thr).Length / Nm;
@@ -248,9 +310,10 @@ public sealed class ArrivalCone
             var a = rs[Math.Max(0, i - 1)]; var b = rs[Math.Min(rs.Count - 1, i + 1)];
             if ((b - a).Length < 0.1 * Nm) continue;
             tot++;
-            if (Inside(rs[i], (b - a).Bearing)) inn++;
+            var lane = Lane(rs[i], (b - a).Bearing);
+            if (lane > 0) { inn++; if (lane >= LaneShare) typ++; }
             else if (double.IsNaN(firstOut)) firstOut = r;
         }
-        return (tot == 0 ? 1 : inn / (double)tot, (tot - inn) * 0.5, firstOut);
+        return (tot == 0 ? 1 : typ / (double)tot, tot == 0 ? 1 : inn / (double)tot, (tot - inn) * 0.5, firstOut);
     }
 }
