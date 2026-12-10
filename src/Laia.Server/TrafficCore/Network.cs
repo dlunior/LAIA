@@ -127,8 +127,13 @@ public static class NetworkModel
     /// <summary>The cruise level: by distance and aircraft, on the right semicircle (odd thousands eastbound, even westbound).</summary>
     public static double CruiseFt(NetLeg l)
     {
+        // The level real flights between these airports cruise at (the LAIA Collector's ADS-B), on its semicircle;
+        // never above FL410.
+        var course0 = Geo2.BearingDeg(l.DepLat, l.DepLon, l.ArrLat, l.ArrLon);
+        if (Perf.For(l.Type).Family != "turboprop" && PairRoutes.Get(l.Dep, l.Arr) is { CruiseFt: >= 9000 } pr)
+            return PairRoutes.DirectionLevel(pr.CruiseFt, course0);
         var fam = Perf.For(l.Type).Family;
-        var cap = fam switch { "turboprop" => 25000, "regional jet" => 37000, "large regional" => 37000, "widebody" or "heavy" => 39000, _ => 37000 };
+        var cap = Math.Min(41000, fam switch { "turboprop" => 25000, "regional jet" => 37000, "large regional" => 37000, "widebody" or "heavy" => 39000, _ => 37000 });
         var want = fam == "turboprop" ? 6000 + l.DistNm * 80 : 8000 + l.DistNm * 100;
         var k = (int)Math.Round(Math.Clamp(want, 9000, cap) / 1000);
         var course = Geo2.BearingDeg(l.DepLat, l.DepLon, l.ArrLat, l.ArrLon);
@@ -191,6 +196,14 @@ public static class NetworkModel
         var tau = e - taxiOut;
         var c = Math.Min((cruise - l.DepElev) / (jet ? 2000 : 1300), 0.45 * t);
         var d = Math.Min((cruise - l.ArrElev) / (jet ? 2200 : 1400), 0.45 * t);
+        // Where real flights between these airports end their climb and start down (the LAIA Collector's ADS-B): the
+        // climb and descent take as long as flying those distances does (at 70% of the cruise speed on average).
+        if (jet && l.RouteFrom?.StartsWith("real flights") == true && PairRoutes.Get(l.Dep, l.Arr) is { } prt && prt.TocNm > 5 && prt.TodNm > 5)
+        {
+            var vn = nominal;
+            c = Math.Clamp(prt.TocNm / (0.7 * vn), 0.5 * c, Math.Min(2 * c, 0.45 * t));
+            d = Math.Clamp(prt.TodNm / (0.7 * vn), 0.5 * d, Math.Min(2 * d, 0.45 * t));
+        }
         // Speed ramps from 40% to 100% in the climb (and back down in the descent): 70% on average.
         var path = l.PathNm;
         var v = path / (0.7 * c + 0.7 * d + (t - c - d)); // nm per minute in the cruise

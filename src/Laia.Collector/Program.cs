@@ -44,6 +44,8 @@ object Status() => new
     databaseMb = Math.Round(db.SizeBytes() / 1e6),
     keepDays = options.KeepDays,
     countries = options.Countries,
+    pairRoutes = db.Pairs() is { } pr ? $"{pr.routes:N0} built {pr.built[..16]} from {pr.days.Split(',').Length} days" : "not built yet",
+    pathDays = db.PathDays().Count,
 };
 
 app.MapGet("/api/status", () => Results.Json(Status()));
@@ -67,7 +69,16 @@ app.MapGet("/api/tracks/{icao}/{day}", (string icao, string day, HttpContext ctx
 // The real flights kept (for LAIA's timetable): the days, then one day's as gzipped JSON
 // [[callsign, type, registration, from, to, take-off, landing], …] (Unix seconds; an end not seen is "" / null).
 // Its version, so LAIA Server can say when the NAS needs the newer collector.
-app.MapGet("/api/version", () => Results.Json(new { version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "?", features = new[] { "legs" } }));
+app.MapGet("/api/version", () => Results.Json(new { version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "?", features = new[] { "legs", "pairs" } }));
+// The airport pairs' real routes (PairRoutes, gzipped JSON), built from the newest 14 days' flight paths.
+app.MapGet("/api/pairs", (HttpContext ctx) =>
+{
+    if (db.Pairs() is not { } p) return Results.NotFound();
+    ctx.Response.Headers.CacheControl = "public, max-age=3600";
+    ctx.Response.Headers["X-Pairs-Built"] = p.built;
+    ctx.Response.Headers["X-Pairs-Days"] = p.days;
+    return Results.Bytes(p.data, "application/octet-stream");
+});
 app.MapGet("/api/legdays", () => Results.Json(db.LegDays().Select(d => new { day = d.day, flights = d.flights })));
 app.MapGet("/api/legs/{day}", (string day, HttpContext ctx) =>
 {

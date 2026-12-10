@@ -38,6 +38,8 @@ public sealed class RealTimetableService(SettingsStore settings, NetworkStore ne
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         await Task.Delay(TimeSpan.FromSeconds(45), ct).ContinueWith(_ => { });
+        LoadPairsFromDisk();
+        var lastPairs = DateTime.MinValue;
         var last = DateTime.MinValue;
         var lastLook = DateTime.MinValue;
         while (!ct.IsCancellationRequested)
@@ -49,6 +51,7 @@ public sealed class RealTimetableService(SettingsStore settings, NetworkStore ne
                 // of the collector) is built in at once rather than at the 6-hour rebuild (24 Nov: it waited 6 hours).
                 var newDay = false;
                 if (DateTime.UtcNow - lastLook > TimeSpan.FromMinutes(15)) { lastLook = DateTime.UtcNow; newDay = await NewestDayAsync(ct) is { } nd && nd != _builtDay; }
+                if (newDay || DateTime.UtcNow - lastPairs > TimeSpan.FromHours(3)) { lastPairs = DateTime.UtcNow; await LoadPairsAsync(ct); }
                 if (network.AigVersion != _builtFor || sig != _catalogSig || newDay || DateTime.UtcNow - last > TimeSpan.FromHours(6))
                 {
                     if (network.AigCount > 0) { await RebuildAsync(ct); _builtFor = network.AigVersion; _catalogSig = sig; last = DateTime.UtcNow; }
@@ -61,6 +64,57 @@ public sealed class RealTimetableService(SettingsStore settings, NetworkStore ne
     }
 
     private string? _builtDay;
+
+    /// <summary>The airport pairs' real routes in use (for the control page).</summary>
+    public string PairsStatus { get; private set; } = "real routes between airports: waiting for the LAIA Collector";
+    private static string PairsFile => Path.Combine(Paths.DataDir, "timetable", "pairs.json.gz");
+
+    private void LoadPairsFromDisk()
+    {
+        try
+        {
+            if (!File.Exists(PairsFile)) return;
+            var routes = PairRoutes.ReadRoutes(File.ReadAllBytes(PairsFile));
+            PairRoutes.Set(routes);
+            PairsStatus = $"real routes between airports: {routes.Count:N0} (from the LAIA Collector, kept from before)";
+        }
+        catch (Exception ex) { log.LogInformation("Real routes on file couldn't be read: {msg}", ex.Message); }
+    }
+
+    /// <summary>
+    /// The airport pairs' real routes from the LAIA Collector (user, 9 Dec: the whole sky flies the real routes between
+    /// city pairs, with their real altitudes), kept on disk. An older collector without them is noted.
+    /// </summary>
+    private async Task LoadPairsAsync(CancellationToken ct)
+    {
+        var src = Source();
+        if (src.Equals("off", StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(120) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("LAIA-Server");
+            using var r = await http.GetAsync($"{src}/api/pairs", ct);
+            if (r.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                PairsStatus = PairRoutes.Count > 0 ? PairsStatus
+                    : "real routes between airports: not built yet — the LAIA Collector on the NAS reads its newest 14 days again for them (it updates itself overnight)";
+                return;
+            }
+            if (!r.IsSuccessStatusCode) return;
+            var bytes = await r.Content.ReadAsByteArrayAsync(ct);
+            var routes = PairRoutes.ReadRoutes(bytes);
+            if (routes.Count == 0) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(PairsFile)!);
+            await File.WriteAllBytesAsync(PairsFile + ".tmp", bytes, ct);
+            File.Move(PairsFile + ".tmp", PairsFile, true);
+            var was = PairRoutes.Count;
+            PairRoutes.Set(routes);
+            var days = r.Headers.TryGetValues("X-Pairs-Days", out var dv) ? dv.FirstOrDefault()?.Split(',').Length ?? 0 : 0;
+            PairsStatus = $"real routes between airports: {routes.Count:N0} from the LAIA Collector ({days} days of real flights)";
+            if (was != routes.Count) log.LogInformation("Whole sky: {n:N0} real routes between airports from the LAIA Collector ({d} days of real flights)", routes.Count, days);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException) { log.LogInformation("Real routes between airports couldn't be fetched: {msg}", ex.Message); }
+    }
 
     private string Source()
     {

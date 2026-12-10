@@ -4251,6 +4251,41 @@ Console.WriteLine("== The real-data path for an arrival: follows where real arri
     }
 }
 
+Console.WriteLine("== Real routes between airport pairs (the LAIA Collector's ADS-B): sampled, summarised, flown at the real cruise");
+{
+    var rng = new Random(9);
+    var flights = new List<PairRoutes.FlightPath>();
+    for (var k = 0; k < 6; k++)
+    {
+        // KSJC to KSLC (about 510 nm): a dogleg north-east of the great circle, cruising FL360 (one flight at FL380).
+        var pts = new List<(double T, double Lat, double Lon, double Alt)>();
+        var top = k == 5 ? 38000 : 36000;
+        var dev = (rng.NextDouble() - 0.5) * 0.1;
+        for (var i = 0; i <= 120; i++)
+        {
+            var f = i / 120.0;
+            var lat = 37.36 + (40.79 - 37.36) * f + Math.Sin(f * Math.PI) * (0.8 + dev);
+            var lon = -121.93 + (-111.98 + 121.93) * f;
+            var alt = f < 0.2 ? 62 + (top - 62) * f / 0.2 : f > 0.8 ? 4227 + (top - 4227) * (1 - f) / 0.2 : top;
+            pts.Add((i * 40.0, lat, lon, alt));
+        }
+        if (PairRoutes.Sample(pts, "KSJC", "KSLC", "DAL" + (100 + k), "A321") is { } fp) flights.Add(fp);
+    }
+    Check(flights.Count == 6 && flights.All(f => f.Lat.Length == PairRoutes.Samples), $"each real flight sampled to {PairRoutes.Samples} points ({flights.Count})");
+    var r = PairRoutes.Summarize(flights, 6);
+    Check(r is not null && r.CruiseFt == 36000, $"the typical cruise is the real one ({r?.CruiseFt:0})");
+    Check(r is not null && Math.Abs(r.Lat[20] - (37.36 + (40.79 - 37.36) * 0.5 + 0.8)) < 0.1, $"the route is a real path flown (the dogleg kept: {r?.Lat[20]:0.00}° at half way)");
+    Check(r is not null && r.TocNm is > 60 and < 160 && r.TodNm is > 60 and < 160, $"where the real climb ends and descent starts ({r?.TocNm:0} nm, {r?.TodNm:0} nm)");
+    var back = PairRoutes.ReadRoutes(PairRoutes.WriteRoutes(new[] { r! }));
+    Check(back.Count == 1 && back[0].Dep == "KSJC" && Math.Abs(back[0].Lat[20] - r!.Lat[20]) < 1e-3, "stored and read back the same");
+    PairRoutes.Set(new[] { r! with { CruiseFt = 36000 } });
+    var leg = new NetLeg { Airline = "DAL", Operator = "DAL", Type = "A321", Dep = "KSJC", Arr = "KSLC", DepLat = 37.36, DepLon = -121.93, DepElev = 62,
+        ArrLat = 40.79, ArrLon = -111.98, ArrElev = 4227, DistNm = 509, Located = true };
+    Check(NetworkModel.CruiseFt(leg) == 35000, $"the whole sky cruises at the real level on its semicircle (eastbound: {NetworkModel.CruiseFt(leg):0})");
+    Check(PairRoutes.DirectionLevel(45000, 270) == 40000 && PairRoutes.DirectionLevel(45000, 90) == 41000, "never above FL410");
+    PairRoutes.Set(Array.Empty<PairRoutes.Route>());   // not used by the other checks
+}
+
 Console.WriteLine("== Loops and unrealistic turns, in everything flown above (user, 28 Nov: \"Even one loop or unrealistic turn is a failure\")");
 {
     sectionOut.Drain();

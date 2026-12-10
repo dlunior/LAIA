@@ -31,6 +31,8 @@ public sealed class TrackDb
             CREATE TABLE IF NOT EXISTS tracks(icao TEXT NOT NULL, day TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(icao, day));
             CREATE INDEX IF NOT EXISTS tracks_day ON tracks(day);
             CREATE TABLE IF NOT EXISTS legs(day TEXT PRIMARY KEY, flights INTEGER NOT NULL, data BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS paths(day TEXT PRIMARY KEY, flights INTEGER NOT NULL, data BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS pairs(id INTEGER PRIMARY KEY, built_utc TEXT NOT NULL, routes INTEGER NOT NULL, days TEXT NOT NULL, data BLOB NOT NULL);
             """);
     }
 
@@ -213,6 +215,83 @@ public sealed class TrackDb
         cmd.CommandText = "SELECT data FROM legs WHERE day = $d";
         cmd.Parameters.AddWithValue("$d", day);
         return cmd.ExecuteScalar() as byte[];
+    }
+
+    /// <summary>A day's real flight paths (PairRoutes, gzipped JSON), replacing any kept before.</summary>
+    public void SavePaths(string day, int flights, byte[] data)
+    {
+        lock (_write)
+        {
+            using var c = Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "INSERT OR REPLACE INTO paths(day, flights, data) VALUES($d, $n, $x)";
+            cmd.Parameters.AddWithValue("$d", day); cmd.Parameters.AddWithValue("$n", flights); cmd.Parameters.AddWithValue("$x", data);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    /// <summary>The days whose flight paths are kept, newest first.</summary>
+    public List<string> PathDays()
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT day FROM paths ORDER BY day DESC";
+        using var r = cmd.ExecuteReader();
+        var res = new List<string>();
+        while (r.Read()) res.Add(r.GetString(0));
+        return res;
+    }
+
+    public byte[]? Paths(string day)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT data FROM paths WHERE day = $d";
+        cmd.Parameters.AddWithValue("$d", day);
+        return cmd.ExecuteScalar() as byte[];
+    }
+
+    /// <summary>Only the newest flight paths are needed (the routes are built from 14 days): older ones are removed.</summary>
+    public void PrunePaths(int keep)
+    {
+        var days = PathDays();
+        if (days.Count <= keep) return;
+        lock (_write)
+        {
+            using var c = Open();
+            foreach (var d in days.Skip(keep))
+            {
+                using var cmd = c.CreateCommand();
+                cmd.CommandText = "DELETE FROM paths WHERE day = $d";
+                cmd.Parameters.AddWithValue("$d", d);
+                cmd.ExecuteNonQuery();
+            }
+            Exec(c, "PRAGMA incremental_vacuum;");
+        }
+    }
+
+    /// <summary>The airport pairs' real routes (PairRoutes), built from the newest days' paths.</summary>
+    public void SavePairs(int routes, string days, byte[] data)
+    {
+        lock (_write)
+        {
+            using var c = Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "INSERT OR REPLACE INTO pairs(id, built_utc, routes, days, data) VALUES(1, $u, $n, $d, $x)";
+            cmd.Parameters.AddWithValue("$u", DateTime.UtcNow.ToString("O")); cmd.Parameters.AddWithValue("$n", routes);
+            cmd.Parameters.AddWithValue("$d", days); cmd.Parameters.AddWithValue("$x", data);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public (string built, int routes, string days, byte[] data)? Pairs()
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT built_utc, routes, days, data FROM pairs WHERE id = 1";
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return (r.GetString(0), r.GetInt32(1), r.GetString(2), (byte[])r.GetValue(3));
     }
 
     /// <summary>Removes days older than this many days (day names are yyyy.MM.dd); returns how many.</summary>

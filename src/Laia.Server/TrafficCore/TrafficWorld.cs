@@ -194,7 +194,8 @@ public sealed class Flight
     /// <summary>How its SID is flown ("pilot-nav", "hybrid", "vectors"), and the vectors chosen against the real-data cone.</summary>
     public string SidKind = "", DepConeNote = "";
     /// <summary>The hand-off to the whole sky: how far its whole-sky flight was (nm), and whether it was kept flying.</summary>
-    public double? HandOffNm; public bool HandOffHeld;
+    public double CruiseCapFt = double.NaN;
+    public double? HandOffNm; public bool HandOffHeld; public double HandOffHeldAt = double.NaN;
     /// <summary>Why its SID was chosen, when real departures decided it.</summary>
     public string SidWhy = "";
     public double DepCourse = double.NaN;   // the track about 4 nm after the runway end
@@ -9494,6 +9495,9 @@ public sealed partial class TrafficWorld
         }
         if (f.Rwy is { } dr) TechLevel(f, dr, false, 0);
         if (!double.IsNaN(f.TechLevelUntil) && Time < f.TechLevelUntil) cap = Math.Min(cap, Math.Max(f.TechLevelFt, Math.Min(f.AltFt, f.TechLevelFt)));
+        // Never above its cruise (9 Dec: departures kept flying near the user climbed on past 60,000 ft): the level real
+        // flights to its destination cruise at, else one for the distance; never above FL410.
+        cap = Math.Min(cap, DepCruiseFt(f));
         // A level-off given by ATC (a stop for traffic, the SID's top altitude, a learned technique) cancels the "at or
         // above" restrictions above it that it then can't make — as "climb via SID except maintain 5,000" does: they're
         // not misses, and not climbed for once the climb is given again.
@@ -9521,12 +9525,17 @@ public sealed partial class TrafficWorld
             // Handed to the whole sky only where it carries on from here (its flight within 15 nm); otherwise kept flying
             // until it's out of your drawing range, so it never vanishes in front of you (user, 8 Dec: "B"; KAUS: ten
             // departures dropped at the hand-off with their whole-sky flights 22–28 nm away).
-            if (UserPos is { } up && (up - f.Pos).Length < 63 * Geo2.MPerNm && HandOffFit is { } fit && Time - f.LiftoffTime < 1800)
+            // Held for at most 10 minutes (then handed over or let go), levelling at its cruise.
+            if (UserPos is { } up && (up - f.Pos).Length < 63 * Geo2.MPerNm && HandOffFit is { } fit && (double.IsNaN(f.HandOffHeldAt) || Time - f.HandOffHeldAt < 600))
             {
                 f.HandOffNm ??= fit(f.Callsign, cla, clo) ?? 999;
                 if (f.HandOffNm >= 15)
                 {
-                    if (!f.HandOffHeld) { f.HandOffHeld = true; Log($"{f.Callsign}: its whole-sky flight is {(f.HandOffNm >= 999 ? "not in the schedules" : $"{f.HandOffNm:0} nm away")} — kept flying until it's out of your drawing range"); }
+                    if (!f.HandOffHeld)
+                    {
+                        f.HandOffHeld = true; f.HandOffHeldAt = Time;
+                        Log($"{f.Callsign}: its whole-sky flight is {(f.HandOffNm >= 999 ? "not in the schedules" : $"{f.HandOffNm:0} nm away")} — kept flying (levelling at {DepCruiseFt(f):N0} ft) until it's out of your drawing range, 10 minutes at most");
+                    }
                     return;
                 }
             }
@@ -9534,6 +9543,24 @@ public sealed partial class TrafficWorld
             lock (ClimbedOut) ClimbedOut.Add((f.Callsign, cla, clo, f.AltFt));
             if (f.ChecksMissed.Count > 0) Log($"{f.Callsign}: climbed out on {f.Route}{ChecksReport(f)}");
         }
+    }
+
+    /// <summary>A departure's cruise level: the one real flights to its destination cruise at (PairRoutes), else one
+    /// for the distance and type (as the whole sky's), on its semicircle; never above FL410.</summary>
+    internal double DepCruiseFt(Flight f)
+    {
+        if (!double.IsNaN(f.CruiseCapFt)) return f.CruiseCapFt;
+        var dest = Locate?.Invoke(f.Other);
+        var course = dest is { } d ? Geo2.BearingDeg(Apt.Data.Lat, Apt.Data.Lon, d.lat, d.lon) : f.Heading;
+        var nmTo = dest is { } d2 ? Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, d2.lat, d2.lon) : 500;
+        double want;
+        if (f.P.Family != "turboprop" && PairRoutes.Get(Apt.Icao, f.Other) is { CruiseFt: >= 9000 } pr) want = pr.CruiseFt;
+        else
+        {
+            var capF = f.P.Family switch { "turboprop" => 25000, "widebody" or "heavy" => 39000, _ => 37000 };
+            want = Math.Clamp((f.P.Family == "turboprop" ? 6000 + nmTo * 80 : 8000 + nmTo * 100), 9000, capF);
+        }
+        return f.CruiseCapFt = Math.Max(Apt.ElevationFt + 3000, PairRoutes.DirectionLevel(want, course));
     }
 
     /// <summary>

@@ -24,7 +24,10 @@ public static class TraceLegs
     /// feet up, or see a departure only once it's climbing, so the time is worked back (or on) from there at a typical
     /// climb (2,000 ft/min) or descent (800 ft/min). <paramref name="near"/> gives the airports to look at for a point.
     /// </summary>
-    public static List<Leg> Extract(byte[] json, Func<double, double, IEnumerable<Apt>> near)
+    public static List<Leg> Extract(byte[] json, Func<double, double, IEnumerable<Apt>> near) => Extract(json, near, null);
+
+    /// <summary>As above, also giving each flight's path (both ends seen) to <paramref name="paths"/>.</summary>
+    public static List<Leg> Extract(byte[] json, Func<double, double, IEnumerable<Apt>> near, List<PairRoutes.FlightPath>? paths)
     {
         var res = new List<Leg>();
         using var doc = JsonDocument.Parse(json);
@@ -47,13 +50,13 @@ public static class TraceLegs
             if (alt is double a && double.IsNaN(a)) continue;   // no altitude at all: unusable
             pts.Add(new Pt(t0 + p[0].GetDouble(), p[1].GetDouble(), p[2].GetDouble(), alt, cs));
         }
-        return FromPoints(pts.Select(p => (p.T, p.Lat, p.Lon, p.Alt, p.Cs)).ToList(), type, reg, near);
+        return FromPoints(pts.Select(p => (p.T, p.Lat, p.Lon, p.Alt, p.Cs)).ToList(), type, reg, near, paths);
     }
 
     /// <summary>As <see cref="Extract"/>, from points already read (time, position, altitude — null on the ground — and
     /// the callsign then).</summary>
     public static List<Leg> FromPoints(List<(double T, double Lat, double Lon, double? Alt, string? Cs)> pts, string type, string reg,
-        Func<double, double, IEnumerable<Apt>> near)
+        Func<double, double, IEnumerable<Apt>> near, List<PairRoutes.FlightPath>? paths = null)
     {
         var res = new List<Leg>();
         var i = 0;
@@ -90,6 +93,12 @@ public static class TraceLegs
             if (dep.Length == 0 && arr.Length == 0) continue;
             if (dep.Length > 0 && dep == arr) continue;         // a go-around or a circuit, not a flight
             res.Add(new Leg(callsign, type, reg, dep, arr, depT, arrT));
+            if (paths is not null && dep.Length > 0 && arr.Length > 0)
+            {
+                var air = new List<(double T, double Lat, double Lon, double Alt)>(end - start + 1);
+                for (var k = start; k <= end; k++) air.Add((pts[k].T, pts[k].Lat, pts[k].Lon, pts[k].Alt!.Value));
+                if (PairRoutes.Sample(air, dep, arr, callsign, type) is { } fp) paths.Add(fp);
+            }
         }
         return res;
     }

@@ -195,19 +195,38 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
     /// which put their own flights on them). A route that comes out more than half as long again as the great circle
     /// (a name placed in the wrong part of the country) is not used. Once per schedule.
     /// </summary>
+    private int _pairsFor = -1;
     public void ApplyRoutes(PreferredRoutes pr, TrafficCore.NavDb nav)
     {
         lock (_gate)
         {
             EnsureLocated();
-            if (_routedFor == _legsVersion) return;
-            _routedFor = _legsVersion;
+            if (_routedFor == _legsVersion && _pairsFor == TrafficCore.PairRoutes.Version) return;
+            _routedFor = _legsVersion; _pairsFor = TrafficCore.PairRoutes.Version;
             var cache = new Dictionary<(string, string, bool), List<(double lat, double lon)>?>();
-            int routed = 0, pairs = 0;
+            int routed = 0, pairs = 0, real = 0, realPairs = 0;
             foreach (var l in _legs)
             {
                 if (!l.Located || l.DistNm < 80) continue;
                 var jet = TrafficCore.Perf.For(l.Type).Family != "turboprop";
+                // The real route real flights between these airports fly (the LAIA Collector's ADS-B), first; the FAA's
+                // preferred route where there's none; else the great circle. The ends near the airports are left to them
+                // (their SIDs, STARs and vectors), as with the preferred routes.
+                if (jet && TrafficCore.PairRoutes.Get(l.Dep, l.Arr) is { } pr0)
+                {
+                    var rp = new List<(double lat, double lon)> { (l.DepLat, l.DepLon) };
+                    for (var i = 0; i < pr0.Lat.Length; i++)
+                        if (Geo2.DistanceNm(pr0.Lat[i], pr0.Lon[i], l.DepLat, l.DepLon) > 15 && Geo2.DistanceNm(pr0.Lat[i], pr0.Lon[i], l.ArrLat, l.ArrLon) > 15)
+                            rp.Add((pr0.Lat[i], pr0.Lon[i]));
+                    rp.Add((l.ArrLat, l.ArrLon));
+                    if (rp.Count > 2)
+                    {
+                        if (!cache.ContainsKey((l.Dep, l.Arr, true))) { cache[(l.Dep, l.Arr, true)] = rp; realPairs++; }
+                        l.SetRoute(rp, $"real flights ({pr0.Flights})");
+                        real++; routed++;
+                        continue;
+                    }
+                }
                 var key = (l.Dep, l.Arr, jet);
                 if (!cache.TryGetValue(key, out var pts))
                 {
@@ -231,7 +250,7 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
                 }
                 if (pts is not null) { l.SetRoute(pts, "preferred"); routed++; }
             }
-            RouteStatus = $"{routed:N0} flights a week fly their FAA preferred route ({pairs:N0} airport pairs)";
+            RouteStatus = $"{real:N0} flights a week fly the real route between their airports ({realPairs:N0} pairs, from ADS-B); {routed - real:N0} their FAA preferred route ({pairs:N0} pairs)";
             log.LogInformation("Whole sky: {s}", RouteStatus);
         }
     }
@@ -393,7 +412,9 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
                         l.AdoptClock = weekMin;
                     }
                 }
-                if (best is null || bestD < best) best = bestD;
+                // A flight that couldn't be placed at any time (not flying then): not a distance (9 Dec: logged as
+                // "1.8E+308 nm away").
+                if (bestD < double.MaxValue && (best is null || bestD < best)) best = bestD;
             }
             return best;
         }

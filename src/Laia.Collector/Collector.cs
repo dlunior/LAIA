@@ -46,6 +46,16 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
                 if (back.Count > 0) log.LogInformation("{n} day(s) to read again for their flights: {days}", back.Count, string.Join(", ", back.Select(t => t.Day)));
                 for (var i = 0; i < back.Count && !ct.IsCancellationRequested; i++)
                     await CollectDay(http, back[i], i + 1, back.Count, ct, legsOnly: true);
+                // Real flight paths between airport pairs (user, 9 Dec): the newest 14 days stored without them are read
+                // again for their paths only (newest first), then the pairs' routes are built from them.
+                var withPaths = db.PathDays().ToHashSet();
+                var backP = (await Releases(http, opt.FirstDays, ct)).Where(r => db.Days().Contains(r.Day) && !withPaths.Contains(r.Day))
+                    .OrderByDescending(r => r.Day, StringComparer.Ordinal).Take(PathDays).ToList();
+                if (backP.Count > 0) log.LogInformation("{n} day(s) to read again for their flight paths: {days}", backP.Count, string.Join(", ", backP.Select(t => t.Day)));
+                for (var i = 0; i < backP.Count && !ct.IsCancellationRequested; i++)
+                    await CollectDay(http, backP[i], i + 1, backP.Count, ct, pathsOnly: true);
+                db.PrunePaths(PathDays + 2);
+                if (!ct.IsCancellationRequested) BuildPairs();
                 await CatchUpNewAirports(http, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
@@ -57,6 +67,41 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
             Now = $"waiting for the next adsb.lol day (next check {next:HH:mm})";
             try { await Task.Delay(TimeSpan.FromHours(1), ct); } catch (OperationCanceledException) { break; }
         }
+    }
+
+    /// <summary>How many of the newest days' flight paths the pairs' routes are built from.</summary>
+    private const int PathDays = 14;
+    private string _pairsFrom = "";
+
+    /// <summary>
+    /// The airport pairs' real routes from the newest 14 days' flight paths (up to 30 flights a pair, newest first),
+    /// rebuilt whenever those days change.
+    /// </summary>
+    private void BuildPairs()
+    {
+        var days = db.PathDays().Take(PathDays).ToList();
+        var sig = string.Join(",", days);
+        if (days.Count == 0 || (sig == _pairsFrom && db.Pairs() is { } have && have.days == sig)) return;
+        Now = "building the airport pairs' real routes";
+        var started = DateTime.UtcNow;
+        var byPair = new Dictionary<(string, string), (List<PairRoutes.FlightPath> keep, int total)>();
+        foreach (var d in days)
+        {
+            if (db.Paths(d) is not { } blob) continue;
+            foreach (var p in PairRoutes.ReadPaths(blob))
+            {
+                var k = (p.Dep, p.Arr);
+                if (!byPair.TryGetValue(k, out var e)) e = (new List<PairRoutes.FlightPath>(), 0);
+                if (e.keep.Count < 30) e.keep.Add(p);
+                byPair[k] = (e.keep, e.total + 1);
+            }
+        }
+        var routes = new List<PairRoutes.Route>();
+        foreach (var (_, e) in byPair) if (PairRoutes.Summarize(e.keep, e.total) is { } r) routes.Add(r);
+        db.SavePairs(routes.Count, sig, PairRoutes.WriteRoutes(routes));
+        _pairsFrom = sig;
+        log.LogInformation("Airport pairs' real routes: {n:N0} built from {f:N0} flights on {d} days ({from} to {to}), took {s:0} s", routes.Count,
+            byPair.Values.Sum(v => v.total), days.Count, days[^1], days[0], (DateTime.UtcNow - started).TotalSeconds);
     }
 
     // ---------------------------------------------------------------- airports
@@ -192,8 +237,9 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
         public void Dispose() { W.Dispose(); Gz.Dispose(); Ms.Dispose(); }
     }
 
-    private async Task CollectDay(HttpClient http, Release rl, int n, int of, CancellationToken ct, bool legsOnly = false, List<Airport>? only = null)
+    private async Task CollectDay(HttpClient http, Release rl, int n, int of, CancellationToken ct, bool legsOnly = false, List<Airport>? only = null, bool pathsOnly = false)
     {
+        var paths = new List<PairRoutes.FlightPath>();
         var started = DateTime.UtcNow;
         var total = rl.Parts.Sum(p => p.size);
         var apts = only ?? _airports;
@@ -246,8 +292,9 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
                 List<TrackPoint>? pts;
                 try { pts = AdsbTrace.Parse(bytes, passengerJetsOnly: true); } catch { continue; }
                 if (pts is null || pts.Count < 5) continue;
-                if (only is null) try { foreach (var lg in TraceLegs.Extract(bytes, Near)) { TraceLegs.Write(legW, lg); legCount++; } } catch { }
+                if (only is null) try { foreach (var lg in TraceLegs.Extract(bytes, Near, legsOnly ? null : paths)) { TraceLegs.Write(legW, lg); legCount++; } } catch { }
                 if (legW.BytesPending > 1 << 16) legW.Flush();
+                if (pathsOnly) { Now = $"reading {rl.Day} again for its flight paths (day {n} of {of}): {paths.Count:N0} paths"; continue; }
                 if (legsOnly) { Now = $"reading {rl.Day} again for its flights (day {n} of {of}): {legCount:N0} flights"; continue; }
                 near.Clear();
                 foreach (var p in pts)
@@ -283,6 +330,12 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
                 Last = $"{rl.Day}: {kept:N0} tracks added at {addRows.Count} newly watched airports, took {(DateTime.UtcNow - started).TotalMinutes:0} min";
                 log.LogInformation("Collected {last}", Last);
                 return;
+            }
+            if (pathsOnly || !legsOnly)
+            {
+                db.SavePaths(rl.Day, paths.Count, PairRoutes.WritePaths(paths));
+                log.LogInformation("Flight paths on {day}: {n:N0} kept for the airport pairs' real routes", rl.Day, paths.Count);
+                if (pathsOnly) { Last = $"{rl.Day}: {paths.Count:N0} flight paths read again, took {(DateTime.UtcNow - started).TotalMinutes:0} min"; return; }
             }
             db.SaveLegs(rl.Day, legCount, legMs.ToArray());
             log.LogInformation("Flights on {day}: {n:N0} take-offs and landings kept for the timetable", rl.Day, legCount);
