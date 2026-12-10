@@ -146,6 +146,9 @@ public sealed class Flight
     /// <summary>The procedure's altitude restrictions on the path: at the fix at S, at or above Min and at or below Max (0 = none).</summary>
     public List<(double S, double Min, double Max)> AltLimits = new();
     public string RealBandNote = "";
+    public double BandAt = -99;
+    public int BandN, BandHigh, BandLow, SpdN, SpdFast, SpdSlow;
+    public double BandWorstFt;
     /// <summary>The procedure restrictions still to be crossed (fix, altitude window, speed limit), to check they are met.</summary>
     public List<(double S, string Fix, double Min, double Max, double Kt)> Checks = new();
     public int ChecksMet;
@@ -1236,7 +1239,7 @@ public sealed partial class TrafficWorld
         foreach (var f in Flights.ToList())
         {
             if (f.Done) continue;
-            try { Advance(f, dt); RecordTrail(f); WatchFlown(f); if (!f.OnGround && f.Checks.Count > 0) CheckRestrictions(f); if (!f.OnGround && f.Fixes.Count > 0) CheckFixes(f); }
+            try { Advance(f, dt); RecordTrail(f); WatchFlown(f); BandSample(f); if (!f.OnGround && f.Checks.Count > 0) CheckRestrictions(f); if (!f.OnGround && f.Fixes.Count > 0) CheckFixes(f); }
             catch (Exception ex) { Log($"{f.Callsign}: {ex.Message}; removed"); f.Done = true; }
         }
         foreach (var f in Flights.Where(f => f.Done && f.Spot is not null)) f.Spot = null;
@@ -1864,6 +1867,42 @@ public sealed partial class TrafficWorld
         if (f is not null) Log($"{f.Callsign}: taken over from the whole sky {Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon):0} nm out at {np.AltFt:0} ft ({np.Phase}), {f.Route} for runway {f.Rwy?.Ident}");
         if (f is not null) RoomToDescend(f);
         return f;
+    }
+
+    /// <summary>
+    /// Compared with real traffic as it flies (user, 10 Dec: "every review compares against the real bands"): every 30 s
+    /// from 45 to 8 nm out, its height against the middle half of real arrivals there and its speed against theirs with
+    /// as many track miles to go (20 ft and 10 kt of slack). Said when it lands.
+    /// </summary>
+    private void BandSample(Flight f)
+    {
+        if (f.Kind != "arrival" || f.OnGround || f.Rwy is not { } rwy || f.Path is null || f.Test || Time - f.BandAt < 30) return;
+        var toGo = (f.ThrS - f.S) / Geo2.MPerNm;
+        if (toGo < 8 || f.Pos.Length > 45 * Geo2.MPerNm) return;
+        f.BandAt = Time;
+        var dir = f.Path.At(Math.Min(f.Path.Length, f.S)).dir;
+        var lo = RealAltAt(rwy, f.Pos, dir, "arrival", 0.25, 10);
+        var hi = RealAltAt(rwy, f.Pos, dir, "arrival", 0.75, 10);
+        if (!double.IsNaN(lo) && !double.IsNaN(hi))
+        {
+            f.BandN++;
+            if (f.AltFt > hi + 20) { f.BandHigh++; f.BandWorstFt = Math.Max(f.BandWorstFt, f.AltFt - hi); }
+            else if (f.AltFt < lo - 20) { f.BandLow++; f.BandWorstFt = Math.Max(f.BandWorstFt, lo - f.AltFt); }
+        }
+        if (RealIasBand(rwy, toGo) is { } sb)
+        {
+            f.SpdN++;
+            if (f.Ias > sb.p75 + 10) f.SpdFast++;
+            else if (f.Ias < sb.p25 - 10) f.SpdSlow++;
+        }
+    }
+
+    private static string BandReport(Flight f)
+    {
+        var parts = new List<string>();
+        if (f.BandN > 0) parts.Add($"height in the real middle half {f.BandN - f.BandHigh - f.BandLow} of {f.BandN} times{(f.BandHigh + f.BandLow > 0 ? $" ({f.BandHigh} above, {f.BandLow} below, at most {f.BandWorstFt:0} ft out)" : "")}");
+        if (f.SpdN > 0) parts.Add($"speed {f.SpdN - f.SpdFast - f.SpdSlow} of {f.SpdN}{(f.SpdFast + f.SpdSlow > 0 ? $" ({f.SpdFast} faster, {f.SpdSlow} slower)" : "")}");
+        return parts.Count == 0 ? "" : "; against real arrivals: " + string.Join(", ", parts);
     }
 
     /// <summary>
@@ -3941,14 +3980,15 @@ public sealed partial class TrafficWorld
         // traffic and the whole sky, over the same first 5 minutes. Traffic above it is passed under — the departure
         // levels off 1,000 ft below (its climb is stopped under arrivals in flight; the real crossing height) — unless
         // that would be lower than 2,000 ft above the field; then the take-off waits a little until it's clear.
-        bool Meets(Func<double, (V2 p, double z)> other, out double atT)
+        bool Meets(Func<double, (V2 p, double z)?> other, out double atT)
         {
             atT = 0;
             for (var t = 40.0; t <= 300; t += 15)
             {
                 var pf = At(1800 + (t - 35) * 190 * Kt);
                 var zf = rwy.ElevationFt + (t - 35) * f.P.ClimbFpm * 0.8 / 60;
-                var (po, zo) = other(t);
+                if (other(t) is not { } ot) continue;
+                var (po, zo) = ot;
                 if ((pf - po).Length >= 3 * nm) continue;
                 if (zo - 1000 >= Math.Max(zf, rwy.ElevationFt + 2000) - 1) continue;   // passed under, levelled off below it
                 if (zf >= zo + 1000) continue;
@@ -3961,14 +4001,16 @@ public sealed partial class TrafficWorld
             if (o == f || o.Done || o.OnGround || o.Kind != "arrival" || o.Path is null || o.Pos.Length > 30 * nm) continue;
             if (o.Rwy?.Runway == rwy.Runway && o.Phase != "go-around") continue;   // its own runway's arrivals: the runway rules
             var oo = o;
-            if (Meets(t => (oo.Path.At(Math.Min(oo.Path.Length, oo.S + Math.Max(120, oo.Gs) * Kt * t)).p, Math.Max(oo.Rwy?.ElevationFt ?? 0, oo.AltFt + Math.Clamp(oo.Vs, -3000, 3000) * t / 60)), out _))
+            // Landing by then (within 2 nm of its threshold): the runway rules (crossing runways, 3-9-8, 3-10-3) own it.
+            if (Meets(t => oo.S + Math.Max(120, oo.Gs) * Kt * t >= oo.ThrS - 2 * nm && oo.Phase != "go-around" ? null
+                    : (oo.Path.At(Math.Min(oo.Path.Length, oo.S + Math.Max(120, oo.Gs) * Kt * t)).p, Math.Max(oo.Rwy?.ElevationFt ?? 0, oo.AltFt + Math.Clamp(oo.Vs, -3000, 3000) * t / 60)), out _))
                 return o.Callsign;
         }
         foreach (var o in Others)
         {
             if (o.Pos.Length > 35 * nm || o.Phase is "parked" or "taxi") continue;
             var oo = o;
-            if (Meets(t => (oo.Pos + V2.FromBearing(oo.Track, oo.GsKt * Kt * t), Math.Max(0, oo.AltFt + Math.Clamp(oo.Vs, -3000, 3000) * Math.Min(t, 120) / 60)), out _))
+            if (Meets(t => ((V2, double)?)(oo.Pos + V2.FromBearing(oo.Track, oo.GsKt * Kt * t), Math.Max(0, oo.AltFt + Math.Clamp(oo.Vs, -3000, 3000) * Math.Min(t, 120) / 60)), out _))
                 return $"{o.Callsign} ({o.Airport})";
         }
         return null;
@@ -4022,7 +4064,11 @@ public sealed partial class TrafficWorld
                 if ((o.Pos - f.Pos).Length > 40 * nm) continue;
                 // Two arrivals to the same runway are spaced by the sequence, not by this check.
                 if (o.Kind == "arrival" && f.Kind == "arrival" && o.Rwy?.Runway == f.Rwy?.Runway) continue;
-                var po = o.Path.At(Math.Min(o.Path.Length, o.S + Math.Max(120, o.Gs) * Kt * t)).p;
+                var so = o.S + Math.Max(120, o.Gs) * Kt * t;
+                // An arrival on its final by then (15 nm or less to go): the sequence and the runway rules own it — side-by-side
+                // finals to parallel runways are normal, not a meeting.
+                if (o.Kind == "arrival" && o.Phase != "go-around" && o.ThrS - so < 15 * nm) continue;
+                var po = o.Path.At(Math.Min(o.Path.Length, so)).p;
                 if ((pf - po).Length < 3 * nm && Math.Abs(zf - Z(o, t)) < 1000) return $"{o.Callsign} in {t / 60:0.0} min";
             }
             foreach (var o in Others)
@@ -10951,7 +10997,7 @@ public sealed partial class TrafficWorld
                 f.MaxKt = 30;
                 MoveAir(f, dt);
                 StartRollout(f);
-                Log($"{f.Callsign}: landed runway {rwy.Ident}{(f.Spot is not null ? ", taxiing to " + f.Spot.Label : "")}{PredictionReport(f)}{ChecksReport(f)}{LandingGapReport(f)}{SlotReport(f)}{f.ExitNote}{(f.LearnedCount > 0 ? $"; {f.LearnedCount} learned decision{(f.LearnedCount == 1 ? "" : "s")}" : "")}");
+                Log($"{f.Callsign}: landed runway {rwy.Ident}{(f.Spot is not null ? ", taxiing to " + f.Spot.Label : "")}{PredictionReport(f)}{ChecksReport(f)}{LandingGapReport(f)}{SlotReport(f)}{BandReport(f)}{f.ExitNote}{(f.LearnedCount > 0 ? $"; {f.LearnedCount} learned decision{(f.LearnedCount == 1 ? "" : "s")}" : "")}");
                 return;
             }
         }

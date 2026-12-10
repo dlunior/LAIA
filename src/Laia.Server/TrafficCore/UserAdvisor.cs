@@ -580,7 +580,7 @@ public sealed partial class TrafficWorld
                     var a = 38.967854 * Math.Sqrt(tK);
                     var mNow = tasNow / a; var mNew = Math.Max(Math.Round(mNow * scale, 2), Math.Min(Math.Round(mNow, 2), 0.74));
                     var desc = Math.Max(250, Math.Round(280 * scale / 10) * 10);
-                    if (mNow - mNew >= 0.015)
+                    if (mNow - mNew >= 0.015 && Track(mNew, true, ahead.Callsign))
                         advice = $"slowing to Mach {mNew:.00} now, then {desc:0} kt in the descent, would keep your spacing behind {ahead.Callsign} ({aheadNm:0} nm, {(gapNow / 60):0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA spaces the rest");
                     else advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed";
                 }
@@ -589,15 +589,41 @@ public sealed partial class TrafficWorld
                     var iasNow = tasNow / Wind.Tas(1, UserAltFt);
                     var kt = Math.Round(Math.Max(me.P.Vapp + 20, iasNow * scale) / 10) * 10;
                     if (UserAltFt < 10500) kt = Math.Min(kt, 250);
-                    if (iasNow - kt >= 10)
+                    if (iasNow - kt >= 10 && Track(kt, false, ahead.Callsign))
                         advice = $"slowing to {kt:0} kt now would keep your spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA spaces the rest");
                     else advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed";
                 }
             }
         }
+        WatchAdvice(me);
         Sequence = new UserSequence(me.Rwy!.Ident, me.Seq, ahead?.Callsign, ahead?.Type, ahead is null || !onArrival ? null : Where(ahead),
             behind?.Callsign, behind?.Type, changed && onArrival, me.EtaSec, advice, onArrival);
         if (logNow && onArrival) Log($"{me.Callsign} (you): new sequence — number {me.Seq} for {me.Rwy.Ident}, between {ahead?.Callsign ?? "nobody"} and {behind?.Callsign ?? "nobody"}");
+    }
+
+    // Speed advice watched (user, 10 Dec, option B: advice worded as a notice, one at a time; LAIA watches whether it's
+    // followed and spaces around the user either way — logged, never nagging).
+    private double _advVal = double.NaN, _advAt = -1e9; private bool _advMach, _advChecked = true; private string _advFor = "";
+    private bool Track(double val, bool mach, string ahead)
+    {
+        if (double.IsNaN(_advVal) || Math.Abs(_advVal - val) > (mach ? 0.005 : 4) || _advFor != ahead)
+        { _advVal = val; _advMach = mach; _advAt = Time; _advChecked = false; _advFor = ahead; }
+        return true;
+    }
+    private void WatchAdvice(Flight me)
+    {
+        if (_advChecked || double.IsNaN(_advVal) || Time - _advAt < 90) return;
+        _advChecked = true;
+        double now;
+        if (_advMach)
+        {
+            var tK = Math.Max(216.65, 288.15 - 0.0019812 * UserAltFt);
+            var tas = Math.Max(150, UserGs + WindAt(UserAltFt).Headwind(UserTrack));
+            now = tas / (38.967854 * Math.Sqrt(tK));
+        }
+        else now = Math.Max(150, UserGs + WindAt(UserAltFt).Headwind(UserTrack)) / Wind.Tas(1, UserAltFt);
+        var ok = _advMach ? now <= _advVal + 0.01 : now <= _advVal + 10;
+        Log($"{me.Callsign} (you): speed advice {(_advMach ? $"Mach {_advVal:.00}" : $"{_advVal:0} kt")} behind {_advFor} — {(ok ? "followed" : $"not followed (about {(_advMach ? $"Mach {now:.00}" : $"{now:0} kt")} after 90 s); the traffic is spaced around you as you fly")}");
     }
 
     /// <summary>
