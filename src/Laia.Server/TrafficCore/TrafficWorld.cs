@@ -195,6 +195,10 @@ public sealed class Flight
     public string SidKind = "", DepConeNote = "";
     /// <summary>The hand-off to the whole sky: how far its whole-sky flight was (nm), and whether it was kept flying.</summary>
     public double CruiseCapFt = double.NaN;
+    /// <summary>Slowed in trail behind another arrival on the same STAR (kt), until.</summary>
+    public double TrailKt = double.NaN, TrailUntil;
+    /// <summary>The published floor ahead and where its fix is (kept through a rebuilt way in until the fix is passed).</summary>
+    public (double alt, V2 pos)? HeldFloor;
     /// <summary>Asked to keep its speed up to a 5-mile final (for the one behind).</summary>
     public bool KeepSpeedTo5;
     public double? HandOffNm; public bool HandOffHeld; public double HandOffHeldAt = double.NaN;
@@ -2794,7 +2798,9 @@ public sealed partial class TrafficWorld
                 // URVEV "at or above 4,900" north-east of the field on the RNAV 18 Y, lowered to 4,000) is a real floor.
                 var onCourse = f.Path is { } fp && fp.At(Math.Clamp(c.S, 0, fp.Length)).p is var cp
                     && Math.Abs(rw.Offset(cp)) < 0.5 * Geo2.MPerNm && rw.Along(cp) < 0;
-                if (dAt is >= 0 and < 12 && onCourse) { var gp = ProfileLow(rw, dAt) + 100; if (min > gp + 300) min = gp; }
+                // Lowered to the glidepath on purpose: not counted as a miss at the fix (9 Dec, KSLC: PRYES "at or above 7,500"
+                // flown at the glidepath's 7,137 and logged as missed).
+                if (dAt is >= 0 and < 12 && onCourse) { var gp = ProfileLow(rw, dAt) + 100; if (min > gp + 300) { min = gp; f.FloorsCancelled.Add(c.S); } }
             }
             if (min > 0 && min > lo) { lo = min; loS = c.S; }
         }
@@ -7133,6 +7139,8 @@ public sealed partial class TrafficWorld
         // Asked to keep its speed up to a 5-mile final for the one behind ("maintain 170 knots to a 5-mile final"), a
         // controller's way to open a small gap rather than break the one behind off.
         if (f.KeepSpeedTo5 && d > 5) t = Math.Max(t, Math.Min(Math.Max(170, f.P.Vapp + 20), f.Ias + 1));
+        // In trail on the same STAR, slowed for the one ahead.
+        if (!double.IsNaN(f.TrailKt) && Time < f.TrailUntil && d > 20) t = Math.Min(t, f.TrailKt);
         return Math.Max(t, f.P.Vapp);
     }
 
@@ -9524,8 +9532,34 @@ public sealed partial class TrafficWorld
                 if (!meet) continue;
                 // The later one in the landing order (by its unhindered landing time) goes under.
                 var (lead, under) = (double.IsNaN(a.EtaNominal) ? double.MaxValue : a.EtaNominal) <= (double.IsNaN(b.EtaNominal) ? double.MaxValue : b.EtaNominal) ? (a, b) : (b, a);
+                // In trail on the same arrival (the same STAR, going the same way): speed first, as a controller would —
+                // "reduce speed to …" for the one behind — and an early descent only when speed can't do it (user, 9 Dec:
+                // UAL889 and UAL448 sent down under BDEGA4's BGGLO "19,000–23,000" for traffic ahead on the same STAR).
+                if (a.StarPick?.p.Name is { } sa && sa == b.StarPick?.p.Name && Math.Abs(Geo2.Diff(a.Heading, b.Heading)) < 45)
+                {
+                    var slower = Math.Max(under.P.Family == "turboprop" ? 200 : 240, Math.Min(under.Ias, lead.Ias) - 30);
+                    var k = slower / Math.Max(1, under.Ias);
+                    var still = false;
+                    for (var t = 0.0; t <= 300 && !still; t += 20)
+                    {
+                        var pl = lead.Path!.At(Math.Min(lead.Path.Length, lead.S + lead.Gs * Kt * t)).p;
+                        var pu = under.Path!.At(Math.Min(under.Path.Length, under.S + under.Gs * k * Kt * t)).p;
+                        var zl = lead.AltFt + Math.Clamp(lead.Vs, -3000, 3000) * Math.Min(t, 120) / 60;
+                        var zu = under.AltFt + Math.Clamp(under.Vs, -3000, 3000) * Math.Min(t, 120) / 60;
+                        still = (pl - pu).Length < 5 * nm && Math.Abs(zl - zu) < 1000;
+                    }
+                    if (!still)
+                    {
+                        if (double.IsNaN(under.TrailKt) || Time > under.TrailUntil)
+                            Log($"{under.Callsign}: reduce speed to {slower:0} knots, in trail behind {lead.Callsign} on {sa} (both for {Apt.Icao}, {(a.Pos - b.Pos).Length / nm:0} nm apart)");
+                        under.TrailKt = slower; under.TrailUntil = Time + 60;
+                        continue;
+                    }
+                }
                 var level = Math.Floor((lead.AltFt - 1000) / 1000) * 1000;
                 if (level < 11000) continue;
+                // Sent below a published window ahead by ATC: not the pilot's miss.
+                foreach (var c in under.AltLimits.Where(c => c.Min > level && c.S > under.S && c.S - under.S < 60 * nm)) under.FloorsCancelled.Add(c.S);
                 if (double.IsNaN(under.SepCeiling) || level < under.SepCeiling)
                 {
                     if (under.SepFrom != lead.Callsign) Log($"{under.Callsign}: descending early to {level:N0} ft below {lead.Callsign} (en route, both for {Apt.Icao}, {(a.Pos - b.Pos).Length / nm:0} nm apart)");
@@ -10361,6 +10395,20 @@ public sealed partial class TrafficWorld
             {
                 var plan = f.CruiseFt > 0 ? Math.Min(Profile(rwy, dth), f.CruiseFt) : Profile(rwy, dth);
                 var want = Restricted(f, plan, out var floorAhead);
+                // A published floor ahead is held until its fix is passed, even if the way in is built again on the way
+                // (9 Dec, KSJC BRIXX4: five arrivals level at 12,000 for LUYTA "at 12,000" lost the floor 7 nm before it
+                // when their way in was rebuilt, sank 365 ft and crossed LUYTA at 11,635 — the same every time).
+                if (!double.IsNaN(floorAhead) && f.AltLimits.Where(c => c.Min > 0 && Math.Abs(c.Min - floorAhead) < 1 && c.S >= f.S - 0.3 * Geo2.MPerNm).Select(c => c.S).DefaultIfEmpty(double.NaN).Min() is var fs && !double.IsNaN(fs) && f.Path is { } fpth)
+                    f.HeldFloor = (floorAhead, fpth.At(Math.Clamp(fs, 0, fpth.Length)).p);
+                else if (f.HeldFloor is { } hf)
+                {
+                    var toFix = hf.pos - f.Pos;
+                    // Not once it's off its way in (vectors, a break-off, a go-around: ATC's altitudes then), nor when a
+                    // ceiling at a nearer fix takes it below (that's published too).
+                    var nearerCeiling = f.AltLimits.Any(c => c.Max > 0 && c.Max < hf.alt && c.S >= f.S && c.S - f.S <= toFix.Length + 0.5 * Geo2.MPerNm);
+                    if (V2.Dot(toFix, V2.FromBearing(f.Heading)) <= 0 || toFix.Length > 40 * Geo2.MPerNm || OffPlan(f) || f.BreakOffs > 0 || nearerCeiling) f.HeldFloor = null;
+                    else { want = Math.Max(want, hf.alt); floorAhead = hf.alt; }
+                }
                 if (Time - f.DescentProbeAt >= 2)
                 {
                     f.DescentProbeAt = Time;
