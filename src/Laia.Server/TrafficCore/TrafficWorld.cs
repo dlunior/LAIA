@@ -2063,7 +2063,7 @@ public sealed partial class TrafficWorld
             f.OnGround = true;
             f.SetPhase("lined up", Time);
             // It must be able to go within the few seconds after it appears (the line-up time added).
-            if (ArrivalEta(rwy.Runway) < TimeToClearForArrival(f) + 15 || !CrossingRunwayClearForTakeoff(f, 10) || WakeRemaining(f) > 0 || GoAroundAhead(f) is not null) continue;
+            if (ArrivalEta(rwy.Runway) < TimeToClearForArrival(f) + 15 || !CrossingRunwayClearForTakeoff(f, 10) || WakeRemaining(f) > 0 || GoAroundAhead(f) is not null || DepartureConflict(f) is not null) continue;
             f.Timer = 3 + Rng.NextDouble() * 3;
             f.Lights = Nav | Beacon | Logo | Strobes | Landing | Taxi;
             Flights.Add(f);
@@ -3812,7 +3812,48 @@ public sealed partial class TrafficWorld
         if (!CrossingRunwayClearForTakeoff(f)) return false;
         // Aircraft at the hold lines that can cross now go first; the take-off follows once they're across.
         if (f.Phase == "lined up" && CrossersWaiting(r).Any(c => CrossingBlock(c.st, c.f) is null)) return false;
-        return WakeRemaining(f) <= 0;
+        if (WakeRemaining(f) > 0) return false;
+        return DepartureConflict(f) is null;
+    }
+
+    /// <summary>
+    /// A departure ahead whose path this one would meet in its first 5 minutes (within 3 nm and 1,000 ft), both flown on
+    /// their planned paths at their usual climb — checked before the take-off as departure control would before
+    /// releasing it (9 Dec, KSLC: DAL50 and DAL1623, 2 min 43 s apart off 16L on different vectors, met at 5,000 ft,
+    /// 1.8 nm apart). Null when clear.
+    /// </summary>
+    private string? DepartureConflict(Flight f)
+    {
+        if (f.Kind != "departure" || f.Rwy is not { } rwy || f.Test) return null;
+        EnsureDeparturePlan(f);
+        if (f.DepPlan is not { Count: >= 2 } plan) return null;
+        var nm = Geo2.MPerNm;
+        var pts = new List<V2> { rwy.Threshold }; pts.AddRange(plan.Select(q => q.P));
+        var cum = new double[pts.Count];
+        for (var i = 1; i < pts.Count; i++) cum[i] = cum[i - 1] + (pts[i] - pts[i - 1]).Length;
+        V2 At(double s)
+        {
+            if (s >= cum[^1]) return pts[^1] + (pts[^1] - pts[^2]).Unit * (s - cum[^1]);
+            var i = Array.BinarySearch(cum, s); if (i < 0) i = ~i; i = Math.Clamp(i, 1, cum.Length - 1);
+            var seg = cum[i] - cum[i - 1];
+            return seg < 1 ? pts[i] : pts[i - 1] + (pts[i] - pts[i - 1]) * ((s - cum[i - 1]) / seg);
+        }
+        foreach (var o in Flights)
+        {
+            if (o == f || o.Done || o.OnGround || o.Kind != "departure" || o.Path is null || o.Pos.Length > 30 * nm) continue;
+            var oTop = o.ClimbReleased ? double.MaxValue : o.TopAltFt;
+            if (!double.IsNaN(o.ClimbStop)) oTop = Math.Min(oTop, o.ClimbStop);
+            for (var t = 40.0; t <= 300; t += 15)
+            {
+                var sf = 1800 + (t - 35) * 190 * Kt;
+                var pf = At(sf);
+                var zf = rwy.ElevationFt + (t - 35) * f.P.ClimbFpm * 0.8 / 60;
+                var po = o.Path.At(Math.Min(o.Path.Length, o.S + Math.Max(150, o.Gs) * Kt * t)).p;
+                var zo = Math.Min(o.AltFt + Math.Clamp(o.Vs, 0, 4000) * t / 60, double.IsNaN(oTop) ? double.MaxValue : oTop);
+                if ((pf - po).Length < 3 * nm && Math.Abs(zf - zo) < 1000) return o.Callsign;
+            }
+        }
+        return null;
     }
 
     /// <summary>Seconds for a departure starting its roll here to pass a point this far down the runway.</summary>
@@ -4071,6 +4112,9 @@ public sealed partial class TrafficWorld
             return (sc.inside, sc.outsideNm);
         }
         double Len(List<AirPoint> c, int upto) { var l = 0.0; var a = start; foreach (var q in c.Take(upto)) { l += (q.P - a).Length; a = q.P; } return l / nm; }
+        // No more turning in the first 25 nm than real departures off this runway do (98 in 100 of them), plus a little.
+        var maxTurn = (ShapeReference("departure", rwy)?.TurnP98 ?? 200) + 20;
+        bool TooTurny(List<AirPoint> c) => TotalTurn(head.Concat(c.Select(q => q.P)).ToList(), 25 * nm) > maxTurn;
         var best = (List<AirPoint>?)null; var bestKey = double.MinValue; var bestNote = ""; var bestIn = 0.0;
         var pubIn = double.NaN;
         if (published is { Count: > 0 })
@@ -4106,11 +4150,19 @@ public sealed partial class TrafficWorld
                 }
                 if (trail.Count > 0)
                 {
+                    // Two or three headings, as a controller gives them (9 Dec, KSLC: DAL1623 given seven — 235, 285, 345,
+                    // 318, 305, 335, 005 — following every wiggle of the cone's middle, 377° of turning): the path
+                    // smoothed more until it has at most three corners.
                     var simple = Simplify(new[] { start }.Concat(trail).ToList(), 0.3 * nm).Skip(1).ToList();
+                    foreach (var tol in new[] { 0.6, 1.0, 1.5, 2.5, 4.0 })
+                    {
+                        if (simple.Count <= 3) break;
+                        simple = Simplify(new[] { start }.Concat(trail).ToList(), tol * nm).Skip(1).ToList();
+                    }
                     var vec = simple.Select(q => new AirPoint(q, "")).ToList();
                     var c = vec.Concat(tail).ToList();
                     var (ins, outNm) = Fit(c);
-                    var k = ins - skipPen - 0.004 * vec.Count - 0.0008 * Len(c, vec.Count + 1) - 0.001 * outNm;
+                    var k = ins - skipPen - 0.004 * vec.Count - 0.0008 * Len(c, vec.Count + 1) - 0.001 * outNm - (TooTurny(c) ? 0.5 : 0);
                     if (k > bestKey)
                     {
                         bestKey = k; best = c; bestIn = ins;
@@ -4128,7 +4180,7 @@ public sealed partial class TrafficWorld
                 {
                     var c = lead.Concat(vec).Concat(tail).ToList();
                     var (ins, outNm) = Fit(c);
-                    var k = ins - skipPen - 0.004 * segs - 0.0008 * Len(c, lead.Count + vec.Count + 1) - 0.001 * outNm;
+                    var k = ins - skipPen - 0.004 * segs - 0.0008 * Len(c, lead.Count + vec.Count + 1) - 0.001 * outNm - (TooTurny(c) ? 0.5 : 0);
                     if (k > bestKey) { bestKey = k; best = c; bestIn = ins; bestNote = (a > 0 ? $"on {a:0} nm, " : "") + what; }
                 }
                 if ((to - p1).Length > nm) Try(new List<AirPoint>(), 0, $"direct {tailName}");
@@ -4215,7 +4267,9 @@ public sealed partial class TrafficWorld
         if (vectors && BearingTo(f.Other) is double vb && DepCone(rwy, vb) is { } vcone)
         {
             var from = pts[^1].P;
-            var bkt = Math.Round(vb / 10) * 10;
+            // Departures going the same general way get the same vectors (9 Dec, KSLC: DAL50 and DAL1623, 2 min 43 s
+            // apart off 16L, given different ones that met at 5,000 ft): their direction in 30° steps.
+            var bkt = Math.Round(vb / 30) * 30;
             var targets = new List<List<AirPoint>>();
             foreach (var dNm in new[] { 20.0, 30.0 })
             {
@@ -8967,6 +9021,7 @@ public sealed partial class TrafficWorld
                     foreach (var c in CrossersWaiting(r).Where(c => CrossingBlock(c.st, c.f) is null)) why.Add($"{c.f.Callsign} crossing first");
                     var wk = WakeRemaining(f);
                     if (wk > 0) why.Add($"wake/spacing behind {_lastDep.GetValueOrDefault(r)?.Callsign} ({wk:0} s more)");
+                    if (DepartureConflict(f) is { } dc) why.Add($"its path would meet {dc}'s in the first minutes");
                     Log($"{f.Callsign}: lined up on {f.Rwy.Ident} for {Time - f.PhaseTime:0} s, waiting: {(why.Count > 0 ? string.Join("; ", why) : "nothing found")}");
                 }
                 break;
