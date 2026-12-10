@@ -4199,6 +4199,58 @@ Console.WriteLine("== Whole-sky levels never below the ground and never an endle
     Check(d == 29000, $"down to the next eastbound level below ({d:0})");
 }
 
+Console.WriteLine("== Procedure fixes with no position: filled from NASR; a SID with holes is never half-flown (9 Dec, LOUPE1)");
+{
+    var d = TestAirport.Build(false);
+    var sid = new Procedure { Name = "LOUPE1" };
+    sid.Legs.Add(new ProcedureLeg { Type = 19, Course = 306 });
+    sid.Legs.Add(new ProcedureLeg { Type = 7, Fix = "MLPTS" });
+    sid.Legs.Add(new ProcedureLeg { Type = 7, Fix = "LOUPE", AltDesc = 2, Alt1Ft = 5000 });
+    sid.Legs.Add(new ProcedureLeg { Type = 11, Fix = "LOUPE", Course = 130 });
+    d.Departures.Add(sid);
+    Check(TrafficWorld.SidHoles(sid.Legs).SequenceEqual(new[] { "MLPTS", "LOUPE" }), $"the fixes with no position are found ({string.Join(", ", TrafficWorld.SidHoles(sid.Legs))})");
+    var nav = new NavDb();
+    nav.AddPoints(new List<string[]> { new[] { "FIX_ID", "LAT_DECIMAL", "LONG_DECIMAL" },
+        new[] { "MLPTS", (d.Lat + 0.10).ToString(System.Globalization.CultureInfo.InvariantCulture), (d.Lon - 0.15).ToString(System.Globalization.CultureInfo.InvariantCulture) },
+        new[] { "LOUPE", (d.Lat - 0.05).ToString(System.Globalization.CultureInfo.InvariantCulture), (d.Lon - 0.30).ToString(System.Globalization.CultureInfo.InvariantCulture) },
+        new[] { "LOUPE", "10.0", "10.0" } }, false, "FIX_BASE.csv");
+    var (got, missing) = nav.FillProcedureFixes(d);
+    Check(got.Count == 2 && missing.Count == 0, $"both filled from NASR ({string.Join(", ", got)}; missing {missing.Count})");
+    Check(Math.Abs(sid.Legs[2].Lat - (d.Lat - 0.05)) < 1e-6 && TrafficWorld.SidHoles(sid.Legs).Count == 0, "the nearest of that name is used, and the SID has no holes left");
+}
+
+Console.WriteLine("== The real-data path for an arrival: follows where real arrivals fly until lined up on the final");
+{
+    var apt = new AirportModel(TestAirport.Build(false));
+    var w = new TrafficWorld(apt, new TestSource(), seed: 5);
+    var e27 = apt.Ends.First(e => e.Ident == "27");
+    var nm = Geo2.MPerNm;
+    var side = V2.FromBearing(e27.Heading + 90, 1);
+    var real = new List<IReadOnlyList<V2>>();
+    var rng = new Random(4);
+    for (var i = 0; i < 40; i++)
+    {
+        // Real arrivals: from the north-east, a base turn 12 nm out, then the final from 10 nm.
+        var off = (rng.NextDouble() - 0.5) * 0.6 * nm;
+        var t = new List<V2>();
+        for (var d = 35.0; d >= 12; d -= 1) t.Add(e27.Threshold - e27.Dir * (12 * nm) + side * (-(d - 12) * nm + off));
+        for (var d = 12.0; d >= 1; d -= 0.5) t.Add(e27.Threshold - e27.Dir * (d * nm) + side * (off * d / 12));
+        real.Add(t);
+    }
+    var cone = ArrivalCone.Build(real, e27.Threshold)!;
+    var start = e27.Threshold - e27.Dir * (12 * nm) - side * (25 * nm);
+    var path = w.ConeFollowIn(cone, e27, start, (e27.Threshold - e27.Dir * (12 * nm) - start).Bearing);
+    Check(path is { Count: > 0 }, $"a real-data path is found ({path?.Count ?? 0} points)");
+    if (path is { Count: > 0 })
+    {
+        var end = path[^1];
+        Check(Math.Abs(e27.Offset(end)) < 0.3 * nm && -e27.Along(end) / nm is >= 7 and <= 14, $"ends lined up on the final 7–14 nm out ({-e27.Along(end) / nm:0.0} nm, {Math.Abs(e27.Offset(end)) / nm:0.00} nm aside)");
+        var all = new List<V2> { start }; all.AddRange(path); all.Add(e27.Threshold);
+        var sc = cone.Score(all);
+        Check(sc.inside >= 0.9, $"it's where real arrivals fly ({sc.inside:0%} inside)");
+    }
+}
+
 Console.WriteLine("== Loops and unrealistic turns, in everything flown above (user, 28 Nov: \"Even one loop or unrealistic turn is a failure\")");
 {
     sectionOut.Drain();

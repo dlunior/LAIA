@@ -24,6 +24,40 @@ public sealed class NavDb
         return l.Count == 1 ? l[0] : l.OrderBy(p => Geo2.DistanceNm(nearLat, nearLon, p.lat, p.lon)).First();
     }
 
+    /// <summary>
+    /// Fills procedure fixes with no position (0°/0° in the MSFS data) in place from these points: the nearest of that
+    /// name within 150 nm of the airport. Returns the fixes filled and those still missing.
+    /// </summary>
+    public (List<string> got, List<string> missing) FillProcedureFixes(Laia.Common.Airports.AirportData d)
+    {
+        var got = new List<string>(); var missing = new List<string>();
+        foreach (var g in AllLegs(d).Where(l => l.Fix.Length > 0 && l.Lat == 0 && l.Lon == 0).GroupBy(l => l.Fix, StringComparer.OrdinalIgnoreCase))
+        {
+            if (Point(g.Key, d.Lat, d.Lon) is { } p && Geo2.DistanceNm(d.Lat, d.Lon, p.lat, p.lon) < 150)
+            {
+                foreach (var l in g) { l.Lat = p.lat; l.Lon = p.lon; }
+                got.Add(g.Key);
+            }
+            else missing.Add(g.Key);
+        }
+        return (got, missing);
+    }
+
+    /// <summary>Every procedure leg of an airport (SIDs, STARs, approaches).</summary>
+    public static IEnumerable<Laia.Common.Airports.ProcedureLeg> AllLegs(Laia.Common.Airports.AirportData d)
+    {
+        foreach (var p in d.Departures.Concat(d.Arrivals))
+        {
+            foreach (var l in p.Legs) yield return l;
+            foreach (var t in p.RunwayTransitions.Concat(p.EnrouteTransitions)) foreach (var l in t.Legs) yield return l;
+        }
+        foreach (var a in d.Approaches)
+        {
+            foreach (var l in a.FinalLegs) yield return l;
+            foreach (var t in a.Transitions) foreach (var l in t.Legs) yield return l;
+        }
+    }
+
     private void AddPoint(string id, double lat, double lon)
     {
         if (id.Length == 0 || Math.Abs(lat) > 90 || Math.Abs(lon) > 180 || (lat == 0 && lon == 0)) return;
