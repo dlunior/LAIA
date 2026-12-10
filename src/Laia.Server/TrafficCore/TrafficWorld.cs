@@ -10425,7 +10425,7 @@ public sealed partial class TrafficWorld
                 // A break-off is the last resort (user, 9 Dec: "break off only as a last resort"): a shortfall up to 45 s is
                 // taken by speed — the one ahead asked to keep its speed to a 5-mile final, this one at its slowest —
                 // unless radar spacing is actually being lost.
-                if (!tooClose && short_ is > 0 and <= 45 && dth > 5 && leader != UserArr && !leader.KeepSpeedTo5 && (leader.ThrS - leader.S) / Geo2.MPerNm > 5)
+                if (!tooClose && short_ is > 5 and <= 45 && dth > 5 && leader != UserArr && !leader.KeepSpeedTo5 && (leader.ThrS - leader.S) / Geo2.MPerNm > 5)
                 {
                     leader.KeepSpeedTo5 = true;
                     Log($"{leader.Callsign}: maintain {Math.Max(170, leader.P.Vapp + 20):0} knots to a 5-mile final, for {f.Callsign} behind ({short_:0} s short)");
