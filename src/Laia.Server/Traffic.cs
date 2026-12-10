@@ -25,6 +25,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     private string _neighbourWhy = "";
     private string _neighbourHow = "";
     private DateTime _neighbourAt = DateTime.MinValue;
+    private readonly Dictionary<string, DateTime> _nbSetUpAt = new(StringComparer.OrdinalIgnoreCase);
     private AtisReader? _atisReader;
     private AtisReader Atis => _atisReader ??= new AtisReader(log);
     private AaupReader? _aaupReader;
@@ -283,7 +284,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             if (!p.RunwaysSettled) { w.HoldRunways = false; w.SelectRunways(true); }
             p.Ready = true;
             w.Automatic = true;
-            foreach (var n in neighbours) n.Automatic = true;
+            foreach (var n in neighbours) n.Automatic = !n.HoldRunways;   // a neighbour still waiting for its ATIS starts once it has its runways
             log.LogInformation("{icao} prepared in {s:0} s{forced}{ahead}: {items}", icao, t, p.Forced ? " (started early by the user)" : "",
                 w == _ahead ? " (your destination, ahead of you: its traffic runs unseen until you're in range)" : "",
                 string.Join("; ", p.Items.Select(i => $"{i.item}: {(i.done ? "" : "skipped, ")}{i.note}")));
@@ -1588,10 +1589,39 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 RunwayOnly = true, Level = Level, ClockFrom = () => main.ScheduleClock, ClockOwner = main, Automatic = _prep?.Ready ?? true,
                 Log = WorldLog,
             };
-            nb.Wind = main.Wind;
-            nb.SelectRunways(true);
+            nb.Wind = metar.Wind(icao) is { } nw ? new Wind(nw.dir ?? main.Wind.FromDeg, nw.kt) : main.Wind;
+            // Patient (user, 10 Dec, KEWR: JFK was given 31R from the wind the moment it was set up, then switched to
+            // 22L/13L when its ATIS came in — arrivals already on their way were re-planned): a neighbour's runways wait for
+            // its own ATIS and METAR (or, with no ATIS, its live runway use), up to 45 s; it runs no traffic until then.
+            nb.HoldRunways = true; nb.Automatic = false;
+            _nbSetUpAt[icao] = DateTime.UtcNow;
             _neighbours.Add(nb);
-            log.LogInformation("Neighbouring field: {icao} {name} (runway traffic only)", model.Icao, model.Name);
+            log.LogInformation("Neighbouring field: {icao} {name} (runway traffic only) — waiting for its ATIS and METAR before choosing runways", model.Icao, model.Name);
+            // One new neighbour at a time (user, 10 Dec, KEWR: PHL, LGA and JFK were set up in the same update, about 2 s
+            // each, and the traffic froze for 6–9 s); the next follows on the next airport check, 5 s later.
+            break;
+        }
+        foreach (var nb in _neighbours.Where(n => n.HoldRunways))
+        {
+            var icao = nb.Apt.Icao;
+            var waited = (DateTime.UtcNow - _nbSetUpAt.GetValueOrDefault(icao, DateTime.UtcNow)).TotalSeconds;
+            var atisIn = Atis.Known(icao);
+            var metarIn = metar.Known(icao);
+            var noAtis = atisIn && Atis.Get(icao).Landing.Count == 0;
+            var live = noAtis ? liveRunways.Get(nb.Apt) : (new List<string>(), new List<string>());
+            var liveIn = !noAtis || live.Item1.Count > 0 || liveRunways.Polls(icao) >= 2;
+            if (!(atisIn && metarIn && liveIn) && waited < 45) continue;
+            nb.Atis = Atis.Get(icao);
+            if (metar.Wind(icao) is { } mw2) nb.Wind = new Wind(mw2.dir ?? nb.Wind.FromDeg, mw2.kt);
+            if (noAtis) { nb.LiveLanding = live.Item1; nb.LiveDeparting = live.Item2; }
+            nb.HoldRunways = false;
+            nb.SelectRunways(true);
+            nb.Automatic = _prep?.Ready ?? true;
+            var from = nb.AtisLanding.Count > 0 ? "its ATIS" : noAtis && live.Item1.Count > 0 ? "live runway use (no ATIS)" : "the wind and what was learned";
+            var missing = string.Join(", ", new[] { atisIn ? null : "ATIS", metarIn ? null : "METAR", liveIn ? null : "live runway use" }.Where(x => x is not null));
+            log.LogInformation("{icao}: runways from {from} after {s:0} s — landing {arr}, departing {dep}{fb}", icao, from, waited,
+                string.Join("/", nb.ArrRwys.Select(e => e.Ident)), string.Join("/", nb.DepRwys.Select(e => e.Ident)),
+                missing.Length > 0 ? $" (fallback: no {missing} after 45 s)" : "");
         }
         main.NeighbourStars = shared;
     }
@@ -1918,6 +1948,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                             if (w == _world) UpdatePrep(w, _prep, _neighbours);
                             else if (w == _ahead) UpdatePrep(w, _aheadPrep, Array.Empty<TrafficWorld>());
                         }
+                        if (w != _testWorld) w.TakeOverBudgetMs = 40;
                         w.WeekMinute = live && sim!.ZuluWeekMinute >= 0 ? sim.ZuluWeekMinute : WeekMinuteNow();
                         Part(w.Apt.Icao + " set-up");
                     }

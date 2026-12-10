@@ -1962,8 +1962,25 @@ public sealed partial class TrafficWorld
     /// <summary>How many times the Peak test has started over (neighbouring fields replay with it).</summary>
     public int PeakReplays { get; private set; }
 
+    // Take-overs from the whole sky are spread over several updates (user, 10 Dec, KEWR: a neighbouring field set up
+    // took over all its inbound flights in one update — 2 s each for PHL, LGA and JFK, the traffic froze). Each update
+    // takes over flights for at most 40 ms, closest first; the rest follow on the next updates in the same order.
+    /// <summary>Set by the engine for live traffic (40 ms); unlimited in the offline checks, so they stay repeatable.</summary>
+    public double TakeOverBudgetMs = double.PositiveInfinity;
+    private readonly System.Diagnostics.Stopwatch _takeOverSw = new();
+    private int _takeOverDeferred;
+    private double _takeOverLogged = -1e9;
+    private bool TakeOverBudgetOut()
+    {
+        if (_takeOverSw.Elapsed.TotalMilliseconds < TakeOverBudgetMs) return false;
+        _takeOverDeferred++;
+        if (Time - _takeOverLogged > 120) { _takeOverLogged = Time; Log($"{Apt.Icao}: take-overs spread over several updates (40 ms each) — {_takeOverDeferred} waited a moment"); _takeOverDeferred = 0; }
+        return true;
+    }
+
     private void RunNeighbour()
     {
+        _takeOverSw.Restart();
         var legs = Schedule!.Legs;
         var me = Apt.Icao;
         // When the main airport's Peak test replays its busiest hours, so does this field (22 Nov: JFK and Newark kept
@@ -2010,6 +2027,7 @@ public sealed partial class TrafficWorld
                 // Beyond 100 nm not while it's still climbing at all (21 Nov, KORD: AMZ3838 taken over exactly 150 nm out at
                 // 29,420 ft climbing — the "beyond 150" rule never applied to short flights, picked up right at 150).
                 if (dist > 25 && np.Phase == "climbing" && (dist > 100 || np.AltFt < Math.Min(10000, np.CruiseFt) - 200)) continue;
+                if (dist > 12 && TakeOverBudgetOut()) break;
                 _done.Add(Key(l, 'A'));
                 if (dist > 12 && SpawnFromNetwork(l, np) is not null) { active++; Movements++; }
             }
@@ -2294,6 +2312,7 @@ public sealed partial class TrafficWorld
         // the middle of an earlier wave): when many appear at once (an airport prepared, a level or Peak change), each is
         // placed behind the ones already there, never in front of them.
         var npAt = new Dictionary<ScheduleLeg, NetPos?>();
+        _takeOverSw.Restart();
         double UntilArr(ScheduleLeg l) => Until(l.ArrMin) + (MeterOf?.Invoke(l) ?? 0);   // later by its metering
         var arrOrder = arrs.Where(l => UntilArr(l) is var u0 && u0 <= 100 && u0 >= 1)
             .Select(l => { var np0 = NetworkPosition(l); npAt[l] = np0; return (l, d: np0 is null ? double.MaxValue : Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np0.Lat, np0.Lon)); })
@@ -2322,6 +2341,7 @@ public sealed partial class TrafficWorld
                 if (dist > 25)
                 {
                     if (_retryAt.TryGetValue(Key(l, 'A'), out var ra) && Time < ra) continue;
+                    if (TakeOverBudgetOut()) break;
                     if (SpawnFromNetwork(l, np) is not null) { _done.Add(Key(l, 'A')); Movements++; }
                     else _retryAt[Key(l, 'A')] = Time + 20;     // no slot yet: try again shortly
                     continue;

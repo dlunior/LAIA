@@ -13,7 +13,10 @@ namespace Laia.Server;
 public sealed class PerfMonitor(ILogger<PerfMonitor> log) : BackgroundService
 {
     private readonly object _gate = new();
-    private int _ticks, _slow;
+    private int _ticks, _slow, _overBudget;
+    private DateTime _budgetLogged = DateTime.MinValue;
+    /// <summary>The traffic update's budget (user, 10 Dec: smooth motion — 4 updates a second leave about 100 ms each).</summary>
+    public const double BudgetMs = 100;
     private double _sumMs, _maxMs, _maxLockMs;
     private string _maxWhere = "";
 
@@ -27,12 +30,20 @@ public sealed class PerfMonitor(ILogger<PerfMonitor> log) : BackgroundService
         {
             _ticks++; _sumMs += ms;
             if (ms > 250) _slow++;
+            if (ms > BudgetMs) _overBudget++;
             _maxLockMs = Math.Max(_maxLockMs, lockMs);
             if (ms > _maxMs)
             {
                 _maxMs = ms;
                 _maxWhere = string.Join(", ", parts.Where(p => p.ms >= 1).OrderByDescending(p => p.ms).Take(4).Select(p => $"{p.part} {p.ms:0} ms"));
             }
+        }
+        // Over the budget: said with its parts (at most every 10 s, so a slow spell doesn't fill the log).
+        if (ms + lockMs > BudgetMs && ms + lockMs <= 1000 && DateTime.UtcNow - _budgetLogged > TimeSpan.FromSeconds(10))
+        {
+            _budgetLogged = DateTime.UtcNow;
+            log.LogInformation("Traffic update over its {b:0} ms budget: {ms:N0} ms{lk}: {parts}", BudgetMs, ms, lockMs > 50 ? $" (after waiting {lockMs:N0} ms for the traffic lock)" : "",
+                string.Join(", ", parts.Where(p => p.ms >= 1).OrderByDescending(p => p.ms).Take(6).Select(p => $"{p.part} {p.ms:N0} ms")));
         }
         if (ms + lockMs > 1000)
             log.LogWarning("Traffic update took {ms:N0} ms{lk}: {parts}", ms, lockMs > 50 ? $" (after waiting {lockMs:N0} ms for the traffic lock)" : "",
@@ -82,14 +93,14 @@ public sealed class PerfMonitor(ILogger<PerfMonitor> log) : BackgroundService
                 try { var m = new MemStatus { Length = (uint)Marshal.SizeOf<MemStatus>() }; if (GlobalMemoryStatusEx(ref m)) { memPct = m.Load; memGb = m.TotalPhys / 1073741824.0; } } catch { }
                 var laiaMb = proc.WorkingSet64 / 1048576.0;
                 var gpu = await GpuAsync(ct);
-                int ticks, slow; double avg, max, maxLock; string where;
+                int ticks, slow, over; double avg, max, maxLock; string where;
                 lock (_gate)
                 {
-                    ticks = _ticks; slow = _slow; avg = _ticks > 0 ? _sumMs / _ticks : 0; max = _maxMs; maxLock = _maxLockMs; where = _maxWhere;
-                    _ticks = 0; _slow = 0; _sumMs = 0; _maxMs = 0; _maxLockMs = 0; _maxWhere = "";
+                    ticks = _ticks; slow = _slow; over = _overBudget; avg = _ticks > 0 ? _sumMs / _ticks : 0; max = _maxMs; maxLock = _maxLockMs; where = _maxWhere;
+                    _ticks = 0; _slow = 0; _overBudget = 0; _sumMs = 0; _maxMs = 0; _maxLockMs = 0; _maxWhere = "";
                 }
                 var line = $"PC processor {(pcCpu is { } pc ? $"{pc:0}%" : "?")} (LAIA {laiaCpu:0.0}%), memory {(memPct is { } mp ? $"{mp:0}% of {memGb:0} GB" : "?")} (LAIA {laiaMb:N0} MB); "
-                    + $"traffic updates {ticks} (average {avg:0.0} ms, longest {max:0} ms{(where.Length > 0 && max >= 50 ? $": {where}" : "")}, {slow} over 250 ms{(maxLock > 50 ? $", longest wait for the lock {maxLock:0} ms" : "")}); "
+                    + $"traffic updates {ticks} (average {avg:0.0} ms, longest {max:0} ms{(where.Length > 0 && max >= 50 ? $": {where}" : "")}, {over} over the {BudgetMs:0} ms budget, {slow} over 250 ms{(maxLock > 50 ? $", longest wait for the lock {maxLock:0} ms" : "")}); "
                     + $".NET pauses {pauseMs:0} ms; graphics card {gpu?.text ?? "not read"}";
                 log.LogInformation("Performance, last minute: {line}", line);
                 Latest = new
