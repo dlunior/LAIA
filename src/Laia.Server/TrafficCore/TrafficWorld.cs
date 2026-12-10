@@ -195,6 +195,8 @@ public sealed class Flight
     public string SidKind = "", DepConeNote = "";
     /// <summary>The hand-off to the whole sky: how far its whole-sky flight was (nm), and whether it was kept flying.</summary>
     public double CruiseCapFt = double.NaN;
+    /// <summary>Asked to keep its speed up to a 5-mile final (for the one behind).</summary>
+    public bool KeepSpeedTo5;
     public double? HandOffNm; public bool HandOffHeld; public double HandOffHeldAt = double.NaN;
     /// <summary>Why its SID was chosen, when real departures decided it.</summary>
     public string SidWhy = "";
@@ -1091,6 +1093,47 @@ public sealed partial class TrafficWorld
         return (need, $"{(lead.f == UserArr ? lead.f.Callsign + " (you)" : lead.f.Callsign)} {what} {lead.end.Ident}");
     }
 
+    /// <summary>
+    /// The stagger (s) real controllers keep between landings on two close parallels, from the real landings learned
+    /// (the last 60 days): for each landing on one, the landing just before it on the other within 2 minutes — the 10th
+    /// percentile of those gaps (0 when they're side by side); and whether real traffic usually lands on the other one
+    /// first (70% or more of the pairs within a minute). Null with fewer than 15 such pairs.
+    /// </summary>
+    internal (double sec, bool otherLeads, int n)? LearnedStagger(RunwayEnd me, RunwayEnd other)
+    {
+        if (Learned is not { } lp) return null;
+        var key = (me.Ident, other.Ident);
+        lock (_staggers)
+        {
+            if (!ReferenceEquals(_staggersFor, lp)) { _staggers.Clear(); _staggersFor = lp; }
+            if (_staggers.TryGetValue(key, out var hit)) return hit;
+        }
+        var newest = lp.Samples.Where(x => x.Kind == "arrival" && x.T > 0).Select(x => x.T).DefaultIfEmpty(0).Max();
+        var lands = lp.Samples.Where(x => x.Kind == "arrival" && x.T > newest - 60 * 86400 && (x.Runway == me.Ident || x.Runway == other.Ident))
+            .OrderBy(x => x.T).ToList();
+        var gaps = new List<double>(); int otherFirst = 0, close = 0;
+        for (var i = 1; i < lands.Count; i++)
+        {
+            if (lands[i].Runway == lands[i - 1].Runway) continue;
+            var g = lands[i].T - lands[i - 1].T;
+            if (g > 120) continue;
+            gaps.Add(g);
+            if (g < 60) { close++; if (lands[i - 1].Runway == other.Ident) otherFirst++; }
+        }
+        (double, bool, int)? res = null;
+        if (gaps.Count >= 15)
+        {
+            gaps.Sort();
+            var p10 = gaps[(int)(gaps.Count * 0.1)];
+            res = (p10 < 10 ? 0 : p10, close >= 10 && otherFirst >= 0.7 * close, gaps.Count);
+            Log($"{Apt.Icao}: real landings on {me.Ident} and {other.Ident} kept {(p10 < 10 ? "side by side" : $"{p10:0} s apart")} (10th percentile of {gaps.Count} pairs){(res.Value.Item2 ? $"; {other.Ident} usually first" : "")}");
+        }
+        lock (_staggers) _staggers[key] = res;
+        return res;
+    }
+    private readonly Dictionary<(string, string), (double sec, bool otherLeads, int n)?> _staggers = new();
+    private object? _staggersFor;
+
     /// <summary>Off its planned way in: on vectors, broken off or gone around and coming back round, or on a delay detour.</summary>
     private bool OffPlan(Flight x) => x != UserArr && (x.Mgr is "vectored" or "vectored around" || x.Rejoin || x.WentAround || Time - x.LastVector < 240);
 
@@ -1126,9 +1169,15 @@ public sealed partial class TrafficWorld
             }
             else if (CloseParallel(me, oe))
             {
-                var stagger = 1.5 / gs;
+                // The stagger real controllers there keep between landings on the two runways, learned from the recent
+                // real landings (user, 9 Dec: SFO's side-by-side waiver ended in March, staggered approaches since 12
+                // August — the data shows what's done now); 1.5 nm (dependent approaches) when there's too little data
+                // or the weather is low. The runway real traffic usually lands first on goes first.
+                var learned = LowWeather ? null : LearnedStagger(me, oe);
+                var stagger = learned?.sec ?? 1.5 / gs;
                 var behind = Math.Max(stagger, Cwt.WakeMiles(o.Wake, f.Wake) / gs);
                 var ahead = Math.Max(stagger, Cwt.WakeMiles(f.Wake, o.Wake) / gs);
+                if (learned is { otherLeads: true }) ahead = Math.Max(ahead, 2 * stagger + 10);
                 deps.Add((ts - ahead, ts + behind, $"{Who(o)} on the close parallel {oe.Ident}"));
             }
         }
@@ -4957,6 +5006,10 @@ public sealed partial class TrafficWorld
             var ias = plannedIas(i);
             if (ias <= 1) return 30;
             if (i < cum.Length && cum[i] < soonM) ias = Math.Max(ias, nowIas);
+            // Further on, the speed it can have slowed to by then (about 15 kt a minute, descending and slowing): every
+            // corner flyable at the speed it will really be doing there (9 Dec, KSFO: ASA33 "flew 1.1 nm wide" of a
+            // corner 4 minutes ahead drawn for its planned speed, which started the break-off chain).
+            else if (i < cum.Length && nowIas > 0) ias = Math.Max(ias, nowIas - 15 * (cum[i] / Math.Max(1, nowIas * Kt * 60)));
             var v = Wind.Tas(ias, altAt?.Invoke(i) ?? altFt) * Kt;
             return Math.Max(600, v * v / (G * Math.Tan(25 * Math.PI / 180)));
         }, G * Math.Tan(25 * Math.PI / 180), startDir: startDir, startRadius: startR, flyBy: true);
@@ -6978,6 +7031,9 @@ public sealed partial class TrafficWorld
         // Published speed limits on the STAR and approach, and 250 knots below 10,000 ft (14 CFR 91.117(a)).
         t = Math.Min(t, ProcedureLimit(f, false));
         if (f.AltFt < 11500) t = Math.Min(t, 250);   // slowing for 250 kt by 10,000 ft
+        // Asked to keep its speed up to a 5-mile final for the one behind ("maintain 170 knots to a 5-mile final"), a
+        // controller's way to open a small gap rather than break the one behind off.
+        if (f.KeepSpeedTo5 && d > 5) t = Math.Max(t, Math.Min(Math.Max(170, f.P.Vapp + 20), f.Ias + 1));
         return Math.Max(t, f.P.Vapp);
     }
 
@@ -7316,24 +7372,42 @@ public sealed partial class TrafficWorld
         // Back into the first gap big enough (user, 8 Dec: "option A" — KBOS: UAL1598, broken off, was brought back just
         // 29 s ahead of DAL2570, which then had to break off too): the circuit's base pushed out 0, 3, 6 … 15 nm further
         // until it lands where the runway's timeline has room for it; failing that, the widest.
+        // The rejoin (user, 9 Dec, KSFO: UAL195 came back round in front of UAL638, which broke off too, then ACA743):
+        // each way back round is built, its landing time predicted on that path at the speeds it will fly, and it's
+        // checked against every arrival on the runway and on the runways that depend on it (close parallels, crossing
+        // runways) — the ones behind as well as ahead. The first that fits a real gap is flown; ways back that leave where
+        // real arrivals fly (the real-data cone) aren't used. When none fits, the one that waits least: it's put behind
+        // those close in, and the arrivals further out make the room with speed.
         List<V2> pts = first;
         var joinB = Math.Max(sh0.JoinNm, outNm + 3);
-        var ktB = Math.Max(170, Math.Min(f.Ias, 230));
+        var cone = ConeFor(rwy);
+        (List<V2> pts, double wait, double extra)? fallback = null;
+        var fitted = false;
         foreach (var extra in new[] { 0.0, 3, 6, 9, 12, 15 })
         {
             var jB = joinB + extra;
             var shB = sh0 with { JoinNm = jB, BaseNm = Math.Max(sh0.BaseNm, jB + Math.Max(2, sh0.BaseNm - sh0.JoinNm)) };
             var back = Vectors(outPt, rwy, shB);
             var cand = back.Count > 0 ? first.Concat(WithTurn(outPt, dirOut, back, kB, f.AltFt).pts.Skip(1)).ToList() : first;
-            pts = cand;
-            double len = 0; for (var k = 1; k < cand.Count; k++) len += (cand[k] - cand[k - 1]).Length;
-            len += (rwy.Threshold - cand[^1]).Length;
-            var at = Time + len / (ktB * Kt);
-            if (EarliestSlot(rwy.Runway, at, f) - at <= 20)
+            if (cone is not null && extra > 0)
             {
-                if (extra > 0) Log($"{f.Callsign}: back round {extra:0} nm further out, into the first gap in the landing order");
+                var way = cand.ToList(); way.Add(rwy.Threshold);
+                if (cone.Score(way).inside < 0.6) continue;
+            }
+            var at = PredictLanding(f, cand, rwy);
+            var wait = Math.Max(EarliestSlot(rwy.Runway, at, f), DependentWait(f, at)) - at;
+            if (fallback is null || wait < fallback.Value.wait - 1) fallback = (cand, wait, extra);
+            if (wait <= 15)
+            {
+                pts = cand; fitted = true;
+                if (extra > 0) Log($"{f.Callsign}: back round {extra:0} nm further out, into a gap in the landing order (checked ahead and behind)");
                 break;
             }
+        }
+        if (!fitted && fallback is { } fb)
+        {
+            pts = fb.pts;
+            Log($"{f.Callsign}: no gap fits on the way back round — {(fb.extra > 0 ? $"{fb.extra:0} nm further out, " : "")}{fb.wait:0} s to find behind those close in; the arrivals further out make room with speed");
         }
         // A corner of the way back round that turns back on itself, flown as a turn at its own radius (2 Dec, CI: DAL515
         // broken off to the north-east, then round 127° onto its base — flown more than a mile wide of the folded corner).
@@ -7353,6 +7427,38 @@ public sealed partial class TrafficWorld
         f.LandingChecked = false;
         f.StableChecked = false;
         if (f.Phase == "final") f.SetPhase("approach", Time);
+    }
+
+    /// <summary>When a flight would land flying these points from where it is (its path built, at the speeds it flies).</summary>
+    private double PredictLanding(Flight f, List<V2> pts0, RunwayEnd rwy)
+    {
+        var pts = pts0.ToList(); var thrIndex = pts.Count; pts.Add(rwy.Threshold); pts.Add(rwy.FarEnd);
+        var path = AirPath(pts, i => i >= thrIndex ? 1 : 200, f.AltFt, from: f);
+        var (op, ot, os) = (f.Path, f.ThrS, f.S);
+        var sl = f.SpeedLimits.ToList();
+        try
+        {
+            f.Path = path; f.ThrS = path.PointS[thrIndex]; f.S = 0; f.SpeedLimits.Clear();
+            return Time + EtaToThreshold(f, f.ThrS / Geo2.MPerNm);
+        }
+        finally { f.Path = op; f.ThrS = ot; f.S = os; f.SpeedLimits.Clear(); f.SpeedLimits.AddRange(sl); }
+    }
+
+    /// <summary>The earliest landing time at or after <paramref name="at"/> clear of the arrivals on runways that
+    /// depend on this one (close parallels, crossing runways), ahead and behind.</summary>
+    private double DependentWait(Flight f, double at)
+    {
+        if (f.Rwy is not { } me) return at;
+        var placed = new List<(RunwayEnd end, double slot, Flight f)>();
+        foreach (var o in UserArr is { } ua ? Flights.Append(ua) : Flights)
+        {
+            if (o == f || o.Done || o.OnGround || o.Kind != "arrival" || o.Rwy is not { } oe || oe.Runway == me.Runway || o.Phase == "go-around") continue;
+            if (Crossing(me, oe) is null && !CloseParallel(me, oe)) continue;
+            var od = (o.ThrS - o.S) / Geo2.MPerNm;
+            var tO = o == UserArr ? (double.IsNaN(o.EtaSec) ? double.NaN : Time + o.EtaSec) : Time + EtaToThreshold(o, od);
+            if (!double.IsNaN(tO)) placed.Add((oe, tO, o));
+        }
+        return DependentSlot(f, at, placed);
     }
 
     internal void GoAround(Flight f, string why)
@@ -10036,7 +10142,9 @@ public sealed partial class TrafficWorld
                 {
                     var onFin = Math.Abs(rwy.Offset(f.Pos)) < 0.6 * Geo2.MPerNm && rwy.Along(f.Pos) < 0;
                     if (dth > 13 && depAdd > 30 && Time - f.LastVector > 240 && Vector(f, depAdd + 15, $"landing after {depWho}, {depAdd:0} s short")) return;
-                    if (dth is > 5 and <= 12 && depAdd > 20 && onFin && Time - f.LastOrbit > 240) { BreakOff(f, $"landing after {depWho}, {depAdd:0} s short"); return; }
+                    // A break-off is the last resort (user, 9 Dec, KSFO: UAL195 broken off 20 s short of ASA33's stagger,
+                    // which started a chain of three): under 45 s, speed (the one behind slowed, the other kept fast) does it.
+                    if (dth is > 5 and <= 12 && depAdd > 45 && onFin && Time - f.LastOrbit > 240) { BreakOff(f, $"landing after {depWho}, {depAdd:0} s short"); return; }
                 }
             }
             f.LeaderCs = leader?.Callsign;
@@ -10126,7 +10234,15 @@ public sealed partial class TrafficWorld
                 var leaderDetour = leader is { } ld && ((Time - ld.LastVector < 120 && OnFinal(f, dth)) || ld.Rejoin) && !tooClose;
                 // (Or the one ahead just went around or was broken off — waiting to be put back in behind those nearer in:
                 // "429 s short" behind it says nothing, and the next pass makes this one the leader's leader.)
-                if (!trombone && !leaderDetour && (tooClose || (short_ > 20 && OnFinal(f, dth))) && dth > 5 && dth <= 12 && Time - f.LastOrbit > 240) { BreakOff(f, $"{gapText}, {short_:0} s short at the runway"); return; }
+                // A break-off is the last resort (user, 9 Dec: "break off only as a last resort"): a shortfall up to 45 s is
+                // taken by speed — the one ahead asked to keep its speed to a 5-mile final, this one at its slowest —
+                // unless radar spacing is actually being lost.
+                if (!tooClose && short_ is > 0 and <= 45 && dth > 5 && leader != UserArr && !leader.KeepSpeedTo5 && (leader.ThrS - leader.S) / Geo2.MPerNm > 5)
+                {
+                    leader.KeepSpeedTo5 = true;
+                    Log($"{leader.Callsign}: maintain {Math.Max(170, leader.P.Vapp + 20):0} knots to a 5-mile final, for {f.Callsign} behind ({short_:0} s short)");
+                }
+                if (!trombone && !leaderDetour && (tooClose || (short_ > 45 && OnFinal(f, dth))) && dth > 5 && dth <= 12 && Time - f.LastOrbit > 240) { BreakOff(f, $"{gapText}, {short_:0} s short at the runway"); return; }
             }
             if (f.Phase == "flare") target = f.P.Vapp - 5;
             // Energy: it slows only as fast as its configuration and descent allow (descend OR slow, not both).
