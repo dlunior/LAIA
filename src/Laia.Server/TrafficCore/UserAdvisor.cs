@@ -487,6 +487,16 @@ public sealed partial class TrafficWorld
     private void UpdateUserArrival()
     {
         UpdateExpected();
+        // The user's landing, logged like LAIA's own (user, 10 Dec: so every review can check the user's spacing too).
+        if (UserOnGround && UserArr is { Rwy: { } lr } la && UserPos is { } lu && Math.Abs(lr.Offset(lu)) < lr.WidthM && lr.Along(lu) is > -100 && lr.Along(lu) < lr.LengthM)
+        {
+            var before = RecentLandings.Where(x => x.rwy == lr.Runway && x.f != la).LastOrDefault();
+            var next = Flights.Where(o => o.Kind == "arrival" && !o.Done && !o.OnGround && o.Rwy?.Runway == lr.Runway && o.Path is not null)
+                .OrderBy(o => o.ThrS - o.S).FirstOrDefault();
+            var gapTxt = before.cs is null ? "nobody landed on it before you here" :
+                $"{Time - before.t:0} s behind {before.cs} (needed {ThresholdGapNeeded(before.f, la, forDepartures: false):0})";
+            Log($"{la.Callsign} (you): landed runway {lr.Ident} — {gapTxt}; next behind you: {(next is null ? "nobody" : $"{next.Callsign} ({(next.ThrS - next.S) / Geo2.MPerNm:0.0} nm out)")}");
+        }
         if (!UserArriving() || UserPos is not { } u)
         {
             if (UserArr is not null) foreach (var o in Flights) o.BehindUser = false;

@@ -607,6 +607,8 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     private readonly List<TrafficWorld> _selfTestQueue = new();
     private double _parkedSince = double.NaN;
 
+    private volatile bool _selfTestRun, _stopShadow, _shadowFailed;
+    private Task? _shadowTask;
     private void SelfTestStep()
     {
         var ver = typeof(TrafficEngine).Assembly.GetName().Version?.ToString(3);
@@ -622,6 +624,11 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         var parked = sim is { Connected: true, OnGround: true } && sim.GroundSpeed < 1;
         if (!parked) _parkedSince = double.NaN; else if (double.IsNaN(_parkedSince)) _parkedSince = Environment.TickCount64 / 1000.0;
         var allowed = !_active || (parked && Environment.TickCount64 / 1000.0 - _parkedSince > 120);
+        // Paused the moment anything of LAIA's moves near the user (user, 10 Dec: after parking at O'Hare the self-test
+        // stalled the traffic 12.6 s, then updates took twice as long): within 1.5 km, at the gate included.
+        if (allowed && _active && _world is { } mw && mw.UserPos is { } up && mw.Flights.Any(f => !f.Done && f.Gs > 1 && (f.Pos - up).Length < 1500)) allowed = false;
+        _selfTestRun = allowed;
+        if (_shadowTask is { IsCompleted: false }) return;   // running on its own core
         if (!allowed) return;
         if (_shadow is null)
         {
@@ -635,7 +642,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             if (_shadowDoneFor == _shadowKey) return;
             _shadowLog.Clear();
             TrafficWorld? s = null;
-            s = new TrafficWorld(w.Apt, source, seed: 7)
+            s = new TrafficWorld(w.Apt, _syncSource, seed: 7)
             {
                 Automatic = true, GenericTraffic = false, HoldRunways = false,
                 Log = line => { if (_shadowLog.Count < 20000) _shadowLog.Add($"{s!.Time,6:0} {line}"); },
@@ -653,13 +660,27 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             return;
         }
         var sh = _shadow;
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        while (sw.Elapsed.TotalMilliseconds < 25 && sh.Time < ShadowSecs)
+        // On its own core, never on the traffic's (user, 10 Dec): the hour is replayed by a background thread that pauses
+        // whenever it isn't allowed (the user moving, traffic near them) and goes on when it is.
+        if (sh.Time < ShadowSecs)
         {
-            sh.WeekMinute = _shadowStartWeek + sh.Time / 60;
-            sh.Step(0.5);
+            _shadowTask = Task.Run(() =>
+            {
+                try
+                {
+                    Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                    while (sh.Time < ShadowSecs && !_stopShadow)
+                    {
+                        if (!_selfTestRun) { Thread.Sleep(500); continue; }
+                        sh.WeekMinute = _shadowStartWeek + sh.Time / 60;
+                        sh.Step(0.5);
+                    }
+                }
+                catch (Exception ex) { log.LogInformation("Self-test stopped: {msg}", ex.Message); _shadowFailed = true; }
+            });
+            return;
         }
-        if (sh.Time < ShadowSecs) return;
+        if (_shadowFailed) { _shadowFailed = false; _shadow = null; if (_shadowKey is not null) _shadowDone.Add(_shadowKey); return; }
         _shadow = null;
         _shadowDoneFor = _shadowKey;
         if (_shadowKey is not null) _shadowDone.Add(_shadowKey);

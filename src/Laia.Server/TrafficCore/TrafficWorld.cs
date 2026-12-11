@@ -535,6 +535,11 @@ public sealed partial class TrafficWorld
     public void SelectRunways(bool force = false)
     {
         if (Apt.Ends.Count == 0) return;
+        // Nothing chosen while the airport waits for its runway inputs (user, 10 Dec: "wait for the data then give the user
+        // a runway" — KBGR gave the user 15 from a calm wind 2 minutes before the real-traffic pick, 33; KORD showed 10L for
+        // a second before its ATIS; KMKE announced 25L, then 01L a second later): asked for runways by the set-up (the
+        // pushback survey, the whole sky's planning, a spawn), it has none yet — every caller copes with that.
+        if (HoldRunways) return;
         var usable = Apt.Ends.Where(e => e.LengthM >= 1400).ToList();
         if (usable.Count == 0) usable = Apt.Ends.ToList();
         bool WindOk(RunwayEnd e) => Wind.Headwind(e.Heading) >= -5 && Crosswind(e.Heading) <= 20;
@@ -9312,12 +9317,16 @@ public sealed partial class TrafficWorld
         return res.Values.Sum() >= 20 ? res : null;
     }
 
+    /// <summary>The last landings (runway number, callsign, type, time), for the user's own landing line.</summary>
+    internal readonly List<(int rwy, string cs, Flight f, double t)> RecentLandings = new();
     private void StartRollout(Flight f)
     {
         var rwy = f.Rwy!;
         f.OnGround = true;
         f.Vs = 0;
         f.SetPhase("landing roll", Time);
+        RecentLandings.Add((rwy.Runway, f.Callsign, f, Time));
+        if (RecentLandings.Count > 50) RecentLandings.RemoveAt(0);
         var tdAlong = rwy.Along(f.Pos);
         var v0 = f.Gs * Kt;
         var pts = new List<V2> { f.Pos };
