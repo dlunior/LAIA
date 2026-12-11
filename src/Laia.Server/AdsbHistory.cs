@@ -281,7 +281,7 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
                 Directory.CreateDirectory(Dir);
                 await File.WriteAllTextAsync(Path.Combine(Dir, a.Icao + ".json"), JsonSerializer.Serialize(prof, Json), ct);
                 lock (_gate) _profiles[a.Icao] = prof;
-                log.LogInformation("Learned {icao} from {n} real tracks (LAIA Collector, {days}): {what}", a.Icao, tracks.Count, DaysText(), prof.Describe());
+                log.LogInformation("Learned {icao} from {n} real tracks (LAIA Collector, {days}): {what}; {alt}", a.Icao, tracks.Count, DaysText(), prof.Describe(), prof.AltitudeNote);
                 Status = $"learned {a.Icao} from the LAIA Collector ({DaysText()})";
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)

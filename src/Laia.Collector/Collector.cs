@@ -54,6 +54,14 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
                 if (backP.Count > 0) log.LogInformation("{n} day(s) to read again for their flight paths: {days}", backP.Count, string.Join(", ", backP.Select(t => t.Day)));
                 for (var i = 0; i < backP.Count && !ct.IsCancellationRequested; i++)
                     await CollectDay(http, backP[i], i + 1, backP.Count, ct, pathsOnly: true);
+                // The GPS heights (user, 10 Dec: real heights on the local altimeter, not pressure altitude): the newest 14
+                // days stored without them are read again in full (newest first) — several hours, once.
+                var withGeom = db.GeomDays();
+                var backG = (await Releases(http, opt.FirstDays, ct)).Where(r => db.Days().Contains(r.Day) && !withGeom.Contains(r.Day))
+                    .OrderByDescending(r => r.Day, StringComparer.Ordinal).Take(14).ToList();
+                if (backG.Count > 0) log.LogInformation("{n} day(s) to read again for their GPS heights: {days}", backG.Count, string.Join(", ", backG.Select(t => t.Day)));
+                for (var i = 0; i < backG.Count && !ct.IsCancellationRequested; i++)
+                    await CollectDay(http, backG[i], i + 1, backG.Count, ct);
                 db.PrunePaths(PathDays + 2);
                 if (!ct.IsCancellationRequested) BuildPairs();
                 await CatchUpNewAirports(http, ct);

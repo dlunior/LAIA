@@ -149,6 +149,7 @@ public sealed class Flight
     public double BandAt = -99;
     public int BandN, BandHigh, BandLow, SpdN, SpdFast, SpdSlow;
     public double BandWorstFt;
+    public double CaptureNm = double.NaN, CaptureFt;
     /// <summary>The procedure restrictions still to be crossed (fix, altitude window, speed limit), to check they are met.</summary>
     public List<(double S, string Fix, double Min, double Max, double Kt)> Checks = new();
     public int ChecksMet;
@@ -1241,7 +1242,7 @@ public sealed partial class TrafficWorld
         foreach (var f in Flights.ToList())
         {
             if (f.Done) continue;
-            try { Advance(f, dt); RecordTrail(f); WatchFlown(f); BandSample(f); if (!f.OnGround && f.Checks.Count > 0) CheckRestrictions(f); if (!f.OnGround && f.Fixes.Count > 0) CheckFixes(f); }
+            try { Advance(f, dt); RecordTrail(f); WatchFlown(f); BandSample(f); CaptureCheck(f); if (!f.OnGround && f.Checks.Count > 0) CheckRestrictions(f); if (!f.OnGround && f.Fixes.Count > 0) CheckFixes(f); }
             catch (Exception ex) { Log($"{f.Callsign}: {ex.Message}; removed"); f.Done = true; }
         }
         foreach (var f in Flights.Where(f => f.Done && f.Spot is not null)) f.Spot = null;
@@ -1888,8 +1889,10 @@ public sealed partial class TrafficWorld
         if (!double.IsNaN(lo) && !double.IsNaN(hi))
         {
             f.BandN++;
-            if (f.AltFt > hi + 20) { f.BandHigh++; f.BandWorstFt = Math.Max(f.BandWorstFt, f.AltFt - hi); }
-            else if (f.AltFt < lo - 20) { f.BandLow++; f.BandWorstFt = Math.Max(f.BandWorstFt, lo - f.AltFt); }
+            // ±100 ft on a level stretch (a band narrower than 300 ft: altitude-hold wobble isn't a miss), else 20 ft.
+            var slack = hi - lo < 300 ? 100 : 20;
+            if (f.AltFt > hi + slack) { f.BandHigh++; f.BandWorstFt = Math.Max(f.BandWorstFt, f.AltFt - hi); }
+            else if (f.AltFt < lo - slack) { f.BandLow++; f.BandWorstFt = Math.Max(f.BandWorstFt, lo - f.AltFt); }
         }
         if (RealIasBand(rwy, toGo) is { } sb)
         {
@@ -1899,10 +1902,49 @@ public sealed partial class TrafficWorld
         }
     }
 
-    private static string BandReport(Flight f)
+    /// <summary>Where it got onto the glideslope: on the centreline, 3–15 nm out, at or above the glidepath height there
+    /// less 60 ft (user, 10 Dec: real arrivals capture it from just below, where they come from).</summary>
+    private void CaptureCheck(Flight f)
+    {
+        if (f.Kind != "arrival" || f.OnGround || f.Rwy is not { } r || !double.IsNaN(f.CaptureNm) || f.Test) return;
+        var along = -r.Along(f.Pos) / Geo2.MPerNm;
+        if (along is < 3 or > 15 || Math.Abs(r.Offset(f.Pos)) > 0.3 * Geo2.MPerNm || Math.Abs(Geo2.Diff(f.Heading, r.Heading)) > 15) return;
+        if (f.AltFt >= r.ElevationFt + 50 + 318 * along - 60) { f.CaptureNm = along; f.CaptureFt = f.AltFt; }
+    }
+
+    private readonly Dictionary<string, double> _realCapture = new();
+    /// <summary>The real arrivals' median distance out where they got onto the glideslope of this runway (NaN: too few).</summary>
+    private double RealCaptureNm(RunwayEnd r)
+    {
+        if (Learned is not { Samples.Count: > 0 } prof) return double.NaN;
+        if (_realCapture.TryGetValue(r.Ident, out var c)) return c;
+        var l = new List<double>();
+        foreach (var smp in prof.Samples)
+        {
+            if (smp.Kind != "arrival" || smp.Runway != r.Ident) continue;
+            foreach (var q in smp.Points)
+            {
+                if (q.Length < 3) continue;
+                var xy = Apt.Map.ToXY(q[0], q[1]);
+                var along = -r.Along(xy) / Geo2.MPerNm;
+                if (along is < 3 or > 15 || Math.Abs(r.Offset(xy)) > 0.3 * Geo2.MPerNm) continue;
+                if (q[2] >= r.ElevationFt + 50 + 318 * along - 60) { l.Add(along); break; }
+            }
+        }
+        l.Sort();
+        return _realCapture[r.Ident] = l.Count >= 10 ? l[l.Count / 2] : double.NaN;
+    }
+
+    private string BandReport(Flight f)
     {
         var parts = new List<string>();
+        if (!double.IsNaN(f.CaptureNm) && f.Rwy is { } cr)
+        {
+            var real = RealCaptureNm(cr);
+            parts.Add($"onto the glideslope {f.CaptureNm:0.0} nm out at {f.CaptureFt:N0} ft{(double.IsNaN(real) ? "" : $" (real arrivals: {real:0.0} nm, half of them)")}");
+        }
         if (f.BandN > 0) parts.Add($"height in the real middle half {f.BandN - f.BandHigh - f.BandLow} of {f.BandN} times{(f.BandHigh + f.BandLow > 0 ? $" ({f.BandHigh} above, {f.BandLow} below, at most {f.BandWorstFt:0} ft out)" : "")}");
+        if (f.RealBandNote.Length > 0) parts.Add("last plan's " + f.RealBandNote);
         if (f.SpdN > 0) parts.Add($"speed {f.SpdN - f.SpdFast - f.SpdSlow} of {f.SpdN}{(f.SpdFast + f.SpdSlow > 0 ? $" ({f.SpdFast} faster, {f.SpdSlow} slower)" : "")}");
         return parts.Count == 0 ? "" : "; against real arrivals: " + string.Join(", ", parts);
     }
@@ -4618,15 +4660,22 @@ public sealed partial class TrafficWorld
         var published = f.AltLimits.ToList();
         var nmR = Geo2.MPerNm;
         int ceilings = 0, floors = 0;
-        for (var sR = f.S; sR < f.ThrS - 8 * nmR; sR += 3 * nmR)
+        // Every mile, aimed at the real median (user, 10 Dec, BGR–ORD: limits 300 ft outside the middle half were ridden at
+        // their edges — 3,500 ft, the floor, was the commonest "too low" height — and checked only every 3 nm, late
+        // descents stayed 600–900 ft high from 40 to 23 nm out): no higher than the median + 100–150 ft (never above the
+        // middle half's top unless the band is narrower than that) and no lower than the middle half's bottom (or the
+        // median − 100 ft on a level stretch).
+        for (var sR = f.S; sR < f.ThrS - 8 * nmR; sR += 1 * nmR)
         {
             var at = f.Path.At(sR);
             var hi = RealAltAt(rwy, at.p, at.dir, "arrival", 0.75, 5);
             if (double.IsNaN(hi)) continue;
+            var md = RealAltAt(rwy, at.p, at.dir, "arrival", 0.5, 5);
             var lo = RealAltAt(rwy, at.p, at.dir, "arrival", 0.25, 10);
+            if (!double.IsNaN(lo)) lo = Math.Min(lo, md - 100);
             var left = (f.ThrS - sR) / nmR;
             if (published.Any(c => Math.Abs(c.S - sR) < 2 * nmR && (c.Max > 0 || c.Min > 0))) continue;   // a published one right there
-            var ceil = Math.Ceiling((hi + 300) / 100) * 100;
+            var ceil = Math.Ceiling(Math.Max(md + 100, Math.Min(hi, md + 150)) / 100) * 100;
             var radialNm = (at.p - rwy.Threshold).Length / nmR;
             var skipCeil = radialNm < 12 && ceil < ProfileLow(rwy, left) - 1500;
             if (!skipCeil)
@@ -4638,7 +4687,7 @@ public sealed partial class TrafficWorld
             }
             if (!double.IsNaN(lo))
             {
-                var floor = Math.Floor((lo - 300) / 100) * 100;
+                var floor = Math.Floor(lo / 100) * 100;
                 var capAhead = published.Where(c => c.S >= sR && c.Max > 0).Select(c => c.Max + (c.S - sR) / nmR * 300).DefaultIfEmpty(double.MaxValue).Min();
                 var reachable = rwy.ElevationFt + left * 300 - 500;
                 floor = Math.Min(floor, Math.Min(capAhead, reachable));

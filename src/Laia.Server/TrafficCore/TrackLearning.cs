@@ -4,7 +4,9 @@ using System.Text.Json.Serialization;
 namespace Laia.Server.TrafficCore;
 
 /// <summary>One aircraft's recorded positions (from adsb.lol history): seconds, position, altitude (null on the ground), track.</summary>
-public sealed record TrackPoint(double T, double Lat, double Lon, double? AltFt, double Track);
+/// <summary>A point of a real track: time, position, altitude as the aircraft's ADS-B reports it (pressure altitude, on
+/// the standard 29.92), track, and — where it reports one — its GPS height (above the WGS84 ellipsoid).</summary>
+public sealed record TrackPoint(double T, double Lat, double Lon, double? AltFt, double Track, double? GeomFt = null);
 
 /// <summary>
 /// What an airport's real traffic does, learned from real tracks (M6): per landing runway, where vectored arrivals
@@ -17,6 +19,8 @@ public sealed class AirportProfile
     public string Icao { get; set; } = "";
     public string Source { get; set; } = "";
     public string Day { get; set; } = "";
+    /// <summary>How the real heights were put on the local altimeter (10 Dec).</summary>
+    public string AltitudeNote { get; set; } = "";
     public DateTime LearnedUtc { get; set; }
     public Dictionary<string, RunwayArrivals> Arrivals { get; set; } = new();
     public Dictionary<string, RunwayDepartures> Departures { get; set; } = new();
@@ -25,7 +29,7 @@ public sealed class AirportProfile
     public List<TaxiTrack> Taxi { get; set; } = new();
     /// <summary>What the profile holds: 2 = with taxi tracks; 3 = airline passenger jets only; 4 = three days. Older ones are learned again.</summary>
     public int Version { get; set; }
-    public const int CurrentVersion = 12;  // 12: arrival flows (by the direction they come from); 11: close parallels told apart (nearest centreline); 10: arrivals counted by the direction they came from; 9: seen only well above the runway (KGPI)
+    public const int CurrentVersion = 13;  // 13: heights on the local altimeter (GPS height, else each flight's own altimeter offset from its final), not pressure altitude; 12: arrival flows (by the direction they come from); 11: close parallels told apart (nearest centreline); 10: arrivals counted by the direction they came from; 9: seen only well above the runway (KGPI)
     // 8: thin flows;   // 7: more days when one flow wasn't seen (KATL);   // 5: landings seen only down to a few hundred feet count (KMCI); 6: arrival samples kept (KMCI)
 
     /// <summary>Where a point lies seen from a runway's threshold, measured from the extended final (degrees, -180…180;
@@ -153,6 +157,78 @@ public static class TrackLearner
         return best;
     }
 
+    /// <summary>
+    /// Real heights on the scale real aircraft fly below 18,000 ft — the local altimeter — not the pressure altitude their
+    /// ADS-B reports (user, 10 Dec, BGR–ORD: real arrivals level at 4,000 ft on O'Hare's downwind read about 3,850, and
+    /// the band smeared a few hundred feet as the pressure changed day to day; LAIA's arrivals correctly at 4,000 were
+    /// scored "too high"). Each flight's final (1–5 nm before a runway's threshold, on its centreline, coming down) is
+    /// where the true height is known: the glidepath (the field + 50 ft + 318 ft a mile). From the finals:
+    /// – with GPS heights: this airport's offset from the GPS height to the local altimeter (the geoid here), the median
+    ///   over every final — every GPS height then becomes a local-altimeter height;
+    /// – without: each flight's own pressure-to-altimeter offset from its final; a flight with no final here (a departure)
+    ///   takes the median of the finals within 3 hours of it.
+    /// Above 18,000 ft (flight levels) heights stay pressure altitude, as LAIA's do. Points with no fix keep what they have.
+    /// </summary>
+    public static List<IReadOnlyList<TrackPoint>> ToLocalAltimeter(LocalMap map, double elevFt, IReadOnlyList<RunwayEnd> ends,
+        List<IReadOnlyList<TrackPoint>> tracks, out string note)
+    {
+        note = "";
+        if (ends.Count == 0 || tracks.Count == 0) return tracks;
+        var geoid = new List<double>();
+        var baroOff = new List<(double t, double off)>();
+        var flightOff = new Dictionary<int, double>();
+        for (var k = 0; k < tracks.Count; k++)
+        {
+            var tr = tracks[k];
+            var gs = new List<double>(); var bs = new List<double>();
+            for (var i = 1; i < tr.Count; i++)
+            {
+                var p = tr[i];
+                if (p.AltFt is not { } baro || baro > elevFt + 2500 || tr[i - 1].AltFt is not { } prev || prev < baro) continue;
+                var xy = map.ToXY(p.Lat, p.Lon);
+                foreach (var e in ends)
+                {
+                    var along = -e.Along(xy) / Nm;
+                    if (along is < 1 or > 5 || Math.Abs(e.Offset(xy)) > 0.3 * Nm || Math.Abs(Geo2.Diff(p.Track, e.Heading)) > 15) continue;
+                    var gp = e.ElevationFt + 50 + 318 * along;
+                    bs.Add(gp - baro);
+                    if (p.GeomFt is { } g) gs.Add(g - gp);
+                    break;
+                }
+            }
+            if (bs.Count >= 3) { bs.Sort(); var off = bs[bs.Count / 2]; if (Math.Abs(off) < 1500) { flightOff[k] = off; baroOff.Add((tr[^1].T, off)); } }
+            if (gs.Count >= 3) { gs.Sort(); geoid.Add(gs[gs.Count / 2]); }
+        }
+        double? n = null;
+        if (geoid.Count >= 10) { geoid.Sort(); n = geoid[geoid.Count / 2]; }
+        baroOff.Sort((a, b) => a.t.CompareTo(b.t));
+        double? Near(double t)
+        {
+            var near = baroOff.Where(x => Math.Abs(x.t - t) < 3 * 3600).Select(x => x.off).OrderBy(x => x).ToList();
+            return near.Count >= 3 ? near[near.Count / 2] : null;
+        }
+        int byGeom = 0, byOwn = 0, byNear = 0, none = 0;
+        var res = new List<IReadOnlyList<TrackPoint>>(tracks.Count);
+        for (var k = 0; k < tracks.Count; k++)
+        {
+            var tr = tracks[k];
+            var own = flightOff.TryGetValue(k, out var o) ? o : (double?)null;
+            var near = own is null ? Near(tr[tr.Count / 2].T) : null;
+            var hasGeom = n is not null && tr.Count(p => p.GeomFt is not null) >= tr.Count / 2;
+            if (hasGeom) byGeom++; else if (own is not null) byOwn++; else if (near is not null) byNear++; else none++;
+            var outp = new List<TrackPoint>(tr.Count);
+            foreach (var p in tr)
+            {
+                if (p.AltFt is not { } baro || baro >= 18000) { outp.Add(p); continue; }
+                double alt = hasGeom && p.GeomFt is { } g ? g - n!.Value : own is { } ow ? baro + ow : near is { } nr ? baro + nr : baro;
+                outp.Add(p with { AltFt = alt });
+            }
+            res.Add(outp);
+        }
+        note = $"heights on the local altimeter: {byGeom} flights by GPS height{(n is { } nn ? $" (here {nn:+0;-0} ft from GPS to altimeter, from {geoid.Count} finals)" : "")}, {byOwn} by their own final's altimeter offset, {byNear} by nearby finals' (within 3 h), {none} left as reported";
+        return res;
+    }
+
     public static AirportProfile Learn(string icao, LocalMap map, double elevFt, IReadOnlyList<RunwayEnd> ends, IEnumerable<IReadOnlyList<TrackPoint>> tracks,
         string source = "", string day = "")
     {
@@ -163,6 +239,7 @@ public static class TrackLearner
         var samples = new List<AirportProfile.SampleTrack>();
         var sampleCount = new Dictionary<string, int>();
         var taxi = new List<AirportProfile.TaxiTrack>();
+        tracks = ToLocalAltimeter(map, elevFt, ends, tracks.ToList(), out var altNote);
         foreach (var tr in tracks)
         {
             if (tr.Count < 5) continue;
@@ -272,6 +349,7 @@ public static class TrackLearner
         }
 
         var prof = new AirportProfile { Icao = icao, Source = source, Day = day, LearnedUtc = DateTime.UtcNow, Samples = samples, Taxi = taxi, Version = AirportProfile.CurrentVersion };
+        prof.AltitudeNote = altNote;
         foreach (var (rw, l) in arr)
         {
             if (l.Count < 3) continue;
@@ -539,7 +617,10 @@ public static class AdsbTrace
             if (p[3].ValueKind == JsonValueKind.Null) continue;   // no altitude: unusable
             var trk = p[5].ValueKind == JsonValueKind.Number ? p[5].GetDouble() : lastTrack;
             lastTrack = trk;
-            res.Add(new TrackPoint(t0 + dt, lat, lon, alt, trk));
+            // The GPS height (readsb trace index 10, feet above the WGS84 ellipsoid), where it's reported (user, 10 Dec:
+            // the pressure altitude alone put real traffic level at 4,000 ft on O'Hare's downwind at about 3,850).
+            double? geom = p.GetArrayLength() > 10 && p[10].ValueKind == JsonValueKind.Number ? p[10].GetDouble() : null;
+            res.Add(new TrackPoint(t0 + dt, lat, lon, alt, trk, geom));
         }
         return res;
     }
