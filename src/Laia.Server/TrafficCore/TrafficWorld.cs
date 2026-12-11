@@ -227,6 +227,7 @@ public sealed class Flight
     // Ahead of the user when the user was 35 minutes or less from landing: stays ahead (the user's place doesn't flip
     // back and forth) unless the tie rule or a break-off moves it behind.
     public bool AheadOfUser;
+    public double BehindUserAt = -1e9;
     public double BehindUserReleased = double.NegativeInfinity;
     /// <summary>The real tracks off its STAR (shortest to longest), which one it flies, and where that one leaves the STAR.</summary>
     public List<(int cut, List<V2> pts, double lenNm)>? Fan;
@@ -7779,7 +7780,8 @@ public sealed partial class TrafficWorld
 
     private bool OtherRunway(Flight f, double shortSec, string why)
     {
-        if (f.Rwy is not { } cur || f.Path is null || f.Test || f == UserArr || ArrRwys.Count < 2 || Time - f.RwySwitchAt < 300) return false;
+        // Not once it's in the landing sequence (user, 10 Dec, BGR–ORD: SKW6271 moved to 28C "128 s sooner" after being broken off 15 nm out).
+        if (f.Rwy is not { } cur || f.Path is null || f.Test || f == UserArr || f.InSeq || ArrRwys.Count < 2 || Time - f.RwySwitchAt < 300) return false;
         var nm = Geo2.MPerNm;
         var (p, dir, _) = f.Path.At(f.S);
         var dth = (f.ThrS - f.S) / nm;
@@ -8068,7 +8070,7 @@ public sealed partial class TrafficWorld
         // Not one already on a delay vector: the detour was given for its runway's plan, and a new runway throws it away
         // (offline rush, 20 Nov: DAL608 vectored 209 s for 27, moved to 27R 20 s later, the detour gone — the delay came
         // back close in as vectors, a break-off and a go-around).
-        bool Movable(Flight f) => f != UserArr && !f.Test && f.Phase == "arriving" && (f.ThrS - f.S) / nm >= (f.ReplanFree ? 25 : 40) && f.RwySwitches < 3 && (f.DetourSec <= 0 || f.ReplanFree);
+        bool Movable(Flight f) => f != UserArr && !f.Test && !f.InSeq && f.Phase == "arriving" && (f.ThrS - f.S) / nm >= (f.ReplanFree ? 25 : 40) && f.RwySwitches < 3 && (f.DetourSec <= 0 || f.ReplanFree);
         // The plan's timelines, per runway: the fixed ones booked first.
         var book = ArrRwys.ToDictionary(r => r.Runway, _ => new List<(double slot, Flight f)>());
         double Earliest(int r, double eta, Flight f)
@@ -8267,7 +8269,7 @@ public sealed partial class TrafficWorld
 
     private void BalanceRunway(Flight f)
     {
-        if (f.Rwy is not { } cur || f.Path is null || f.Phase != "arriving" || f.Test) return;
+        if (f.Rwy is not { } cur || f.Path is null || f.Phase != "arriving" || f.Test || f.InSeq) return;
         var dth = (f.ThrS - f.S) / Geo2.MPerNm;
         // When first sequenced, any runway with a slot 45 s sooner (the first choice is by STAR and a count of the queue,
         // not by time); after that, two minutes or more of delay and 90 s gained, at most every 10 minutes.
@@ -8524,72 +8526,55 @@ public sealed partial class TrafficWorld
         var meEta = me.EtaSec;
         if (double.IsNaN(meEta)) return;
         var du = me.ThrS / Geo2.MPerNm;
-        // The user's place is frozen once they're 35 minutes from landing (user, 10 Dec, KEWR: "number 18", then behind
-        // RPA3662, then ahead of it again — real metering freezes its order about 30–40 minutes out). An AI arrival ahead
-        // of the user then stays ahead: the user's number doesn't jump in front of it as the predictions wobble. Only the
-        // tie rule (within 2 minutes), a break-off or a go-around moves it behind, and those are logged with the reason.
-        if (meEta <= 2100)
-        {
-            foreach (var o in g)
-            {
-                if (o == me || o.Path is null || o.BehindUser || o.Rejoin || o.WentAround) { o.AheadOfUser = false; continue; }
-                if (o.OrderKey <= me.OrderKey) o.AheadOfUser = true;
-                else if (o.AheadOfUser)
-                {
-                    me.OrderKey = o.OrderKey + 0.5;
-                    if (_userHeldBehind.Add(o.Callsign)) Log($"{me.Callsign} (you): kept behind {o.Callsign} — the order is frozen 35 minutes out and it was ahead of you");
-                }
-            }
-        }
-        else foreach (var o in g) o.AheadOfUser = false;
+        // Like for like (user, 10 Dec, BGR–ORD: "DAL2513: now behind you — you're ahead of it (34 against 24 flying nm)",
+        // then "Number 1, nobody ahead" while DAL2513 landed ahead of him; the AI were placed by times with their planned
+        // delay, the user by his without): who is ahead of whom is decided by flying miles to go along the real lanes.
+        // More than 5 nm closer to the runway: ahead of the user — never put behind them, and the user's place is moved
+        // behind it if the times said otherwise (a contradiction, logged). More than 5 nm further out: behind. Within
+        // 5 nm and within 2 minutes at the runway: a tie, and a tie goes to the user (10 Dec, KEWR: RPA3662) — the AI
+        // goes behind. A decision holds at least a minute.
+        const double TieNm = 5;
         foreach (var o in g)
         {
             if (o == me || o.Path is null) continue;
             var d = (o.ThrS - o.S) / Geo2.MPerNm;
-            var own = o.EtaNominal - Time;   // when it would land with nothing in its way
+            var own = Math.Max(o.EtaNominal - Time, double.IsNaN(o.EtaSec) ? 0 : o.EtaSec);
+            var oFinal = d < 15 && o.Rwy is { } orw && Math.Abs(orw.Offset(o.Pos)) < 0.6 * Geo2.MPerNm && orw.Along(o.Pos) < 0;
             if (o.BehindUser)
             {
-                if (meEta - own > 180 || (d < du - 15 && d < 40) || o.Rejoin)
+                if (o.Rejoin || (Time - o.BehindUserAt > 60 && d < du - TieNm))
                 {
                     o.BehindUser = false; o.OrderKey = o.EtaNominal; o.BehindUserReleased = Time;
-                    Log($"{o.Callsign}: no longer kept behind {me.Callsign} (you) — {(meEta - own > 180 ? $"you're {(meEta - own) / 60:0.0} min later than it would land" : "it's well ahead of you now")}");
+                    Log($"{o.Callsign}: no longer kept behind {me.Callsign} (you) — {(o.Rejoin ? "coming back round" : $"it's {du - d:0} flying nm closer to the runway than you ({d:0} against {du:0})")}");
                 }
                 else if (o.OrderKey <= me.OrderKey) o.OrderKey = me.OrderKey + 1;
                 continue;
             }
-            if (o.OrderKey > me.OrderKey)
+            if (o.Rejoin || o.WentAround) continue;
+            var tie = Math.Abs(d - du) <= TieNm && Math.Abs(meEta - own) <= 120;
+            if (o.OrderKey <= me.OrderKey && !oFinal && Time - o.BehindUserReleased > 60 && (d > du + TieNm || tie))
             {
-                // Behind the user now: kept there from here on (the hysteresis), when the two are close in the order.
-                // (Not again for 10 minutes once let go — 25 Nov, KEWR: UAL2480 was let go and kept again every pass, 189
-                // times, the user's number flipping 6 ↔ 5.)
-                if (o.OrderKey - me.OrderKey < 300 && Time - o.BehindUserReleased > 600) o.BehindUser = true;
+                o.OrderKey = me.OrderKey + 1; o.BehindUser = true; o.BehindUserAt = Time; o.KeepSpeedTo5 = false;
+                Log($"{o.Callsign}: now behind {me.Callsign} (you) for {me.Rwy?.Ident} — {(tie ? "a tie: within 5 flying nm and 2 minutes of you at the runway" : "you're closer to the runway")} ({du:0} against {d:0} flying nm), it takes {Math.Max(0, meEta + ThresholdGapNeeded(me, o, forDepartures: false) - own):0} s");
                 continue;
             }
+            if (o.OrderKey > me.OrderKey && (d < du - TieNm || oFinal && d < du))
+            {
+                // The contradiction: the order had the user ahead of an aircraft with fewer flying miles to go.
+                me.OrderKey = o.OrderKey + 0.5;
+                if (_userHeldBehind.Add(o.Callsign + "|" + (int)(Time / 300)))
+                    Log($"{me.Callsign} (you): behind {o.Callsign} — it's {du - d:0} flying nm closer to the runway ({d:0} against {du:0}); the predicted times had you first (you {meEta:0} s, it {own:0} s), not acted on");
+                continue;
+            }
+            if (o.OrderKey > me.OrderKey && o.OrderKey - me.OrderKey < 300 && Time - o.BehindUserReleased > 600) { o.BehindUser = true; o.BehindUserAt = Time; }
         }
-        // The one directly ahead: abreast, or the user clearly ahead of it.
+        // The one directly ahead.
         var ahead = g.Where(o => o != me && !o.BehindUser && o.OrderKey <= me.OrderKey && o.Path is not null && !o.Rejoin && !o.WentAround)
             .OrderByDescending(o => o.OrderKey).FirstOrDefault();
         if (ahead is null) return;
         var da = (ahead.ThrS - ahead.S) / Geo2.MPerNm;
-        // When it would land: with the delay it already has (on a delay vector, slowed in a queue), not as if it had
-        // none (KATL, 25 Nov: DAL1816, number 28 on a 300 s delay vector, predicted to land 1.9 min after the user, still
-        // ahead of them — and the user told Mach .64 to get behind it).
         var ownA = Math.Max(ahead.EtaNominal - Time, double.IsNaN(ahead.EtaSec) ? 0 : ahead.EtaSec);
         var onFinal = da < 15 && ahead.Rwy is { } ar && Math.Abs(ar.Offset(ahead.Pos)) < 0.6 * Geo2.MPerNm && ar.Along(ahead.Pos) < 0;
-        // A tie goes to the user (user, 10 Dec, KEWR: RPA3662 and the user both 22 flying miles out, RPA3662 put ahead;
-        // they met turning onto the final 0.7 nm and 70 ft apart): an AI arrival that would land within 2 minutes of the
-        // user — either way — goes behind them, because only it can make the room (the user can't be told to). Not once
-        // it's established on the final well ahead (then it's simply ahead, and kept ahead below).
-        var lose = meEta + ThresholdGapNeeded(me, ahead, forDepartures: false) - ownA;
-        var tie = Math.Abs(meEta - ownA) <= 120 && !(onFinal && da < du - 3);
-        if ((tie || (meEta <= ownA + 30 && du <= da + 10)) && Time - ahead.BehindUserReleased > 120 && !onFinal)
-        {
-            ahead.OrderKey = me.OrderKey + 1;
-            ahead.BehindUser = true;
-            ahead.KeepSpeedTo5 = false;
-            Log($"{ahead.Callsign}: now behind {me.Callsign} (you) for {me.Rwy?.Ident} — {(meEta < ownA - 30 ? "you're ahead of it" : "a tie: within 2 minutes of you at the runway")} ({du:0} against {da:0} flying nm), it takes the {Math.Max(0, lose):0} s");
-            return;
-        }
         KeepAheadOfUser(me, ahead, da, du, ownA, g);
         if (onFinal || da < 25) return;
         if (ahead.Rwy is { } aRw && me.Rwy is { } mRw && aRw.Runway == mRw.Runway && Time - ahead.FanAt > 60 && Time - ahead.LastTrombone > 30)
@@ -8642,12 +8627,23 @@ public sealed partial class TrafficWorld
         }
         var closing = _userApart.TryGetValue(ahead.Id, out var was) && apartNm < was.nm - 0.05 && Time - was.t < 10;
         _userApart[ahead.Id] = (apartNm, Time);
-        var tooClose = (apartNm < 3 && vert < 1000 && closing) || (da is > 5 and < 14 && gapNow < need * 0.5);
-        if (tooClose && da > 4 && ahead.BreakOffs < 2 && Time - ahead.LastOrbit > 120)
+        // Never broken off because the user is fast (user, 10 Dec, BGR–ORD: SKW6271, 20 nm ahead of the user and 15 nm
+        // from the runway, broken off 17 s after the user was told to slow — "the aircraft behind slows, nobody pulls the
+        // one ahead off its final"): the user gets the speed notices. Only a real conflict breaks it off (within 3 nm and
+        // 1,000 ft and closing); far out (more than 25 nm to go) with half the gap or less, it's re-sequenced behind the
+        // user while there's room — normal metering.
+        var conflict = apartNm < 3 && vert < 1000 && closing;
+        if (conflict && da > 4 && ahead.BreakOffs < 2 && Time - ahead.LastOrbit > 120)
         {
-            BreakOff(ahead, $"too close ahead of {me.Callsign} (you): {apartNm:0.0} nm, {vert:0} ft, {Math.Max(0, gapNow):0} s ahead at the runway ({need:0} wanted)");
-            ahead.BehindUser = true;
+            BreakOff(ahead, $"too close ahead of {me.Callsign} (you): {apartNm:0.0} nm, {vert:0} ft and closing");
+            ahead.BehindUser = true; ahead.BehindUserAt = Time;
             ahead.OrderKey = me.OrderKey + 1;
+        }
+        else if (da > 25 && gapNow < need * 0.5 && Time - ahead.BehindUserReleased > 60)
+        {
+            ahead.BehindUser = true; ahead.BehindUserAt = Time; ahead.KeepSpeedTo5 = false;
+            ahead.OrderKey = me.OrderKey + 1;
+            Log($"{ahead.Callsign}: re-sequenced behind {me.Callsign} (you) while there's room ({da:0} flying nm out) — only {Math.Max(0, gapNow):0} s ahead of you at the runway, {need:0} wanted");
         }
     }
     private readonly Dictionary<string, (double nm, double t)> _userApart = new();
@@ -9046,9 +9042,9 @@ public sealed partial class TrafficWorld
             // Still on a runway in use, 25 nm or more out: planned again with the others on the new set — a runway just
             // opened takes its share (21 Nov, KATL: 09R and 10 opened at 15:23 behind a 30-deep queue for 08L, but those
             // on delay vectors kept 08L — 29 landed on 08L afterwards against 6 and 4). Its first plan again: free.
-            if (f.Kind == "arrival" && !f.OnGround && f.Phase == "arriving" && ArrRwys.Contains(f.Rwy) && (f.ThrS - f.S) / Geo2.MPerNm > 25 && f != UserArr && !f.Test)
+            if (f.Kind == "arrival" && !f.OnGround && f.Phase == "arriving" && ArrRwys.Contains(f.Rwy) && (f.ThrS - f.S) / Geo2.MPerNm > 25 && !f.InSeq && f != UserArr && !f.Test)
             { f.ReplanFree = true; f.Planned = false; replan++; }
-            if (f.Kind == "arrival" && !f.OnGround && f.Phase == "arriving" && !ArrRwys.Contains(f.Rwy) && (f.ThrS - f.S) / Geo2.MPerNm > 25 && f.Path is not null)
+            if (f.Kind == "arrival" && !f.OnGround && f.Phase == "arriving" && !ArrRwys.Contains(f.Rwy) && (f.ThrS - f.S) / Geo2.MPerNm > 25 && !f.InSeq && f.Path is not null)
             {
                 var plan = PlanArrival(f.Other, f.Type);
                 if (plan.Item1 is null) continue;
@@ -9080,7 +9076,7 @@ public sealed partial class TrafficWorld
                 }
             }
         }
-        Log($"Runway change at {Apt.Icao}: landing {string.Join(", ", ArrRwys.Select(e => e.Ident))}, departing {string.Join(", ", DepRwys.Select(e => e.Ident))} — {arr} arrival{(arr == 1 ? "" : "s")} and {dep} departure{(dep == 1 ? "" : "s")} given the new runways{(replan > 0 && ArrRwys.Count > 1 ? $", {replan} planned again across the runways now in use" : "")}; arrivals within 25 nm finish on their runway");
+        Log($"Runway change at {Apt.Icao}: landing {string.Join(", ", ArrRwys.Select(e => e.Ident))}, departing {string.Join(", ", DepRwys.Select(e => e.Ident))} — {arr} arrival{(arr == 1 ? "" : "s")} and {dep} departure{(dep == 1 ? "" : "s")} given the new runways{(replan > 0 && ArrRwys.Count > 1 ? $", {replan} planned again across the runways now in use" : "")}; arrivals in the landing sequence (40 nm / 8,000 ft) or within 25 nm keep their runway");
         // The planned changeover (plan, Phase 4): the last arrival to the old runways and the first to the new.
         var lastOld = Flights.Where(f => !f.Done && f.Kind == "arrival" && !f.OnGround && f.Rwy is not null && !ArrRwys.Contains(f.Rwy) && f != UserArr)
             .OrderByDescending(f => f.ThrS - f.S).FirstOrDefault();

@@ -82,10 +82,71 @@ public sealed partial class TrafficWorld
         // new way in — "you're 8.6 min later than it would land").
         if (along >= 0 && along < r.LengthM && off < 0.5 * Geo2.MPerNm && Math.Abs(Geo2.Diff(UserTrack, r.Heading)) < 30)
             return 0;
+        // As real traffic flies (user, 10 Dec, BGR–ORD: "LAIA should at least assume I'm going to stay within the ADS-B
+        // cone" — counted along the filed STAR's legs and a guessed downwind, the user ~70 nm out was taken for ~165 nm and
+        // put in line with RPA5611 160 nm out): the travelled lanes from where they are to the runway — the same real-data
+        // path LAIA's arrivals fly — and, beyond 40 nm, straight to where those lanes begin on their side of the field.
+        var lane = UserLaneNm(r, u);
+        if (!double.IsNaN(lane)) { UserNmHow = "the real lanes from where you are"; return lane; }
         var routed = UserRouteNm(r, u);
-        if (!double.IsNaN(routed)) return routed;
+        if (!double.IsNaN(routed)) { UserNmHow = "your filed STAR (no real lanes from where you are)"; return routed; }
+        UserNmHow = "straight to an 11-nm final (no real lanes or STAR)";
         var join = r.Threshold - r.Dir * (11 * Geo2.MPerNm);
         return (u - join).Length / Geo2.MPerNm + 11;
+    }
+
+    /// <summary>How the user's flying miles were worked out last (for the 30-second log line).</summary>
+    public string UserNmHow = "";
+    private readonly Dictionary<RunwayEnd, (double at, V2 u, double nm)> _userLane = new();
+
+    /// <summary>
+    /// The user's flying miles along the travelled lanes of real arrivals to this runway (NaN where there aren't enough
+    /// real arrivals, or none fly from where they are): within 40 nm of the runway, the real-data path from where they
+    /// are on the heading they're flying (or, if that leads nowhere, turned toward the field); further out, straight to
+    /// the busiest lane's start 40 nm out on their side of the field (within 30° of their bearing), then that path.
+    /// Worked out every 5 s.
+    /// </summary>
+    private double UserLaneNm(RunwayEnd r, V2 u)
+    {
+        if (_userLane.TryGetValue(r, out var c) && Time - c.at < 5) return c.nm;
+        var res = double.NaN;
+        try
+        {
+            if (ConeFor(r) is { } cone)
+            {
+                var nm = Geo2.MPerNm;
+                var thr = r.Threshold;
+                var d = (u - thr).Length / nm;
+                var pre = 0.0; V2 from = u; double hdg = UserTrack;
+                if (d > 40)
+                {
+                    var b0 = (u - thr).Bearing; var bestS = -1; V2 best = u;
+                    foreach (var db in new[] { 0, -5, 5, -10, 10, -15, 15, -20, 20, -25, 25, -30, 30 })
+                    {
+                        var e = thr + V2.FromBearing(Geo2.Norm(b0 + db), 40 * nm);
+                        var sup = cone.Support(e, (thr - e).Bearing);
+                        if (sup > bestS) { bestS = sup; best = e; }
+                    }
+                    from = bestS >= cone.MinSupport ? best : thr + V2.FromBearing(b0, 40 * nm);
+                    pre = (from - u).Length; hdg = (thr - from).Bearing;
+                }
+                var way = ConeFollowIn(cone, r, from, hdg) ?? (d <= 40 ? ConeFollowIn(cone, r, from, (thr - from).Bearing) : null);
+                if (way is { Count: > 0 })
+                {
+                    var len = pre + (way[0] - from).Length;
+                    for (var i = 1; i < way.Count; i++) len += (way[i] - way[i - 1]).Length;
+                    len += (way[^1] - thr).Length;
+                    res = len / nm;
+                    var wpts = new List<V2> { u };
+                    if (pre > 0) wpts.Add(from);
+                    wpts.AddRange(way); wpts.Add(thr);
+                    _userWay = wpts;
+                }
+            }
+        }
+        catch { res = double.NaN; }
+        _userLane[r] = (Time, u, res);
+        return res;
     }
 
     private readonly Dictionary<RunwayEnd, (double at, double nm)> _userRoute = new();
@@ -202,7 +263,77 @@ public sealed partial class TrafficWorld
         double len = 0;
         for (var i = 1; i < pts.Count; i++) len += (pts[i] - pts[i - 1]).Length;
         len += (pts[^1] - r.Threshold).Length;
+        _userWay = pts.Concat(new[] { r.Threshold }).ToList();
         return len / nm;
+    }
+
+    /// <summary>The user's predicted way in as points from where they are (the last one worked out).</summary>
+    private List<V2> _userWay = new();
+
+    /// <summary>
+    /// The aircraft the user is really following before the landing sequence (user, 10 Dec: "should always reference
+    /// the traffic I'm following before my sequence — just because he's not landing my runway doesn't mean I can't crash
+    /// into him on the STAR"; the notice had named DAL2513 100 nm ahead while UAL2426 was 6 nm away): the nearest aircraft
+    /// ahead of the user along their predicted way — on it now (within 3 nm of it, going the same way), or one of LAIA's
+    /// whose own way joins it ahead (a merge) — whatever runway or airport it's going to, and how far ahead along the
+    /// way it is (at a merge: how much sooner it gets there, in nm at the user's speed). Null if nobody within 80 nm.
+    /// </summary>
+    private (string cs, string type, double nm, bool merging, double vert)? RouteLeader()
+    {
+        if (UserPos is not { } u || _userWay.Count < 2) return null;
+        var nm = Geo2.MPerNm;
+        var way = _userWay;
+        var cum = new double[way.Count];
+        for (var i = 1; i < way.Count; i++) cum[i] = cum[i - 1] + (way[i] - way[i - 1]).Length;
+        (double s, double off, double dir) Project(V2 p)
+        {
+            var bs = double.NaN; var bo = double.MaxValue; var bd = 0.0;
+            for (var i = 1; i < way.Count; i++)
+            {
+                var a = way[i - 1]; var b = way[i]; var ab = b - a; var L = ab.Length;
+                if (L < 1) continue;
+                var t = Math.Clamp(((p - a).X * ab.X + (p - a).Y * ab.Y) / (L * L), 0, 1);
+                var q = a + ab * t; var o = (p - q).Length;
+                if (o < bo) { bo = o; bs = cum[i - 1] + L * t; bd = ab.Bearing; }
+            }
+            return (bs, bo, bd);
+        }
+        (string, string, double, bool, double)? best = null; var bestNm = 80.0;
+        void Consider(string cs, string type, V2 p, double alt, double track, IReadOnlyList<V2>? theirWay, double theirS)
+        {
+            if ((p - u).Length > 80 * nm) return;
+            var (sp, off, dir) = Project(p);
+            if (off < 3 * nm && sp > 0.5 * nm && Math.Abs(Geo2.Diff(dir, track)) < 60)
+            {
+                var ahead = sp / nm;
+                if (ahead < bestNm) { bestNm = ahead; best = (cs, type, ahead, false, alt - UserAltFt); }
+                return;
+            }
+            // A merge: their own way comes within 2 nm of the user's ahead — how much sooner they're there.
+            if (theirWay is null) return;
+            var run = 0.0;
+            for (var i = 1; i < theirWay.Count; i++)
+            {
+                run += (theirWay[i] - theirWay[i - 1]).Length;
+                if (run < theirS) continue;
+                var (sm, om, dm) = Project(theirWay[i]);
+                if (om < 2 * nm && sm > 1 * nm && Math.Abs(Geo2.Diff(dm, (theirWay[i] - theirWay[i - 1]).Bearing)) < 60)
+                {
+                    var lead = (sm - (run - theirS)) / nm;   // > 0: they're there first by that many nm of the user's way
+                    if (lead > 0 && lead < bestNm) { bestNm = lead; best = (cs, type, lead, true, alt - UserAltFt); }
+                    return;
+                }
+                if (run - theirS > 120 * nm) return;
+            }
+        }
+        foreach (var o in Flights)
+        {
+            if (o == UserArr || o.Done || o.OnGround || o.Kind != "arrival" || o.Path is null) continue;
+            Consider(o.Callsign, o.Type, o.Pos, o.AltFt, o.Heading, o.Path.Points, o.S);
+        }
+        foreach (var o in Others)
+            if (o.Phase is not ("parked" or "taxi" or "ground") && o.AltFt > 500) Consider(o.Callsign, o.Airport, o.Pos, o.AltFt, o.Track, null, 0);
+        return best is { } b ? (b.Item1, b.Item2, b.Item3, b.Item4, b.Item5) : null;
     }
 
     private readonly Dictionary<string, (double at, (V2 at, List<V2> way)? res)> _userWay = new();
@@ -416,7 +547,10 @@ public sealed partial class TrafficWorld
         var eta = Time + f.EtaSec;
         var rawAbs = Time + raw;
         if (double.IsNaN(_userSlot)) { _userSlot = eta; _userSlotRaw = rawAbs; _userReplanned = false; _userSlotAt = Time; _userOffSince = double.NaN; }
-        else if (nm > 150)
+        // Held like LAIA's own arrivals (user, 10 Dec, BGR–ORD: held from 150 nm on a wrong estimate, moved only when 2+
+        // minutes off for a whole minute — at 21:37, 30 nm out): the place follows the user's predicted time until 60
+        // flying miles or the landing sequence; then it's kept, and moved as soon as they clearly can't make it.
+        else if (nm > 60 && !_userInSeq)
         {
             var diff = eta - _userSlot;
             var step = Math.Min(1, (Time - _userSlotAt) / 45);
@@ -436,7 +570,7 @@ public sealed partial class TrafficWorld
             // more as if it were how they always fly: 3.4 min "late" for a 1-minute slow-down in the test).
             var dScaled = eta - _userSlot; var dRaw = rawAbs - _userSlotRaw;
             var diff = Math.Sign(dScaled) == Math.Sign(dRaw) ? Math.Sign(dScaled) * Math.Min(Math.Abs(dScaled), Math.Abs(dRaw)) : 0;
-            var limit = nm > 30 ? 120 : 180;
+            var limit = 90.0;
             // Nobody ahead and running early: the held place follows the user smoothly (nothing to keep it for, and the
             // traffic behind should plan on when the user will really land).
             if (_userNoneAhead && diff < -15)
@@ -446,16 +580,25 @@ public sealed partial class TrafficWorld
             }
             else if (Math.Abs(diff) <= limit) _userOffSince = double.NaN;
             else if (double.IsNaN(_userOffSince)) _userOffSince = Time;
-            else if (Time - _userOffSince >= 60)
+            else if (Time - _userOffSince >= 30)
             {
-                if (Time - _userResAt > 300) Log($"{f.Callsign} (you): {Math.Abs(diff) / 60:0.0} min {(diff > 0 ? "later" : "earlier")} than your place in the sequence for over a minute — re-sequenced");
+                Log($"{f.Callsign} (you): {Math.Abs(diff) / 60:0.0} min {(diff > 0 ? "later" : "earlier")} than your place in the sequence for 30 s — re-sequenced ({nm:0} flying nm to go, {UserNmHow})");
                 _userSlot = eta; _userSlotRaw = rawAbs; _userReplanned = true; _userOffSince = double.NaN; _userResAt = Time;
             }
         }
         _userSlotAt = Time;
         f.EtaNominal = _userSlot;
         f.Frozen = true; f.FrozenSlot = _userSlot;
+        // Every 30 s (user, 10 Dec: so every review can check how LAIA saw the user): flying miles to go and how they were
+        // worked out, the landing estimate, the place held, and the number and who's ahead.
+        if (Time - _userLogAt >= 30)
+        {
+            _userLogAt = Time;
+            Log($"{f.Callsign} (you): {nm:0} flying nm to {f.Rwy.Ident} ({UserNmHow}); lands in {f.EtaSec / 60:0.0} min by your speed, place held for {(_userSlot - Time) / 60:0.0} min; " +
+                $"number {f.Seq}{(f.LeaderCs is { Length: > 0 } ld ? $" behind {ld}" : "")}; {(u - f.Rwy.Threshold).Length / Geo2.MPerNm:0} nm from the runway at {UserAltFt:0} ft, {UserGs:0} kt");
+        }
     }
+    private double _userLogAt = -1e9;
 
     /// <summary>After the sequencing: the user's number and who's either side, for the notice.</summary>
     private void DescribeUserSequence(List<Flight> ordered)
@@ -529,18 +672,17 @@ public sealed partial class TrafficWorld
             // min before them, while DAL626 merging from ROBUC3 landed 102 s ahead): the aircraft just ahead of the user in
             // the stream to this runway, whatever its arrival — the difference in flying miles to go is the spacing they'll
             // have where their ways meet. No runway delay until the landing sequence.
-            var star = UserStar ?? "";
-            var ahead0 = Flights.Where(o => o.Kind == "arrival" && !o.Done && !o.OnGround && o.Path is not null && o.Rwy?.Runway == me.Rwy?.Runway
-                    && (o.ThrS - o.S) / Geo2.MPerNm < toGoNm)
-                .OrderByDescending(o => (o.ThrS - o.S)).FirstOrDefault();
             var bits = new List<string>();
-            if (ahead0 is not null)
+            if (RouteLeader() is { } rl)
             {
-                var gapNm = toGoNm - (ahead0.ThrS - ahead0.S) / Geo2.MPerNm;
-                var theirs = ahead0.StarPick?.p.Name ?? "";
-                var merging = theirs.Length > 0 && star.Length > 0 && !string.Equals(theirs, star, StringComparison.OrdinalIgnoreCase);
+                // Steady wording (10 Dec: "98, 99, 97, 100 nm" — a new notice every few seconds): whole miles close in, 2 nm
+                // steps to 30 nm, 5 nm steps beyond.
+                var shown = rl.nm < 10 ? Math.Round(rl.nm) : rl.nm < 30 ? Math.Round(rl.nm / 2) * 2 : Math.Round(rl.nm / 5) * 5;
+                var v = Math.Round(rl.vert / 100) * 100;
+                bits.Add($"traffic you follow: {rl.cs} ({rl.type}), {(rl.merging ? $"merging onto your way about {shown:0} nm ahead of you" : $"{shown:0} nm ahead on your way")}, " +
+                    (Math.Abs(v) < 100 ? "at your level" : $"{Math.Abs(v):N0} ft {(v > 0 ? "above" : "below")}"));
                 var mit = me.Rwy is { } rr && _mit.TryGetValue(rr.Runway, out var mt) && mt.nm > 0 ? mt.nm : 0;
-                bits.Add($"spacing: {gapNm:0} nm behind {ahead0.Callsign} ({ahead0.Type}){(merging ? $" merging from {theirs}" : theirs.Length > 0 ? $" on {theirs}" : "")}" + (mit > 0 ? $" — {mit:0} nm in trail asked into {Apt.Icao}{(gapNm < mit - 1 ? $", about {Math.Ceiling((mit - gapNm) * 3600 / Math.Max(200, UserGs) / 60):0} min to lose" : "")}" : ""));
+                if (mit > 0) bits.Add($"{mit:0} nm in trail asked into {Apt.Icao}");
             }
             advice = bits.Count == 0 ? null : string.Join("; ", bits);
         }
@@ -559,46 +701,94 @@ public sealed partial class TrafficWorld
             var aheadNm = (ahead.Pos - u).Length / Geo2.MPerNm;
             if (err <= 15)
                 advice = $"your spacing behind {ahead.Callsign} is good — about {Math.Round(gapNow / 60 * 2) / 2:0.#} min behind it at the runway at the published speeds ({need / 60:0.#} needed); keep your speed";
-            else if (toGoNm > 25)
+            else if (UserAltFt >= 28000 && toGoNm > 25)
             {
-                // The scale on the user's speed beyond 20 nm that loses err seconds (found by halving: the prediction
-                // flies the limits, so slowing below a limit gains nothing there).
+                // At cruise, as a Mach number (found by halving the scale on their speed beyond 20 nm that loses err
+                // seconds; never more than about Mach .04 below what they fly — 25 Nov: Mach .64 was asked at FL320).
                 var baseT = UserEtaSec(toGoNm, 1.0);
-                // Never slower than a realistic speed (25 Nov: Mach .64 was asked at FL320): at most Mach .04 (about 8 %)
-                // or 40 kt below what they're flying; the rest is LAIA's (the downwind, a vector).
-                var tasNow0 = Math.Max(150, UserGs + WindAt(UserAltFt).Headwind(UserTrack));
-                var minScale = UserAltFt >= 28000 ? 0.92 : Math.Max(0.8, 1 - 40 / Math.Max(150, tasNow0 / Wind.Tas(1, UserAltFt)));
-                double lo = minScale, hi = 1.0;
+                double lo = 0.92, hi = 1.0;
                 for (var k = 0; k < 14; k++) { var mid = (lo + hi) / 2; if (UserEtaSec(toGoNm, mid) - baseT >= err) lo = mid; else hi = mid; }
                 var scale = lo;
                 var enough = UserEtaSec(toGoNm, scale) - baseT >= err - 5;
                 var tasNow = Math.Max(150, UserGs + WindAt(UserAltFt).Headwind(UserTrack));
-                if (UserAltFt >= 28000)
+                var tK = Math.Max(216.65, 288.15 - 0.0019812 * UserAltFt);
+                var a = 38.967854 * Math.Sqrt(tK);
+                var mNow = tasNow / a; var mNew = Math.Max(Math.Round(mNow * scale, 2), Math.Min(Math.Round(mNow, 2), 0.74));
+                var desc = StdSpeedAtOrBelow(Math.Max(250, 280 * scale));
+                if (mNow - mNew >= 0.015 && Track(mNew, true, ahead.Callsign))
+                    advice = Escalate(ahead, gapNow, $"slowing to Mach {mNew:.00} now, then {desc:0} kt in the descent, would keep your spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA spaces the rest"),
+                        $"Mach {mNew:.00}");
+                else advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed";
+            }
+            else
+            {
+                // Realistic (user, 10 Dec: "the speed reductions have to be realistic and know that aircraft don't exactly
+                // slow down on a dime"): a standard ATC speed (250, 230, 210, 190, 180, 170), never below what the aircraft
+                // can fly clean there (250 above 10,000 ft; 210 beyond 20 nm, 180 beyond 12, 170 closer — the approach
+                // speed only on the final), and what it gains worked out with the time it takes to slow: about 1 kt a
+                // second level, half that descending. The largest one that keeps the spacing; else the slowest that's
+                // realistic ("as slow as it's worth going").
+                var iasNow = Math.Max(120, UserGs + WindAt(UserAltFt).Headwind(UserTrack)) / Wind.Tas(1, UserAltFt);
+                var floor = UserAltFt > 10500 ? 250 : toGoNm > 20 ? 210 : toGoNm > 12 ? 180 : 170;
+                floor = Math.Max(floor, Math.Round((me.P.Vapp + 25) / 10) * 10);
+                var rate = UserVs < -500 ? 0.5 : 1.0;
+                var slowNm = Math.Max(0, toGoNm - 8);   // inside 8 nm the approach speeds are flown anyway
+                double Gain(double kt)
                 {
-                    // Mach: the speed of sound at the level (ISA) — about 574 kt TAS at FL350.
-                    var tK = Math.Max(216.65, 288.15 - 0.0019812 * UserAltFt);
-                    var a = 38.967854 * Math.Sqrt(tK);
-                    var mNow = tasNow / a; var mNew = Math.Max(Math.Round(mNow * scale, 2), Math.Min(Math.Round(mNow, 2), 0.74));
-                    var desc = Math.Max(250, Math.Round(280 * scale / 10) * 10);
-                    if (mNow - mNew >= 0.015 && Track(mNew, true, ahead.Callsign))
-                        advice = $"slowing to Mach {mNew:.00} now, then {desc:0} kt in the descent, would keep your spacing behind {ahead.Callsign} ({aheadNm:0} nm, {(gapNow / 60):0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA spaces the rest");
-                    else advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed";
+                    var tas0 = Wind.Tas(iasNow, UserAltFt); var tas1 = Wind.Tas(kt, UserAltFt);
+                    var decT = Math.Max(0, iasNow - kt) / rate;
+                    var decNm = (tas0 + tas1) / 2 * decT / 3600;
+                    var flatNm = Math.Max(0, slowNm - decNm);
+                    var tDec = decNm / Math.Max(60, (tas0 + tas1) / 2) * 3600;
+                    var tNew = flatNm / Math.Max(60, tas1) * 3600 + tDec;
+                    var tOld = slowNm / Math.Max(60, tas0) * 3600;
+                    return tNew - tOld;
                 }
-                else
+                double? pick = null; var enough = false;
+                foreach (var kt in new double[] { 280, 250, 230, 210, 190, 180, 170 })
                 {
-                    var iasNow = tasNow / Wind.Tas(1, UserAltFt);
-                    var kt = Math.Round(Math.Max(me.P.Vapp + 20, iasNow * scale) / 10) * 10;
-                    if (UserAltFt < 10500) kt = Math.Min(kt, 250);
-                    if (iasNow - kt >= 10 && Track(kt, false, ahead.Callsign))
-                        advice = $"slowing to {kt:0} kt now would keep your spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA spaces the rest");
-                    else advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed";
+                    if (kt > iasNow - 8 || kt < floor) continue;
+                    pick = kt;
+                    if (Gain(kt) >= err) { enough = true; break; }
                 }
+                if (pick is { } k2 && Track(k2, false, ahead.Callsign))
+                    advice = Escalate(ahead, gapNow, $"slowing to {k2:0} kt now would keep your spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going here; LAIA spaces the rest"),
+                        $"{k2:0} kt");
+                else if (pick is null && iasNow - floor < 8)
+                    advice = Escalate(ahead, gapNow, $"you're as slow as is realistic here — {gapNow / 60:0.#} min behind {ahead.Callsign} at the runway, {need / 60:0.#} needed; LAIA spaces the rest", $"{floor:0} kt");
+                else advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed";
             }
         }
+        // Tight on the final (user, 10 Dec): the aircraft ahead under 4 nm away on the same runway, inside 15 nm and the
+        // distance shrinking — slow to the approach speed now, and go around if it gets under 3 nm.
+        if (onArrival && ahead is not null && ahead.Rwy?.Runway == me.Rwy?.Runway && toGoNm < 15)
+        {
+            var apart = (ahead.Pos - u).Length / Geo2.MPerNm;
+            var closing = !double.IsNaN(_tightWas) && apart < _tightWas - 0.02;
+            _tightWas = apart;
+            if (apart < 4 && closing)
+                advice = $"{apart:0.0} nm behind {ahead.Callsign} and closing — slow to your approach speed now; if it gets under 3 nm, go around";
+        }
+        else _tightWas = double.NaN;
         WatchAdvice(me);
         Sequence = new UserSequence(me.Rwy!.Ident, me.Seq, ahead?.Callsign, ahead?.Type, ahead is null || !onArrival ? null : Where(ahead),
             behind?.Callsign, behind?.Type, changed && onArrival, me.EtaSec, advice, onArrival);
         if (logNow && onArrival) Log($"{me.Callsign} (you): new sequence — number {me.Seq} for {me.Rwy.Ident}, between {ahead?.Callsign ?? "nobody"} and {behind?.Callsign ?? "nobody"}");
+    }
+
+    private double _tightWas = double.NaN;
+    private static double StdSpeedAtOrBelow(double kt) => new double[] { 300, 280, 250, 230, 210, 190, 180, 170 }.FirstOrDefault(x => x <= kt + 0.5, 170);
+
+    // Stepped up (user, 10 Dec): the first notice as advice; a minute later, if the gap at the runway is still shrinking,
+    // "still closing on …".
+    private string _escFor = ""; private double _escAt = -1e9, _escGap = double.NaN;
+    private string Escalate(Flight ahead, double gapNow, string first, string speed)
+    {
+        if (_escFor != ahead.Callsign) { _escFor = ahead.Callsign; _escAt = Time; _escGap = gapNow; return first; }
+        if (Time - _escAt >= 60 && gapNow < _escGap - 5)
+            return $"still closing on {ahead.Callsign} ({gapNow / 60:0.#} min ahead at the runway) — slow to {speed} now";
+        if (Time - _escAt >= 60) { _escAt = Time; _escGap = gapNow; }
+        return first;
     }
 
     // Speed advice watched (user, 10 Dec, option B: advice worded as a notice, one at a time; LAIA watches whether it's
