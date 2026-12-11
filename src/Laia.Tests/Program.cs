@@ -2717,6 +2717,39 @@ Console.WriteLine("== Vectors to final without a zigzag (MCO GRNCH5 for 36L: DOR
     Check(!zig, "no cutting in towards the final and back out again");
 }
 
+Console.WriteLine("== Real heights on the local altimeter, and levels for the direction of flight (user, 10 Dec, BGR–ORD)");
+{
+    var nm = Geo2.MPerNm;
+    var apt = new AirportModel(TestAirport.Build(false));
+    var map = apt.Map;
+    var r27 = apt.Ends.First(e => e.Ident == "27");
+    V2 At(double along) => r27.Threshold + r27.Dir * (along * nm);
+    // Real arrivals level at 4,000 ft (true) 20–12 nm out, then down the glidepath. Their ADS-B: pressure altitude, 300 ft
+    // lower (a 30.22 altimeter); half of them also report a GPS height 100 ft above the true height (the geoid here).
+    List<TrackPoint> Fly(int i, bool geom)
+    {
+        var res = new List<TrackPoint>(); var t = i * 3000.0;
+        for (var d = 20.0; d >= 0.6; d -= 0.2)
+        {
+            var trueAlt = Math.Min(4000, r27.ElevationFt + 50 + 318 * d);
+            var (la, lo) = map.ToLatLon(At(-d));
+            res.Add(new TrackPoint(t, la, lo, trueAlt - 300, r27.Heading, geom ? trueAlt + 100 : null)); t += 3.6;
+        }
+        return res;
+    }
+    var tracks = new List<IReadOnlyList<TrackPoint>>();
+    for (var i = 0; i < 24; i++) tracks.Add(Fly(i, i % 2 == 0));
+    var fixedT = TrackLearner.ToLocalAltimeter(map, apt.ElevationFt, apt.Ends, tracks, out var note);
+    Console.WriteLine("  " + note);
+    double LevelAt(IReadOnlyList<TrackPoint> tr) => tr.First(p => Geo2.DistanceNm(p.Lat, p.Lon, map.ToLatLon(r27.Threshold).Item1, map.ToLatLon(r27.Threshold).Item2) > 15).AltFt ?? 0;
+    var byGps = LevelAt(fixedT[0]); var byOwn = LevelAt(fixedT[1]);
+    Console.WriteLine($"  level stretch reported 3,700 ft: {byGps:0} ft by GPS height, {byOwn:0} ft by the flight's own final");
+    Check(Math.Abs(byGps - 4000) <= 30 && Math.Abs(byOwn - 4000) <= 60, "real heights put back on the local altimeter: 4,000 ft, not the 3,700 ADS-B reports");
+    var e = TrafficWorld.DirectionLevelBelow(36000, 90); var w = TrafficWorld.DirectionLevelBelow(36000, 270);
+    Console.WriteLine($"  below FL360: eastbound {e:0}, westbound {w:0}");
+    Check(e == 35000 && w == 34000, "a level for its direction: eastbound odd, westbound even (2,000 ft below same-direction traffic)");
+}
+
 Console.WriteLine("== Arrival flows: real arrivals grouped by where they come from, each with its own technique (user, 1 Dec)");
 {
     var nm = Geo2.MPerNm;

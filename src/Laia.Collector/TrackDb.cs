@@ -33,11 +33,24 @@ public sealed class TrackDb
             CREATE TABLE IF NOT EXISTS legs(day TEXT PRIMARY KEY, flights INTEGER NOT NULL, data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS paths(day TEXT PRIMARY KEY, flights INTEGER NOT NULL, data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS pairs(id INTEGER PRIMARY KEY, built_utc TEXT NOT NULL, routes INTEGER NOT NULL, days TEXT NOT NULL, data BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS geom_days(day TEXT PRIMARY KEY);
             """);
     }
 
     private SqliteConnection Open() { var c = new SqliteConnection(_cs); c.Open(); return c; }
     private static void Exec(SqliteConnection c, string sql) { using var cmd = c.CreateCommand(); cmd.CommandText = sql; cmd.ExecuteNonQuery(); }
+
+    /// <summary>The days whose tracks keep the GPS heights (collected since 10 Dec).</summary>
+    public HashSet<string> GeomDays()
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT day FROM geom_days";
+        using var r = cmd.ExecuteReader();
+        var res = new HashSet<string>();
+        while (r.Read()) res.Add(r.GetString(0));
+        return res;
+    }
 
     /// <summary>The days collected, newest first.</summary>
     public List<string> Days()
@@ -179,6 +192,12 @@ public sealed class TrackDb
             d.Parameters.AddWithValue("$a", aircraft);
             d.Parameters.AddWithValue("$s", seconds);
             d.ExecuteNonQuery();
+            // Collected with the GPS heights kept (10 Dec).
+            using var gd = c.CreateCommand();
+            gd.Transaction = tx;
+            gd.CommandText = "INSERT OR REPLACE INTO geom_days(day) VALUES($d)";
+            gd.Parameters.AddWithValue("$d", day);
+            gd.ExecuteNonQuery();
             tx.Commit();
         }
     }

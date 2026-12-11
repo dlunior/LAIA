@@ -149,6 +149,7 @@ public sealed class Flight
     public double BandAt = -99;
     public int BandN, BandHigh, BandLow, SpdN, SpdFast, SpdSlow;
     public double BandWorstFt;
+    public double CaptureNm = double.NaN, CaptureFt;
     /// <summary>The procedure restrictions still to be crossed (fix, altitude window, speed limit), to check they are met.</summary>
     public List<(double S, string Fix, double Min, double Max, double Kt)> Checks = new();
     public int ChecksMet;
@@ -201,6 +202,7 @@ public sealed class Flight
     public double CruiseCapFt = double.NaN;
     /// <summary>Slowed in trail behind another arrival on the same STAR (kt), until.</summary>
     public double TrailKt = double.NaN, TrailUntil;
+    public double BoostKt = double.NaN, BoostUntil;
     /// <summary>The published floor ahead and where its fix is (kept through a rebuilt way in until the fix is passed).</summary>
     public (double alt, V2 pos)? HeldFloor;
     /// <summary>Asked to keep its speed up to a 5-mile final (for the one behind).</summary>
@@ -227,6 +229,7 @@ public sealed class Flight
     // Ahead of the user when the user was 35 minutes or less from landing: stays ahead (the user's place doesn't flip
     // back and forth) unless the tie rule or a break-off moves it behind.
     public bool AheadOfUser;
+    public double BehindUserAt = -1e9;
     public double BehindUserReleased = double.NegativeInfinity;
     /// <summary>The real tracks off its STAR (shortest to longest), which one it flies, and where that one leaves the STAR.</summary>
     public List<(int cut, List<V2> pts, double lenNm)>? Fan;
@@ -532,6 +535,11 @@ public sealed partial class TrafficWorld
     public void SelectRunways(bool force = false)
     {
         if (Apt.Ends.Count == 0) return;
+        // Nothing chosen while the airport waits for its runway inputs (user, 10 Dec: "wait for the data then give the user
+        // a runway" — KBGR gave the user 15 from a calm wind 2 minutes before the real-traffic pick, 33; KORD showed 10L for
+        // a second before its ATIS; KMKE announced 25L, then 01L a second later): asked for runways by the set-up (the
+        // pushback survey, the whole sky's planning, a spawn), it has none yet — every caller copes with that.
+        if (HoldRunways) return;
         var usable = Apt.Ends.Where(e => e.LengthM >= 1400).ToList();
         if (usable.Count == 0) usable = Apt.Ends.ToList();
         bool WindOk(RunwayEnd e) => Wind.Headwind(e.Heading) >= -5 && Crosswind(e.Heading) <= 20;
@@ -1239,7 +1247,7 @@ public sealed partial class TrafficWorld
         foreach (var f in Flights.ToList())
         {
             if (f.Done) continue;
-            try { Advance(f, dt); RecordTrail(f); WatchFlown(f); BandSample(f); if (!f.OnGround && f.Checks.Count > 0) CheckRestrictions(f); if (!f.OnGround && f.Fixes.Count > 0) CheckFixes(f); }
+            try { Advance(f, dt); RecordTrail(f); WatchFlown(f); BandSample(f); CaptureCheck(f); if (!f.OnGround && f.Checks.Count > 0) CheckRestrictions(f); if (!f.OnGround && f.Fixes.Count > 0) CheckFixes(f); }
             catch (Exception ex) { Log($"{f.Callsign}: {ex.Message}; removed"); f.Done = true; }
         }
         foreach (var f in Flights.Where(f => f.Done && f.Spot is not null)) f.Spot = null;
@@ -1886,8 +1894,10 @@ public sealed partial class TrafficWorld
         if (!double.IsNaN(lo) && !double.IsNaN(hi))
         {
             f.BandN++;
-            if (f.AltFt > hi + 20) { f.BandHigh++; f.BandWorstFt = Math.Max(f.BandWorstFt, f.AltFt - hi); }
-            else if (f.AltFt < lo - 20) { f.BandLow++; f.BandWorstFt = Math.Max(f.BandWorstFt, lo - f.AltFt); }
+            // ±100 ft on a level stretch (a band narrower than 300 ft: altitude-hold wobble isn't a miss), else 20 ft.
+            var slack = hi - lo < 300 ? 100 : 20;
+            if (f.AltFt > hi + slack) { f.BandHigh++; f.BandWorstFt = Math.Max(f.BandWorstFt, f.AltFt - hi); }
+            else if (f.AltFt < lo - slack) { f.BandLow++; f.BandWorstFt = Math.Max(f.BandWorstFt, lo - f.AltFt); }
         }
         if (RealIasBand(rwy, toGo) is { } sb)
         {
@@ -1897,10 +1907,49 @@ public sealed partial class TrafficWorld
         }
     }
 
-    private static string BandReport(Flight f)
+    /// <summary>Where it got onto the glideslope: on the centreline, 3–15 nm out, at or above the glidepath height there
+    /// less 60 ft (user, 10 Dec: real arrivals capture it from just below, where they come from).</summary>
+    private void CaptureCheck(Flight f)
+    {
+        if (f.Kind != "arrival" || f.OnGround || f.Rwy is not { } r || !double.IsNaN(f.CaptureNm) || f.Test) return;
+        var along = -r.Along(f.Pos) / Geo2.MPerNm;
+        if (along is < 3 or > 15 || Math.Abs(r.Offset(f.Pos)) > 0.3 * Geo2.MPerNm || Math.Abs(Geo2.Diff(f.Heading, r.Heading)) > 15) return;
+        if (f.AltFt >= r.ElevationFt + 50 + 318 * along - 60) { f.CaptureNm = along; f.CaptureFt = f.AltFt; }
+    }
+
+    private readonly Dictionary<string, double> _realCapture = new();
+    /// <summary>The real arrivals' median distance out where they got onto the glideslope of this runway (NaN: too few).</summary>
+    private double RealCaptureNm(RunwayEnd r)
+    {
+        if (Learned is not { Samples.Count: > 0 } prof) return double.NaN;
+        if (_realCapture.TryGetValue(r.Ident, out var c)) return c;
+        var l = new List<double>();
+        foreach (var smp in prof.Samples)
+        {
+            if (smp.Kind != "arrival" || smp.Runway != r.Ident) continue;
+            foreach (var q in smp.Points)
+            {
+                if (q.Length < 3) continue;
+                var xy = Apt.Map.ToXY(q[0], q[1]);
+                var along = -r.Along(xy) / Geo2.MPerNm;
+                if (along is < 3 or > 15 || Math.Abs(r.Offset(xy)) > 0.3 * Geo2.MPerNm) continue;
+                if (q[2] >= r.ElevationFt + 50 + 318 * along - 60) { l.Add(along); break; }
+            }
+        }
+        l.Sort();
+        return _realCapture[r.Ident] = l.Count >= 10 ? l[l.Count / 2] : double.NaN;
+    }
+
+    private string BandReport(Flight f)
     {
         var parts = new List<string>();
+        if (!double.IsNaN(f.CaptureNm) && f.Rwy is { } cr)
+        {
+            var real = RealCaptureNm(cr);
+            parts.Add($"onto the glideslope {f.CaptureNm:0.0} nm out at {f.CaptureFt:N0} ft{(double.IsNaN(real) ? "" : $" (real arrivals: {real:0.0} nm, half of them)")}");
+        }
         if (f.BandN > 0) parts.Add($"height in the real middle half {f.BandN - f.BandHigh - f.BandLow} of {f.BandN} times{(f.BandHigh + f.BandLow > 0 ? $" ({f.BandHigh} above, {f.BandLow} below, at most {f.BandWorstFt:0} ft out)" : "")}");
+        if (f.RealBandNote.Length > 0) parts.Add("last plan's " + f.RealBandNote);
         if (f.SpdN > 0) parts.Add($"speed {f.SpdN - f.SpdFast - f.SpdSlow} of {f.SpdN}{(f.SpdFast + f.SpdSlow > 0 ? $" ({f.SpdFast} faster, {f.SpdSlow} slower)" : "")}");
         return parts.Count == 0 ? "" : "; against real arrivals: " + string.Join(", ", parts);
     }
@@ -4616,15 +4665,22 @@ public sealed partial class TrafficWorld
         var published = f.AltLimits.ToList();
         var nmR = Geo2.MPerNm;
         int ceilings = 0, floors = 0;
-        for (var sR = f.S; sR < f.ThrS - 8 * nmR; sR += 3 * nmR)
+        // Every mile, aimed at the real median (user, 10 Dec, BGR–ORD: limits 300 ft outside the middle half were ridden at
+        // their edges — 3,500 ft, the floor, was the commonest "too low" height — and checked only every 3 nm, late
+        // descents stayed 600–900 ft high from 40 to 23 nm out): no higher than the median + 100–150 ft (never above the
+        // middle half's top unless the band is narrower than that) and no lower than the middle half's bottom (or the
+        // median − 100 ft on a level stretch).
+        for (var sR = f.S; sR < f.ThrS - 8 * nmR; sR += 1 * nmR)
         {
             var at = f.Path.At(sR);
             var hi = RealAltAt(rwy, at.p, at.dir, "arrival", 0.75, 5);
             if (double.IsNaN(hi)) continue;
+            var md = RealAltAt(rwy, at.p, at.dir, "arrival", 0.5, 5);
             var lo = RealAltAt(rwy, at.p, at.dir, "arrival", 0.25, 10);
+            if (!double.IsNaN(lo)) lo = Math.Min(lo, md - 100);
             var left = (f.ThrS - sR) / nmR;
             if (published.Any(c => Math.Abs(c.S - sR) < 2 * nmR && (c.Max > 0 || c.Min > 0))) continue;   // a published one right there
-            var ceil = Math.Ceiling((hi + 300) / 100) * 100;
+            var ceil = Math.Ceiling(Math.Max(md + 100, Math.Min(hi, md + 150)) / 100) * 100;
             var radialNm = (at.p - rwy.Threshold).Length / nmR;
             var skipCeil = radialNm < 12 && ceil < ProfileLow(rwy, left) - 1500;
             if (!skipCeil)
@@ -4636,7 +4692,7 @@ public sealed partial class TrafficWorld
             }
             if (!double.IsNaN(lo))
             {
-                var floor = Math.Floor((lo - 300) / 100) * 100;
+                var floor = Math.Floor(lo / 100) * 100;
                 var capAhead = published.Where(c => c.S >= sR && c.Max > 0).Select(c => c.Max + (c.S - sR) / nmR * 300).DefaultIfEmpty(double.MaxValue).Min();
                 var reachable = rwy.ElevationFt + left * 300 - 500;
                 floor = Math.Min(floor, Math.Min(capAhead, reachable));
@@ -7107,13 +7163,20 @@ public sealed partial class TrafficWorld
         var nm = Geo2.MPerNm;
         var lead = new List<V2>();
         if (f.Pos.Length > 1) lead.Add(f.Pos);
-        if (entry is { } en) { lead.Add(en); lead.AddRange(via); }
+        // Put back on the real data in flight: from where it is (user, 10 Dec, BGR–ORD: UAL2426 re-planned 28 nm out went
+        // back to where it had joined its STAR, northeast, level at 6,714 ft for 20+ minutes).
+        if (entry is { } en && !(f.ConeFollow && f.Pos.Length > 1)) { lead.Add(en); lead.AddRange(via); }
         var cands = new List<ConeWay>();
+        // Never a way that takes it away from the airport (user, 10 Dec): no point more than 5 nm further from the runway
+        // than it is now (or than 40 nm, whichever is more).
+        var farLimit = Math.Max((f.Pos - rwy.Threshold).Length, 40 * nm) + 5 * nm;
+        var awayRefused = 0;
         void Add(List<AirPoint> star, int starOnly, string note, string appName, List<AirPoint> app, string kind, double joinNm)
         {
             var pts = lead.Concat(star.Select(p => p.P)).Concat(app.Select(p => p.P)).ToList();
             for (var i = pts.Count - 1; i > 0; i--) if ((pts[i] - pts[i - 1]).Length < 1) pts.RemoveAt(i);
             if (pts.Count == 0) return;
+            if (f.Pos.Length > 1 && !f.OnGround && pts.Any(q => (q - rwy.Threshold).Length > farLimit)) { awayRefused++; return; }
             var thrIndex = pts.Count;
             pts.Add(rwy.Threshold);
             if (pts.Count >= 3 && RouteProblem(pts, thrIndex, rwy) is not null) return;
@@ -7205,7 +7268,8 @@ public sealed partial class TrafficWorld
         if (f.ConeFollow || builtBest < 0.70)
         {
             var froms = new List<(List<AirPoint> star, V2 from, double hdg)>();
-            if (lead.Count > 0) froms.Add((new List<AirPoint>(), lead[^1], lead.Count > 1 ? (lead[^1] - lead[^2]).Bearing : f.Heading));
+            if (f.ConeFollow && f.Pos.Length > 1) froms.Add((new List<AirPoint>(), f.Pos, f.Heading));
+            else if (lead.Count > 0) froms.Add((new List<AirPoint>(), lead[^1], lead.Count > 1 ? (lead[^1] - lead[^2]).Bearing : f.Heading));
             if (!f.ConeFollow)
                 for (var k = 0; k < starPts.Count; k++)
                 {
@@ -7223,6 +7287,7 @@ public sealed partial class TrafficWorld
                 Add(st, stOff.Count, $" (the real-data path: where real arrivals to {rwy.Ident} fly{(builtBest < 0.70 && !f.ConeFollow ? $"; the built ways were only {builtBest:0%} inside" : "")})", lbl, inside, "vectors", double.NaN);
             }
         }
+        if (awayRefused > 0 && cands.Count == 0) Log($"{f.Callsign}: {awayRefused} way(s) in to {rwy.Ident} refused — they'd take it more than 5 nm further from the runway than it is");
         if (cands.Count == 0) return null;
         var best = cands.Max(c => c.Inside);
         if (builtBest < 0.70 && best >= 0.70 && cands.FirstOrDefault(c => c.Inside == best && c.Note.Contains("real-data path")) is { } rd)
@@ -7464,6 +7529,7 @@ public sealed partial class TrafficWorld
         if (f.KeepSpeedTo5 && d > 5) t = Math.Max(t, Math.Min(Math.Max(170, f.P.Vapp + 20), f.Ias + 1));
         // In trail on the same STAR, slowed for the one ahead.
         if (!double.IsNaN(f.TrailKt) && Time < f.TrailUntil && d > 20) t = Math.Min(t, f.TrailKt);
+        if (!double.IsNaN(f.BoostKt) && Time < f.BoostUntil && d > 20 && double.IsNaN(f.TrailKt) | Time >= f.TrailUntil) t = Math.Max(t, f.BoostKt);
         return Math.Max(t, f.P.Vapp);
     }
 
@@ -7779,7 +7845,8 @@ public sealed partial class TrafficWorld
 
     private bool OtherRunway(Flight f, double shortSec, string why)
     {
-        if (f.Rwy is not { } cur || f.Path is null || f.Test || f == UserArr || ArrRwys.Count < 2 || Time - f.RwySwitchAt < 300) return false;
+        // Not once it's in the landing sequence (user, 10 Dec, BGR–ORD: SKW6271 moved to 28C "128 s sooner" after being broken off 15 nm out).
+        if (f.Rwy is not { } cur || f.Path is null || f.Test || f == UserArr || f.InSeq || ArrRwys.Count < 2 || Time - f.RwySwitchAt < 300) return false;
         var nm = Geo2.MPerNm;
         var (p, dir, _) = f.Path.At(f.S);
         var dth = (f.ThrS - f.S) / nm;
@@ -8068,7 +8135,7 @@ public sealed partial class TrafficWorld
         // Not one already on a delay vector: the detour was given for its runway's plan, and a new runway throws it away
         // (offline rush, 20 Nov: DAL608 vectored 209 s for 27, moved to 27R 20 s later, the detour gone — the delay came
         // back close in as vectors, a break-off and a go-around).
-        bool Movable(Flight f) => f != UserArr && !f.Test && f.Phase == "arriving" && (f.ThrS - f.S) / nm >= (f.ReplanFree ? 25 : 40) && f.RwySwitches < 3 && (f.DetourSec <= 0 || f.ReplanFree);
+        bool Movable(Flight f) => f != UserArr && !f.Test && !f.InSeq && f.Phase == "arriving" && (f.ThrS - f.S) / nm >= (f.ReplanFree ? 25 : 40) && f.RwySwitches < 3 && (f.DetourSec <= 0 || f.ReplanFree);
         // The plan's timelines, per runway: the fixed ones booked first.
         var book = ArrRwys.ToDictionary(r => r.Runway, _ => new List<(double slot, Flight f)>());
         double Earliest(int r, double eta, Flight f)
@@ -8267,7 +8334,7 @@ public sealed partial class TrafficWorld
 
     private void BalanceRunway(Flight f)
     {
-        if (f.Rwy is not { } cur || f.Path is null || f.Phase != "arriving" || f.Test) return;
+        if (f.Rwy is not { } cur || f.Path is null || f.Phase != "arriving" || f.Test || f.InSeq) return;
         var dth = (f.ThrS - f.S) / Geo2.MPerNm;
         // When first sequenced, any runway with a slot 45 s sooner (the first choice is by STAR and a count of the queue,
         // not by time); after that, two minutes or more of delay and 90 s gained, at most every 10 minutes.
@@ -8524,72 +8591,55 @@ public sealed partial class TrafficWorld
         var meEta = me.EtaSec;
         if (double.IsNaN(meEta)) return;
         var du = me.ThrS / Geo2.MPerNm;
-        // The user's place is frozen once they're 35 minutes from landing (user, 10 Dec, KEWR: "number 18", then behind
-        // RPA3662, then ahead of it again — real metering freezes its order about 30–40 minutes out). An AI arrival ahead
-        // of the user then stays ahead: the user's number doesn't jump in front of it as the predictions wobble. Only the
-        // tie rule (within 2 minutes), a break-off or a go-around moves it behind, and those are logged with the reason.
-        if (meEta <= 2100)
-        {
-            foreach (var o in g)
-            {
-                if (o == me || o.Path is null || o.BehindUser || o.Rejoin || o.WentAround) { o.AheadOfUser = false; continue; }
-                if (o.OrderKey <= me.OrderKey) o.AheadOfUser = true;
-                else if (o.AheadOfUser)
-                {
-                    me.OrderKey = o.OrderKey + 0.5;
-                    if (_userHeldBehind.Add(o.Callsign)) Log($"{me.Callsign} (you): kept behind {o.Callsign} — the order is frozen 35 minutes out and it was ahead of you");
-                }
-            }
-        }
-        else foreach (var o in g) o.AheadOfUser = false;
+        // Like for like (user, 10 Dec, BGR–ORD: "DAL2513: now behind you — you're ahead of it (34 against 24 flying nm)",
+        // then "Number 1, nobody ahead" while DAL2513 landed ahead of him; the AI were placed by times with their planned
+        // delay, the user by his without): who is ahead of whom is decided by flying miles to go along the real lanes.
+        // More than 5 nm closer to the runway: ahead of the user — never put behind them, and the user's place is moved
+        // behind it if the times said otherwise (a contradiction, logged). More than 5 nm further out: behind. Within
+        // 5 nm and within 2 minutes at the runway: a tie, and a tie goes to the user (10 Dec, KEWR: RPA3662) — the AI
+        // goes behind. A decision holds at least a minute.
+        const double TieNm = 5;
         foreach (var o in g)
         {
             if (o == me || o.Path is null) continue;
             var d = (o.ThrS - o.S) / Geo2.MPerNm;
-            var own = o.EtaNominal - Time;   // when it would land with nothing in its way
+            var own = Math.Max(o.EtaNominal - Time, double.IsNaN(o.EtaSec) ? 0 : o.EtaSec);
+            var oFinal = d < 15 && o.Rwy is { } orw && Math.Abs(orw.Offset(o.Pos)) < 0.6 * Geo2.MPerNm && orw.Along(o.Pos) < 0;
             if (o.BehindUser)
             {
-                if (meEta - own > 180 || (d < du - 15 && d < 40) || o.Rejoin)
+                if (o.Rejoin || (Time - o.BehindUserAt > 60 && d < du - TieNm))
                 {
                     o.BehindUser = false; o.OrderKey = o.EtaNominal; o.BehindUserReleased = Time;
-                    Log($"{o.Callsign}: no longer kept behind {me.Callsign} (you) — {(meEta - own > 180 ? $"you're {(meEta - own) / 60:0.0} min later than it would land" : "it's well ahead of you now")}");
+                    Log($"{o.Callsign}: no longer kept behind {me.Callsign} (you) — {(o.Rejoin ? "coming back round" : $"it's {du - d:0} flying nm closer to the runway than you ({d:0} against {du:0})")}");
                 }
                 else if (o.OrderKey <= me.OrderKey) o.OrderKey = me.OrderKey + 1;
                 continue;
             }
-            if (o.OrderKey > me.OrderKey)
+            if (o.Rejoin || o.WentAround) continue;
+            var tie = Math.Abs(d - du) <= TieNm && Math.Abs(meEta - own) <= 120;
+            if (o.OrderKey <= me.OrderKey && !oFinal && Time - o.BehindUserReleased > 60 && (d > du + TieNm || tie))
             {
-                // Behind the user now: kept there from here on (the hysteresis), when the two are close in the order.
-                // (Not again for 10 minutes once let go — 25 Nov, KEWR: UAL2480 was let go and kept again every pass, 189
-                // times, the user's number flipping 6 ↔ 5.)
-                if (o.OrderKey - me.OrderKey < 300 && Time - o.BehindUserReleased > 600) o.BehindUser = true;
+                o.OrderKey = me.OrderKey + 1; o.BehindUser = true; o.BehindUserAt = Time; o.KeepSpeedTo5 = false;
+                Log($"{o.Callsign}: now behind {me.Callsign} (you) for {me.Rwy?.Ident} — {(tie ? "a tie: within 5 flying nm and 2 minutes of you at the runway" : "you're closer to the runway")} ({du:0} against {d:0} flying nm), it takes {Math.Max(0, meEta + ThresholdGapNeeded(me, o, forDepartures: false) - own):0} s");
                 continue;
             }
+            if (o.OrderKey > me.OrderKey && (d < du - TieNm || oFinal && d < du))
+            {
+                // The contradiction: the order had the user ahead of an aircraft with fewer flying miles to go.
+                me.OrderKey = o.OrderKey + 0.5;
+                if (_userHeldBehind.Add(o.Callsign + "|" + (int)(Time / 300)))
+                    Log($"{me.Callsign} (you): behind {o.Callsign} — it's {du - d:0} flying nm closer to the runway ({d:0} against {du:0}); the predicted times had you first (you {meEta:0} s, it {own:0} s), not acted on");
+                continue;
+            }
+            if (o.OrderKey > me.OrderKey && o.OrderKey - me.OrderKey < 300 && Time - o.BehindUserReleased > 600) { o.BehindUser = true; o.BehindUserAt = Time; }
         }
-        // The one directly ahead: abreast, or the user clearly ahead of it.
+        // The one directly ahead.
         var ahead = g.Where(o => o != me && !o.BehindUser && o.OrderKey <= me.OrderKey && o.Path is not null && !o.Rejoin && !o.WentAround)
             .OrderByDescending(o => o.OrderKey).FirstOrDefault();
         if (ahead is null) return;
         var da = (ahead.ThrS - ahead.S) / Geo2.MPerNm;
-        // When it would land: with the delay it already has (on a delay vector, slowed in a queue), not as if it had
-        // none (KATL, 25 Nov: DAL1816, number 28 on a 300 s delay vector, predicted to land 1.9 min after the user, still
-        // ahead of them — and the user told Mach .64 to get behind it).
         var ownA = Math.Max(ahead.EtaNominal - Time, double.IsNaN(ahead.EtaSec) ? 0 : ahead.EtaSec);
         var onFinal = da < 15 && ahead.Rwy is { } ar && Math.Abs(ar.Offset(ahead.Pos)) < 0.6 * Geo2.MPerNm && ar.Along(ahead.Pos) < 0;
-        // A tie goes to the user (user, 10 Dec, KEWR: RPA3662 and the user both 22 flying miles out, RPA3662 put ahead;
-        // they met turning onto the final 0.7 nm and 70 ft apart): an AI arrival that would land within 2 minutes of the
-        // user — either way — goes behind them, because only it can make the room (the user can't be told to). Not once
-        // it's established on the final well ahead (then it's simply ahead, and kept ahead below).
-        var lose = meEta + ThresholdGapNeeded(me, ahead, forDepartures: false) - ownA;
-        var tie = Math.Abs(meEta - ownA) <= 120 && !(onFinal && da < du - 3);
-        if ((tie || (meEta <= ownA + 30 && du <= da + 10)) && Time - ahead.BehindUserReleased > 120 && !onFinal)
-        {
-            ahead.OrderKey = me.OrderKey + 1;
-            ahead.BehindUser = true;
-            ahead.KeepSpeedTo5 = false;
-            Log($"{ahead.Callsign}: now behind {me.Callsign} (you) for {me.Rwy?.Ident} — {(meEta < ownA - 30 ? "you're ahead of it" : "a tie: within 2 minutes of you at the runway")} ({du:0} against {da:0} flying nm), it takes the {Math.Max(0, lose):0} s");
-            return;
-        }
         KeepAheadOfUser(me, ahead, da, du, ownA, g);
         if (onFinal || da < 25) return;
         if (ahead.Rwy is { } aRw && me.Rwy is { } mRw && aRw.Runway == mRw.Runway && Time - ahead.FanAt > 60 && Time - ahead.LastTrombone > 30)
@@ -8642,12 +8692,23 @@ public sealed partial class TrafficWorld
         }
         var closing = _userApart.TryGetValue(ahead.Id, out var was) && apartNm < was.nm - 0.05 && Time - was.t < 10;
         _userApart[ahead.Id] = (apartNm, Time);
-        var tooClose = (apartNm < 3 && vert < 1000 && closing) || (da is > 5 and < 14 && gapNow < need * 0.5);
-        if (tooClose && da > 4 && ahead.BreakOffs < 2 && Time - ahead.LastOrbit > 120)
+        // Never broken off because the user is fast (user, 10 Dec, BGR–ORD: SKW6271, 20 nm ahead of the user and 15 nm
+        // from the runway, broken off 17 s after the user was told to slow — "the aircraft behind slows, nobody pulls the
+        // one ahead off its final"): the user gets the speed notices. Only a real conflict breaks it off (within 3 nm and
+        // 1,000 ft and closing); far out (more than 25 nm to go) with half the gap or less, it's re-sequenced behind the
+        // user while there's room — normal metering.
+        var conflict = apartNm < 3 && vert < 1000 && closing;
+        if (conflict && da > 4 && ahead.BreakOffs < 2 && Time - ahead.LastOrbit > 120)
         {
-            BreakOff(ahead, $"too close ahead of {me.Callsign} (you): {apartNm:0.0} nm, {vert:0} ft, {Math.Max(0, gapNow):0} s ahead at the runway ({need:0} wanted)");
-            ahead.BehindUser = true;
+            BreakOff(ahead, $"too close ahead of {me.Callsign} (you): {apartNm:0.0} nm, {vert:0} ft and closing");
+            ahead.BehindUser = true; ahead.BehindUserAt = Time;
             ahead.OrderKey = me.OrderKey + 1;
+        }
+        else if (da > 25 && gapNow < need * 0.5 && Time - ahead.BehindUserReleased > 60)
+        {
+            ahead.BehindUser = true; ahead.BehindUserAt = Time; ahead.KeepSpeedTo5 = false;
+            ahead.OrderKey = me.OrderKey + 1;
+            Log($"{ahead.Callsign}: re-sequenced behind {me.Callsign} (you) while there's room ({da:0} flying nm out) — only {Math.Max(0, gapNow):0} s ahead of you at the runway, {need:0} wanted");
         }
     }
     private readonly Dictionary<string, (double nm, double t)> _userApart = new();
@@ -9046,9 +9107,9 @@ public sealed partial class TrafficWorld
             // Still on a runway in use, 25 nm or more out: planned again with the others on the new set — a runway just
             // opened takes its share (21 Nov, KATL: 09R and 10 opened at 15:23 behind a 30-deep queue for 08L, but those
             // on delay vectors kept 08L — 29 landed on 08L afterwards against 6 and 4). Its first plan again: free.
-            if (f.Kind == "arrival" && !f.OnGround && f.Phase == "arriving" && ArrRwys.Contains(f.Rwy) && (f.ThrS - f.S) / Geo2.MPerNm > 25 && f != UserArr && !f.Test)
+            if (f.Kind == "arrival" && !f.OnGround && f.Phase == "arriving" && ArrRwys.Contains(f.Rwy) && (f.ThrS - f.S) / Geo2.MPerNm > 25 && !f.InSeq && f != UserArr && !f.Test)
             { f.ReplanFree = true; f.Planned = false; replan++; }
-            if (f.Kind == "arrival" && !f.OnGround && f.Phase == "arriving" && !ArrRwys.Contains(f.Rwy) && (f.ThrS - f.S) / Geo2.MPerNm > 25 && f.Path is not null)
+            if (f.Kind == "arrival" && !f.OnGround && f.Phase == "arriving" && !ArrRwys.Contains(f.Rwy) && (f.ThrS - f.S) / Geo2.MPerNm > 25 && !f.InSeq && f.Path is not null)
             {
                 var plan = PlanArrival(f.Other, f.Type);
                 if (plan.Item1 is null) continue;
@@ -9080,7 +9141,7 @@ public sealed partial class TrafficWorld
                 }
             }
         }
-        Log($"Runway change at {Apt.Icao}: landing {string.Join(", ", ArrRwys.Select(e => e.Ident))}, departing {string.Join(", ", DepRwys.Select(e => e.Ident))} — {arr} arrival{(arr == 1 ? "" : "s")} and {dep} departure{(dep == 1 ? "" : "s")} given the new runways{(replan > 0 && ArrRwys.Count > 1 ? $", {replan} planned again across the runways now in use" : "")}; arrivals within 25 nm finish on their runway");
+        Log($"Runway change at {Apt.Icao}: landing {string.Join(", ", ArrRwys.Select(e => e.Ident))}, departing {string.Join(", ", DepRwys.Select(e => e.Ident))} — {arr} arrival{(arr == 1 ? "" : "s")} and {dep} departure{(dep == 1 ? "" : "s")} given the new runways{(replan > 0 && ArrRwys.Count > 1 ? $", {replan} planned again across the runways now in use" : "")}; arrivals in the landing sequence (40 nm / 8,000 ft) or within 25 nm keep their runway");
         // The planned changeover (plan, Phase 4): the last arrival to the old runways and the first to the new.
         var lastOld = Flights.Where(f => !f.Done && f.Kind == "arrival" && !f.OnGround && f.Rwy is not null && !ArrRwys.Contains(f.Rwy) && f != UserArr)
             .OrderByDescending(f => f.ThrS - f.S).FirstOrDefault();
@@ -9256,12 +9317,16 @@ public sealed partial class TrafficWorld
         return res.Values.Sum() >= 20 ? res : null;
     }
 
+    /// <summary>The last landings (runway number, callsign, type, time), for the user's own landing line.</summary>
+    internal readonly List<(int rwy, string cs, Flight f, double t)> RecentLandings = new();
     private void StartRollout(Flight f)
     {
         var rwy = f.Rwy!;
         f.OnGround = true;
         f.Vs = 0;
         f.SetPhase("landing roll", Time);
+        RecentLandings.Add((rwy.Runway, f.Callsign, f, Time));
+        if (RecentLandings.Count > 50) RecentLandings.RemoveAt(0);
         var tdAlong = rwy.Along(f.Pos);
         var v0 = f.Gs * Kt;
         var pts = new List<V2> { f.Pos };
@@ -10023,7 +10088,7 @@ public sealed partial class TrafficWorld
                         continue;
                     }
                 }
-                var level = Math.Floor((lead.AltFt - 1000) / 1000) * 1000;
+                var level = DirectionLevelBelow(lead.AltFt, under.Heading);
                 if (level < 11000) continue;
                 // Sent below a published window ahead by ATC: not the pilot's miss.
                 foreach (var c in under.AltLimits.Where(c => c.Min > level && c.S > under.S && c.S - under.S < 60 * nm)) under.FloorsCancelled.Add(c.S);
@@ -10037,6 +10102,19 @@ public sealed partial class TrafficWorld
     }
 
     private static bool tooCloseNow(double gapNm, double needNm) => gapNm < needNm - 0.5;
+
+    /// <summary>
+    /// The highest level at least 1,000 ft below <paramref name="aboveFt"/> that suits a course (user, 10 Dec: "odd
+    /// altitudes go east, even altitudes go west — if you descend only 1,000 ft, it's head on with opposite-direction
+    /// traffic"): eastbound (000–179°) odd thousands, westbound even — so 2,000 ft below same-direction traffic.
+    /// </summary>
+    internal static double DirectionLevelBelow(double aboveFt, double course)
+    {
+        var east = Geo2.Norm(course) < 180;
+        var level = Math.Floor((aboveFt - 1000) / 1000) * 1000;
+        while (level > 0 && ((int)Math.Round(level / 1000) % 2 == 1) != east) level -= 1000;
+        return level;
+    }
 
     /// <summary>
     /// A neighbouring field's arrival over the main airport's traffic (user, 13 Nov: MLB's arrivals on BITHO7 cross
@@ -10481,19 +10559,51 @@ public sealed partial class TrafficWorld
         // arrivals and the user apart (16 Nov: UAL12 on a 5 nm final was told to descend "early to 0 ft" below the user
         // climbing out at 1,211 ft).
         if (me.AltFt < 10000 || f.AltFt < 10000) return double.NaN;
-        if ((me.Pos - f.Pos).Length > 60 * Geo2.MPerNm || Math.Abs(f.AltFt - me.AltFt) >= 1000) return double.NaN;
-        if (f.AltFt < me.AltFt - 200) return double.NaN;   // already below and descending away
-        for (var t = 0.0; t <= 300; t += 15)
+        if ((me.Pos - f.Pos).Length > 60 * Geo2.MPerNm) return double.NaN;
+        // A level given is kept until it's reached (user, 10 Dec, BGR–ORD: UAL2426 sent down to 35,000 under the user
+        // lost it 425 ft below him — "already below" — and sat at 35,575 ft for 8 minutes, 6–7 nm away).
+        if (!double.IsNaN(f.UserCeiling) && f.AltFt > f.UserCeiling + 100) return f.UserCeiling;
+        if (Math.Abs(f.AltFt - me.AltFt) >= 1000) return double.NaN;
+        bool Meets(double k)
         {
-            var fp = f.Path.At(Math.Min(f.Path.Length, f.S + f.Gs * 0.5144 * t)).p;
-            if ((fp - Ahead(me, t)).Length < 6 * Geo2.MPerNm)
+            for (var t = 0.0; t <= 300; t += 15)
             {
-                var level = Math.Floor((me.AltFt - 1000) / 1000) * 1000;
-                if (f.UserCeiling != level) Log($"{f.Callsign}: descending early to {level:N0} ft below {me.Callsign} (you, {me.AltFt:N0} ft, {(me.Pos - f.Pos).Length / Geo2.MPerNm:0} nm)");
-                return level;
+                var fp = f.Path.At(Math.Min(f.Path.Length, f.S + f.Gs * k * 0.5144 * t)).p;
+                if ((fp - Ahead(me, t)).Length < 6 * Geo2.MPerNm) return true;
+            }
+            return false;
+        }
+        if (!Meets(1)) return double.NaN;
+        // Speed first (user, 10 Dec: "en route spacing can also be solved by speed control … speed the aircraft ahead as
+        // long as it doesn't cause conflict with traffic ahead of it, or slow the one behind"): behind the user, slowed
+        // 30 kt; ahead of them, sped up 20 kt when nobody is close ahead of it — if that keeps them 6 nm apart for 5
+        // minutes. Only then a lower level.
+        var behindUser = V2.Dot(f.Pos - me.Pos, V2.FromBearing(me.Track)) < 0;
+        if (behindUser)
+        {
+            var slower = Math.Max(f.P.Family == "turboprop" ? 200 : 240, f.Ias - 30);
+            if (slower < f.Ias - 5 && !Meets(slower / Math.Max(1, f.Ias)))
+            {
+                if (double.IsNaN(f.TrailKt) || Time > f.TrailUntil) Log($"{f.Callsign}: reduce speed to {slower:0} knots, in trail behind {me.Callsign} (you, {(me.Pos - f.Pos).Length / Geo2.MPerNm:0} nm)");
+                f.TrailKt = slower; f.TrailUntil = Time + 60;
+                return double.NaN;
             }
         }
-        return double.NaN;
+        else
+        {
+            var faster = Math.Min(f.Ias + 20, f.AltFt > 28000 ? 320 : f.AltFt > 10500 ? 340 : 250);
+            var clearAhead = !Flights.Any(o => o != f && !o.OnGround && !o.Done && o.Kind == "arrival" && Math.Abs(o.AltFt - f.AltFt) < 1500
+                && (o.Pos - f.Pos).Length < 15 * Geo2.MPerNm && V2.Dot(o.Pos - f.Pos, V2.FromBearing(f.Heading)) > 0);
+            if (faster > f.Ias + 5 && clearAhead && !Meets(faster / Math.Max(1, f.Ias)))
+            {
+                if (double.IsNaN(f.BoostKt) || Time > f.BoostUntil) Log($"{f.Callsign}: increase speed to {faster:0} knots, staying ahead of {me.Callsign} (you, {(me.Pos - f.Pos).Length / Geo2.MPerNm:0} nm)");
+                f.BoostKt = faster; f.BoostUntil = Time + 60;
+                return double.NaN;
+            }
+        }
+        var level = DirectionLevelBelow(me.AltFt, f.Heading);
+        if (f.UserCeiling != level) Log($"{f.Callsign}: descending early to {level:N0} ft below {me.Callsign} (you, {me.AltFt:N0} ft, {(me.Pos - f.Pos).Length / Geo2.MPerNm:0} nm) — a level for its direction");
+        return level;
     }
 
     private int _climbStops, _losCount, _releases, _heldAtTop, _descentStops, _losBetween;
@@ -10633,7 +10743,9 @@ public sealed partial class TrafficWorld
             foreach (var o in Flights)
             {
                 if (o.Done || o.OnGround || o.Phase is "flare" or "landing roll" || o.Test) continue;
-                if ((o.Pos - up0).Length >= 3 * Geo2.MPerNm || Math.Abs(o.AltFt - UserAltFt) >= 1000) continue;
+                // 5 nm en route (above 18,000 ft or more than 40 nm from the field), 3 nm in the terminal area.
+                var latNm = UserAltFt > 18000 || o.AltFt > 18000 || up0.Length > 40 * Geo2.MPerNm ? 5 : 3;
+                if ((o.Pos - up0).Length >= latNm * Geo2.MPerNm || Math.Abs(o.AltFt - UserAltFt) >= 1000) continue;
                 if (o.Rwy is { } orw && orw.Runway == UserArr?.Rwy?.Runway && (o.ThrS - o.S) / Geo2.MPerNm < 1) continue;
                 var key = (o.Callsign, "you");
                 if (_losSeen.TryGetValue(key, out var at0) && Time - at0 < 120) continue;

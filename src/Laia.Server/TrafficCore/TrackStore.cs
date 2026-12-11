@@ -4,7 +4,7 @@ namespace Laia.Server.TrafficCore;
 
 /// <summary>
 /// Saved real tracks (LAIA Collector, 15 Nov): one day of an airport's nearby airline tracks as compact JSON —
-/// [[[t, lat, lon, alt|null, track], …], …], one inner list per aircraft — and which way that day's landings faced.
+/// [[[t, lat, lon, alt|null, track, gps height|null], …], …] (the GPS height since 10 Dec), one inner list per aircraft — and which way that day's landings faced.
 /// Shared by the collector on the NAS (which writes them) and LAIA Server (which learns from them).
 /// </summary>
 public static class TrackStore
@@ -31,6 +31,7 @@ public static class TrackStore
             w.WriteNumberValue(Math.Round(p.Lon, 5));
             if (p.AltFt is { } a) w.WriteNumberValue(Math.Round(a)); else w.WriteNullValue();
             w.WriteNumberValue(Math.Round(p.Track));
+            if (p.GeomFt is { } g) w.WriteNumberValue(Math.Round(g)); else w.WriteNullValue();   // GPS height (10 Dec), null if none
             w.WriteEndArray();
         }
         w.WriteEndArray();
@@ -48,7 +49,8 @@ public static class TrackStore
             {
                 if (p.GetArrayLength() < 5) continue;
                 double? alt = p[3].ValueKind == JsonValueKind.Number ? p[3].GetDouble() : null;
-                pts.Add(new TrackPoint(p[0].GetDouble(), p[1].GetDouble(), p[2].GetDouble(), alt, p[4].GetDouble()));
+                double? geom = p.GetArrayLength() >= 6 && p[5].ValueKind == JsonValueKind.Number ? p[5].GetDouble() : null;
+                pts.Add(new TrackPoint(p[0].GetDouble(), p[1].GetDouble(), p[2].GetDouble(), alt, p[4].GetDouble(), geom));
             }
             if (pts.Count >= 5) res.Add(pts);
         }
