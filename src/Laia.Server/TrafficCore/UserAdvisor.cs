@@ -729,7 +729,7 @@ public sealed partial class TrafficWorld
                 // second level, half that descending. The largest one that keeps the spacing; else the slowest that's
                 // realistic ("as slow as it's worth going").
                 var iasNow = Math.Max(120, UserGs + WindAt(UserAltFt).Headwind(UserTrack)) / Wind.Tas(1, UserAltFt);
-                var floor = UserAltFt > 10500 ? 250 : toGoNm > 20 ? 210 : toGoNm > 12 ? 180 : 170;
+                double floor = UserAltFt > 10500 ? 250 : toGoNm > 20 ? 210 : toGoNm > 12 ? 180 : 170;
                 floor = Math.Max(floor, Math.Round((me.P.Vapp + 25) / 10) * 10);
                 var rate = UserVs < -500 ? 0.5 : 1.0;
                 var slowNm = Math.Max(0, toGoNm - 8);   // inside 8 nm the approach speeds are flown anyway
