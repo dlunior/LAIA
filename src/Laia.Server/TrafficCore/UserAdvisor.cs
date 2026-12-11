@@ -140,7 +140,7 @@ public sealed partial class TrafficWorld
                     var wpts = new List<V2> { u };
                     if (pre > 0) wpts.Add(from);
                     wpts.AddRange(way); wpts.Add(thr);
-                    _userWay = wpts;
+                    _userWayPts = wpts;
                 }
             }
         }
@@ -263,12 +263,12 @@ public sealed partial class TrafficWorld
         double len = 0;
         for (var i = 1; i < pts.Count; i++) len += (pts[i] - pts[i - 1]).Length;
         len += (pts[^1] - r.Threshold).Length;
-        _userWay = pts.Concat(new[] { r.Threshold }).ToList();
+        _userWayPts = pts.Concat(new[] { r.Threshold }).ToList();
         return len / nm;
     }
 
     /// <summary>The user's predicted way in as points from where they are (the last one worked out).</summary>
-    private List<V2> _userWay = new();
+    private List<V2> _userWayPts = new();
 
     /// <summary>
     /// The aircraft the user is really following before the landing sequence (user, 10 Dec: "should always reference
@@ -280,9 +280,9 @@ public sealed partial class TrafficWorld
     /// </summary>
     private (string cs, string type, double nm, bool merging, double vert)? RouteLeader()
     {
-        if (UserPos is not { } u || _userWay.Count < 2) return null;
+        if (UserPos is not { } u || _userWayPts.Count < 2) return null;
         var nm = Geo2.MPerNm;
-        var way = _userWay;
+        var way = _userWayPts;
         var cum = new double[way.Count];
         for (var i = 1; i < way.Count; i++) cum[i] = cum[i - 1] + (way[i] - way[i - 1]).Length;
         (double s, double off, double dir) Project(V2 p)
