@@ -5,6 +5,22 @@ whenever a decision is made or a step is finished. Last updated: 9 November 2026
 
 ---
 
+## The guiding principle: ADS-B solutioning
+
+(User, 10 Dec 2026: "we need to use the ADSB data as the core fix to most issues"; 12 Dec: "the ADSB solutioning is the
+guiding principle for this project".)
+
+1. **Hard rules frame everything:** separation, FAA 7110.65 / FAR / AIM, published restrictions, and what an airliner
+   can actually fly.
+2. **Inside them, the real ADS-B data decides:** where traffic goes, how high and how fast, runways, joins, departures,
+   cadence, neighbours, go-arounds and routes — by where *most* real traffic flies (the travelled lanes, the middle
+   of the real heights and speeds), not the extremes.
+3. **LAIA's own rules are only a fallback** where the real data is thin, and every use of one is logged.
+4. **Every review compares against the real data**, and the first question for every fix is: *what does the real data
+   show?*
+
+---
+
 ## 1. What LAIA is
 
 LAIA gives Microsoft Flight Simulator 2024 realistic AI traffic and, later, AI air traffic control. The heavy
