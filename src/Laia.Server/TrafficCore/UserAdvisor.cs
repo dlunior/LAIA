@@ -162,7 +162,7 @@ public sealed partial class TrafficWorld
                     seg *= hi; nxt = cur + (nxt - cur) * hi; entry = nxt;
                 }
                 var alt = rt.Alt[Math.Min(i, n - 1)];
-                var gs = rt.Gs[Math.Min(i, n - 1)] > 100 ? rt.Gs[Math.Min(i, n - 1)] : 300;
+                double gs = rt.Gs[Math.Min(i, n - 1)] > 100 ? rt.Gs[Math.Min(i, n - 1)] : 300;
                 // At cruise, the user's own groundspeed (theirs differs from the real median in the wind they have).
                 if (alt > 25000 && UserAltFt > 25000 && UserGs > 200) gs = UserGs;
                 nmTo += seg / nmM; sec += seg / nmM / gs * 3600;
@@ -489,7 +489,7 @@ public sealed partial class TrafficWorld
     }
     private string? _leaderCs;
     private List<(string cs, string type, double vert, V2 p)> _closeMerging = new();
-    private readonly Dictionary<string, double> _mergeCalled = new();
+    private readonly Dictionary<string, (double at, string text)> _mergeCalled = new();
 
     private readonly Dictionary<string, (double at, (V2 at, List<V2> way)? res)> _userWay = new();
 
