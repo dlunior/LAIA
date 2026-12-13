@@ -4191,6 +4191,29 @@ public sealed partial class TrafficWorld
         return null;
     }
 
+    /// <summary>The planned check against the user alone, along a way not yet flown (points from where it is).</summary>
+    private string? PlannedMeetUser(Flight f, List<V2> pts, double seconds = 240)
+    {
+        if (f == UserArr || UserPos is not { } up || UserOnGround || pts.Count < 2) return null;
+        var nm = Geo2.MPerNm;
+        if ((up - f.Pos).Length > 40 * nm) return null;
+        var cum = new double[pts.Count];
+        for (var i = 1; i < pts.Count; i++) cum[i] = cum[i - 1] + (pts[i] - pts[i - 1]).Length;
+        var gs = Math.Max(140, f.Gs);
+        for (var t = 15.0; t <= seconds; t += 15)
+        {
+            var d = gs * Kt * t;
+            V2 pf;
+            if (d >= cum[^1]) pf = pts[^1];
+            else { var i = Array.BinarySearch(cum, d); if (i < 0) i = ~i; i = Math.Clamp(i, 1, cum.Length - 1); var seg = cum[i] - cum[i - 1]; pf = seg < 1 ? pts[i] : pts[i - 1] + (pts[i] - pts[i - 1]) * ((d - cum[i - 1]) / seg); }
+            var zf = Math.Max(Apt.ElevationFt, f.AltFt + Math.Clamp(f.Vs, -3000, 3000) * t / 60);
+            var pu = UserAlong(UserGs * Kt * t);
+            var zu = Math.Max(Apt.ElevationFt, UserAltFt + Math.Clamp(UserVs, -3000, 3000) * Math.Min(t, 120) / 60);
+            if ((pf - pu).Length < 3 * nm && Math.Abs(zf - zu) < 1000) return $"{(UserCallsign.Length > 0 ? UserCallsign : "your aircraft")} (you) in {t / 60:0.0} min";
+        }
+        return null;
+    }
+
     /// <summary>Where the user will be this far (m) along their predicted way (the real way worked out for them), or
     /// straight ahead on their track when there's none.</summary>
     private V2 UserAlong(double d)
@@ -9172,8 +9195,8 @@ public sealed partial class TrafficWorld
         for (var i = j + 1; i < path.Points.Count; i++) after.Add(path.Points[i]);
         var (pts, added, dropped) = WithTurn(p, dir, after, f.Ias, f.AltFt);
         if (dropped > 0) return false;   // the dogleg's corner is inside the turn: not a vector it can fly
-        // Checked against the traffic around — the user included — before it's given (13 Dec).
-        if (PlannedMeet(f, pts) is { } vm)
+        // Checked against where the user will be before it's given (13 Dec: QXE2016's dogleg put it 2.5 nm behind him).
+        if (PlannedMeetUser(f, pts) is { } vm)
         {
             if (f.RefusedNote != "vmeet") { f.RefusedNote = "vmeet"; Log($"{f.Callsign}: vectors held ({why}) — the dogleg would meet {vm}"); }
             return false;
