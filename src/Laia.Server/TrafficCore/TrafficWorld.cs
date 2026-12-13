@@ -8232,7 +8232,9 @@ public sealed partial class TrafficWorld
         var outNm = -rwy.Along(p) / Geo2.MPerNm;
         // Its turns at the speed it's flying, not less (2 Dec, CI: DAL515's turn round drawn for 200 kt, flown faster, a
         // mile wide).
-        var kB = Math.Max(200, f.Ias);
+        // And at least 230 kt (13 Dec, CI: SWA1366 broken off at 170 kt flew its circuit faster than the 200 kt its turns
+        // were drawn for, and a mile wide of the base turn — 20 nm out it flies up to 250).
+        var kB = Math.Max(230, f.Ias);
         // Back into the first gap big enough (user, 8 Dec: "option A" — KBOS: UAL1598, broken off, was brought back just
         // 29 s ahead of DAL2570, which then had to break off too): the circuit's base pushed out 0, 3, 6 … 15 nm further
         // until it lands where the runway's timeline has room for it; failing that, the widest.
