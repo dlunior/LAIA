@@ -16,6 +16,9 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
     public sealed record Airport(string Icao, double Lat, double Lon, double ElevFt);
 
     private List<Airport> _airports = new();
+    private Dictionary<string, Airport> _byIcao => _byIcaoFor == _airports ? _byIcaoCache : (_byIcaoCache = (_byIcaoFor = _airports).GroupBy(a => a.Icao, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase));
+    private Dictionary<string, Airport> _byIcaoCache = new(StringComparer.OrdinalIgnoreCase);
+    private List<Airport>? _byIcaoFor;
     public string Now { get; private set; } = "starting";
     public string? Last { get; private set; }
     public int AirportCount => _airports.Count;
@@ -56,13 +59,15 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
                     await CollectDay(http, backP[i], i + 1, backP.Count, ct, pathsOnly: true);
                 // The GPS heights (user, 10 Dec: real heights on the local altimeter, not pressure altitude): the newest 14
                 // days stored without them are read again in full (newest first) — several hours, once.
-                var withGeom = db.GeomDays();
-                var backG = (await Releases(http, opt.FirstDays, ct)).Where(r => db.Days().Contains(r.Day) && !withGeom.Contains(r.Day))
+                // …and each departure's first 100 nm with its destination (12 Dec): days without them are read again too.
+                var withGeom = db.GeomDays(); var withDeps = db.DepartureDays();
+                var backG = (await Releases(http, opt.FirstDays, ct)).Where(r => db.Days().Contains(r.Day) && (!withGeom.Contains(r.Day) || !withDeps.Contains(r.Day)))
                     .OrderByDescending(r => r.Day, StringComparer.Ordinal).Take(14).ToList();
-                if (backG.Count > 0) log.LogInformation("{n} day(s) to read again for their GPS heights: {days}", backG.Count, string.Join(", ", backG.Select(t => t.Day)));
+                if (backG.Count > 0) log.LogInformation("{n} day(s) to read again for their GPS heights and departures to 100 nm: {days}", backG.Count, string.Join(", ", backG.Select(t => t.Day)));
                 for (var i = 0; i < backG.Count && !ct.IsCancellationRequested; i++)
                     await CollectDay(http, backG[i], i + 1, backG.Count, ct);
                 db.PrunePaths(PathDays + 2);
+                db.PruneDepartures(16);
                 if (!ct.IsCancellationRequested) BuildPairs();
                 await CatchUpNewAirports(http, ct);
             }
@@ -267,6 +272,7 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
         }
         var maxAlt = (apts.Count == 0 ? 0 : apts.Max(a => a.ElevFt)) + TrackStore.AboveFt;
         var outs = new Dictionary<string, Out>();
+        var depOuts = new Dictionary<string, Out>();
         long aircraft = 0, kept = 0;
         // The day's real flights: each aircraft's take-offs and landings at the airports watched (TraceLegs).
         var legMs = new MemoryStream();
@@ -300,7 +306,28 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
                 List<TrackPoint>? pts;
                 try { pts = AdsbTrace.Parse(bytes, passengerJetsOnly: true); } catch { continue; }
                 if (pts is null || pts.Count < 5) continue;
-                if (only is null) try { foreach (var lg in TraceLegs.Extract(bytes, Near, legsOnly ? null : paths)) { TraceLegs.Write(legW, lg); legCount++; } } catch { }
+                var legsHere = new List<TraceLegs.Leg>();
+                if (only is null) try { foreach (var lg in TraceLegs.Extract(bytes, Near, legsOnly ? null : paths)) { TraceLegs.Write(legW, lg); legCount++; legsHere.Add(lg); } } catch { }
+                // Each departure's first 100 nm with where it went (user, 12 Dec: "look at the airport pair … it only needs
+                // the first 100 miles or so"): from its take-off until it's first 100 nm out, at any height.
+                if (!legsOnly && !pathsOnly)
+                    foreach (var lg in legsHere)
+                    {
+                        if (lg.Dep.Length == 0 || !_byIcao.TryGetValue(lg.Dep, out var da) || double.IsNaN(lg.DepT)) continue;
+                        var dp = new List<TrackPoint>();
+                        foreach (var p in pts)
+                        {
+                            if (p.T < lg.DepT - 60) continue;
+                            if (!double.IsNaN(lg.ArrT) && lg.ArrT > 0 && p.T > lg.ArrT) break;
+                            if (Geo2.DistanceNm(da.Lat, da.Lon, p.Lat, p.Lon) > TrackStore.DepartureNm) break;
+                            dp.Add(p);
+                        }
+                        if (dp.Count < 10) continue;
+                        if (!depOuts.TryGetValue(da.Icao, out var dout)) depOuts[da.Icao] = dout = new Out();
+                        TrackStore.WriteDeparture(dout.W, lg.Arr, dp);
+                        if (dout.W.BytesPending > 1 << 16) dout.W.Flush();
+                        dout.Tracks++;
+                    }
                 if (legW.BytesPending > 1 << 16) legW.Flush();
                 if (pathsOnly) { Now = $"reading {rl.Day} again for its flight paths (day {n} of {of}): {paths.Count:N0} paths"; continue; }
                 if (legsOnly) { Now = $"reading {rl.Day} again for its flights (day {n} of {of}): {legCount:N0} flights"; continue; }
@@ -350,6 +377,8 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
             if (legsOnly) return;
             var rows = outs.Select(kv => new TrackDb.Row(kv.Key, kv.Value.Tracks, kv.Value.Landings, kv.Value.Finish())).ToList();
             var secs = (DateTime.UtcNow - started).TotalSeconds;
+            db.SaveDeparturesDay(rl.Day, depOuts.Select(kv => new TrackDb.Row(kv.Key, kv.Value.Tracks, new Dictionary<int, int>(), kv.Value.Finish())).ToList());
+            log.LogInformation("Departures on {day}: {n:N0} kept to 100 nm with where they went, at {a} airports", rl.Day, depOuts.Values.Sum(o => o.Tracks), depOuts.Count);
             db.SaveDay(rl.Day, rows, aircraft, secs);
             var mb = rows.Sum(r => r.Data.Length) / 1e6;
             Last = $"{rl.Day}: {aircraft:N0} aircraft read, {kept:N0} tracks kept at {rows.Count} airports, {mb:N0} MB, took {secs / 60:0} min";
@@ -358,6 +387,7 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
         finally
         {
             foreach (var o in outs.Values) { try { o.Dispose(); } catch { } }
+            foreach (var o in depOuts.Values) { try { o.Dispose(); } catch { } }
         }
     }
 

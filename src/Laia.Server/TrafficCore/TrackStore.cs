@@ -57,6 +57,46 @@ public static class TrackStore
         return res;
     }
 
+    /// <summary>How far out a departure is kept with its destination (user, 12 Dec: "it only needs the first 100 miles or so").</summary>
+    public const double DepartureNm = 100;
+
+    /// <summary>
+    /// A real departure's first 100 nm with where it was going (user, 12 Dec, KORD 22L: real departures chosen by where
+    /// their 45-nm tracks ended sent east-bound flights north-north-west — "look at the airport pair"): from the take-off
+    /// until it's first 100 nm from the field, every point at any height. Written as {"to": ICAO or "", "p": [points as
+    /// in <see cref="Write"/>]}.
+    /// </summary>
+    public static void WriteDeparture(Utf8JsonWriter w, string to, IReadOnlyList<TrackPoint> pts)
+    {
+        w.WriteStartObject();
+        w.WriteString("to", to);
+        w.WritePropertyName("p");
+        Write(w, pts);
+        w.WriteEndObject();
+    }
+
+    /// <summary>A day's departures as written by <see cref="WriteDeparture"/> (an array of them).</summary>
+    public static List<(string to, IReadOnlyList<TrackPoint> pts)> ReadDepartures(byte[] json)
+    {
+        var res = new List<(string, IReadOnlyList<TrackPoint>)>();
+        using var doc = JsonDocument.Parse(json);
+        foreach (var d in doc.RootElement.EnumerateArray())
+        {
+            var to = d.TryGetProperty("to", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "";
+            if (!d.TryGetProperty("p", out var p) || p.ValueKind != JsonValueKind.Array) continue;
+            var pts = new List<TrackPoint>();
+            foreach (var q in p.EnumerateArray())
+            {
+                if (q.GetArrayLength() < 5) continue;
+                double? alt = q[3].ValueKind == JsonValueKind.Number ? q[3].GetDouble() : null;
+                double? geom = q.GetArrayLength() >= 6 && q[5].ValueKind == JsonValueKind.Number ? q[5].GetDouble() : null;
+                pts.Add(new TrackPoint(q[0].GetDouble(), q[1].GetDouble(), q[2].GetDouble(), alt, q[4].GetDouble(), geom));
+            }
+            if (pts.Count >= 5) res.Add((to, pts));
+        }
+        return res;
+    }
+
     /// <summary>
     /// Adds this track's landings to the day's count by direction (true track on final, to the nearest 10°): points 1–6 nm
     /// out, 200–1,500 ft above the field, flying at the airport and coming down. Each approach is counted once — a track

@@ -34,11 +34,69 @@ public sealed class TrackDb
             CREATE TABLE IF NOT EXISTS paths(day TEXT PRIMARY KEY, flights INTEGER NOT NULL, data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS pairs(id INTEGER PRIMARY KEY, built_utc TEXT NOT NULL, routes INTEGER NOT NULL, days TEXT NOT NULL, data BLOB NOT NULL);
             CREATE TABLE IF NOT EXISTS geom_days(day TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS deps(day TEXT NOT NULL, icao TEXT NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(day, icao));
+            CREATE TABLE IF NOT EXISTS dep_days(day TEXT PRIMARY KEY);
             """);
     }
 
     private SqliteConnection Open() { var c = new SqliteConnection(_cs); c.Open(); return c; }
     private static void Exec(SqliteConnection c, string sql) { using var cmd = c.CreateCommand(); cmd.CommandText = sql; cmd.ExecuteNonQuery(); }
+
+    /// <summary>Saves a day's departures to 100 nm (with where they went) for each airport, replacing the day's.</summary>
+    public void SaveDeparturesDay(string day, List<Row> rows)
+    {
+        lock (_write)
+        {
+            using var c = Open();
+            using var tx = c.BeginTransaction();
+            using (var del = c.CreateCommand()) { del.Transaction = tx; del.CommandText = "DELETE FROM deps WHERE day = $d"; del.Parameters.AddWithValue("$d", day); del.ExecuteNonQuery(); }
+            foreach (var r in rows)
+            {
+                using var ins = c.CreateCommand();
+                ins.Transaction = tx;
+                ins.CommandText = "INSERT INTO deps(day, icao, n, data) VALUES($d, $i, $n, $x)";
+                ins.Parameters.AddWithValue("$d", day); ins.Parameters.AddWithValue("$i", r.Icao); ins.Parameters.AddWithValue("$n", r.Tracks); ins.Parameters.AddWithValue("$x", r.Data);
+                ins.ExecuteNonQuery();
+            }
+            using (var dd = c.CreateCommand()) { dd.Transaction = tx; dd.CommandText = "INSERT OR REPLACE INTO dep_days(day) VALUES($d)"; dd.Parameters.AddWithValue("$d", day); dd.ExecuteNonQuery(); }
+            tx.Commit();
+        }
+    }
+
+    /// <summary>One day's departures to 100 nm for an airport (gzipped JSON), or null.</summary>
+    public byte[]? Departures(string icao, string day)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT data FROM deps WHERE icao = $i AND day = $d";
+        cmd.Parameters.AddWithValue("$i", icao); cmd.Parameters.AddWithValue("$d", day);
+        return cmd.ExecuteScalar() as byte[];
+    }
+
+    /// <summary>The days whose departures to 100 nm are kept.</summary>
+    public HashSet<string> DepartureDays()
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT day FROM dep_days";
+        using var r = cmd.ExecuteReader();
+        var res = new HashSet<string>();
+        while (r.Read()) res.Add(r.GetString(0));
+        return res;
+    }
+
+    /// <summary>Keeps the newest <paramref name="keep"/> days of departures to 100 nm.</summary>
+    public void PruneDepartures(int keep)
+    {
+        lock (_write)
+        {
+            using var c = Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "DELETE FROM deps WHERE day NOT IN (SELECT day FROM dep_days ORDER BY day DESC LIMIT $k); DELETE FROM dep_days WHERE day NOT IN (SELECT day FROM dep_days ORDER BY day DESC LIMIT $k)";
+            cmd.Parameters.AddWithValue("$k", keep);
+            cmd.ExecuteNonQuery();
+        }
+    }
 
     /// <summary>The days whose tracks keep the GPS heights (collected since 10 Dec).</summary>
     public HashSet<string> GeomDays()
