@@ -8292,7 +8292,7 @@ public sealed partial class TrafficWorld
         var thrIndex = pts.Count;
         pts.Add(rwy.Threshold);
         pts.Add(rwy.FarEnd);
-        f.Path = AirPath(pts, i => i >= thrIndex ? 1 : 200, f.AltFt, from: f);
+        f.Path = AirPath(pts, i => i >= thrIndex ? 1 : kB, f.AltFt, from: f);   // its corners at the circuit's speed (13 Dec; was 200)
         f.ThrS = f.Path.PointS[thrIndex];
         f.S = 0;
         f.SpeedLimits.Clear();
