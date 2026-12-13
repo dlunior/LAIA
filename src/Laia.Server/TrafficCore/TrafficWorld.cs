@@ -11104,6 +11104,7 @@ public sealed partial class TrafficWorld
     {
         if (o.Kind != "arrival" || o.Path is null || o.Rwy is null || o.Phase is "go-around" || o == UserArr) return;
         var da = (o.ThrS - o.S) / Geo2.MPerNm;
+        if (da < 4 && o.Phase is "final" or "approach") return;   // landing: the runway rules own it
         var apart = (o.Pos - up).Length / Geo2.MPerNm;
         if (double.IsNaN(o.UserSepActAt) || Time - o.UserSepActAt > 240) o.UserSepSteps = 0;
         if (o.UserSepSteps == 0)

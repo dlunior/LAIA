@@ -634,7 +634,9 @@ Console.WriteLine("== The user landing 27 with LAIA's arrivals for the crossing 
         if (userThr < 0 || userPass < 0)
         {
             var left = -e27.Along(u) / nm;
-            var kt = left > 20 ? 230 : left > 6 ? 170 : left > 0 ? 135 : 120;
+            // The user's own approach speeds (user, 17 Nov — what LAIA's estimate of him assumes since the "learn how you
+            // fly" multiplier went, 13 Dec): 210 kt to a 10–12 mile final, 190 established, 170 from 7.5 to 5, then the approach.
+            var kt = left > 20 ? 230 : left > 11 ? 210 : left > 7.5 ? 190 : left > 5 ? 170 : left > 0 ? 135 : 120;
             u += e27.Dir * (kt * Geo2.MpsPerKt * 0.5);
             world.UserGs = kt; world.UserAltFt = Math.Max(apt.ElevationFt, Math.Min(6000, apt.ElevationFt + left * 318));
             if (userThr < 0 && e27.Along(u) >= 0) userThr = world.Time;

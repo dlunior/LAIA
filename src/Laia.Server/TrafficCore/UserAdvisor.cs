@@ -686,7 +686,13 @@ public sealed partial class TrafficWorld
         // straight measure; otherwise the real flights near the user; the old measures as logged fallbacks.
         var nmTrack = UserTrackNm(f.Rwy, u);
         double nmRaw = nmTrack, raw;
-        if (UserNmHow is "on the final" or "over the runway" || UserRealToGo(f.Rwy, u) is not { } real) raw = UserEtaSec(nmTrack);
+        if (UserNmHow == "over the runway") raw = UserEtaSec(nmTrack);
+        else if (UserNmHow == "on the final")
+        {
+            // On the final the miles are exact; the minutes still from the real arrivals there when there are enough.
+            raw = NearRealArrivals(f.Rwy, u, UserTrack) is { } rf && nmTrack > 2 ? rf.sec * nmTrack / Math.Max(0.5, rf.nm) : UserEtaSec(nmTrack);
+        }
+        else if (UserRealToGo(f.Rwy, u) is not { } real) raw = UserEtaSec(nmTrack);
         else { nmRaw = real.nm; raw = real.sec; UserNmHow = real.how; }
         // No jumps: a reading can move the miles only by about what could be flown since the last; more than 2 nm (or
         // 30 s) off that is eased in over a minute (and a near-zero drop or a big leap never lands at once).
