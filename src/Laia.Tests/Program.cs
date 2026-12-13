@@ -670,6 +670,7 @@ Console.WriteLine("== The user landing 27 with LAIA's arrivals for the crossing 
     }
     Check(userThr > 0 && thr.Count >= 2, $"you and LAIA's arrivals land ({thr.Count} on 36)");
     Check(bad.Count == 0, "none of LAIA's arrivals to 36 meets you at the intersection: each is through it before you reach the 27 threshold, or crosses its threshold after you're through");
+    if (ga > 0) foreach (var l in log.Where(l => (l.Contains("DAL2836") || l.Contains("(you)")) && !l.Contains("Notice to you") && !l.Contains("Performance")).Take(40)) Console.WriteLine("    DBG " + l);
     Check(ga == 0, $"it's done on the approach, not by go-arounds ({ga})");
 }
 
