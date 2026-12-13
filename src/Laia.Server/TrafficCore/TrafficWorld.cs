@@ -1108,7 +1108,9 @@ public sealed partial class TrafficWorld
             if (Crossing(me, oe) is null && !CloseParallel(me, oe)) continue;
             var user = o == UserArr;
             var od = (o.ThrS - o.S) / Geo2.MPerNm;
-            var tO = user ? (double.IsNaN(o.EtaSec) ? double.NaN : Time + o.EtaSec) : Time + EtaToThreshold(o, od);
+            // The user's time with 20 s more, for an approach LAIA can't predict as well (as behind the human on the same
+            // runway; 13 Dec: without the "learn how you fly" multiplier the estimate can be ~15 s early).
+            var tO = user ? (double.IsNaN(o.EtaSec) ? double.NaN : Time + o.EtaSec + 20) : Time + EtaToThreshold(o, od);
             if (double.IsNaN(tO)) continue;
             // Who lands first: the user always; between LAIA's own, whichever will be there first now — the plan sets
             // that order far out and speed flies it, but close in it's how they're really flying that counts (the offline
