@@ -383,6 +383,8 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
         }
     }
 
+    private const double AdoptNm = Laia.Server.TrafficCore.TrafficWorld.HandOffAdoptNm;
+
     public double? Adopt(string callsign, string dep, double lat, double lon, double weekMin, double altFt = double.NaN)
     {
         lock (_gate)
@@ -399,15 +401,19 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
                     var d = Geo2.DistanceNm(lat, lon, p.Lat, p.Lon);
                     if (d < bestD) { bestD = d; bestLag = lag; }
                 }
-                l.AdoptMin = bestD < 15 ? bestLag : keep;
-                if (bestD < 15)
+                // Up to AdoptNm off (user, 13 Dec, KSEA: DAL2635 climbed out south on the real HAROB6, its whole-sky
+                // flight's way was 26 nm west, the hand-off was refused — and the whole sky's own copy later took off
+                // from KSEA a second time): taken on from where it really is, the difference eased out over about a
+                // minute per nm (at most half an hour).
+                l.AdoptMin = bestD < AdoptNm ? bestLag : keep;
+                if (bestD < AdoptNm)
                 {
                     // Carried on from exactly where it was: the schedule's place then, and the difference eased out.
                     l.AdoptClock = double.NaN;
                     if (NetworkModel.At(l, weekMin) is { } p0)
                     {
                         l.AdoptDLat = lat - p0.Lat; l.AdoptDLon = lon - p0.Lon;
-                        l.AdoptBlendMin = Math.Clamp(bestD, 2, 15);
+                        l.AdoptBlendMin = Math.Clamp(bestD, 2, 30);
                         l.AdoptAlt = double.IsNaN(altFt) ? p0.AltFt : altFt;
                         l.AdoptClock = weekMin;
                     }

@@ -35,7 +35,8 @@ public sealed partial class TrafficWorld
 
     /// <summary>The user as a member of the arrival sequence (never drawn, never moved by LAIA), or null.</summary>
     public Flight? UserArr { get; private set; }
-    private double _userSlot = double.NaN, _userOffSince = double.NaN, _userSlotAt, _etaScale = 1;
+    private double _userSlot = double.NaN, _userOffSince = double.NaN, _userSlotAt;
+    private double _userNmSm = double.NaN, _userSecSm = double.NaN, _userNmAt = double.NegativeInfinity, _userJumpLogged = double.NegativeInfinity;
     private readonly List<(double t, double eta)> _etaSamples = new();
     private bool _userReplanned;
     private double _userSlotRaw, _userResAt = double.NegativeInfinity;
@@ -77,23 +78,156 @@ public sealed partial class TrafficWorld
         // On the final at any distance (21 Nov, KATL: the user established 20+ nm out on 08L's final was counted along
         // CHPPR1 and a real track — "number 13, between DAL348 and SAS929", DAL348 64 nm behind).
         if (along < 0 && along > -40 * Geo2.MPerNm && off < 1.0 * Geo2.MPerNm && Math.Abs(Geo2.Diff(UserTrack, r.Heading)) < 30)
-            return -along / Geo2.MPerNm;
+        { UserNmHow = "on the final"; return -along / Geo2.MPerNm; }
         // Over the runway, landing: there (27 Nov, KSFO: 10 s before touchdown the user's estimate went round a whole
         // new way in — "you're 8.6 min later than it would land").
         if (along >= 0 && along < r.LengthM && off < 0.5 * Geo2.MPerNm && Math.Abs(Geo2.Diff(UserTrack, r.Heading)) < 30)
-            return 0;
+        { UserNmHow = "over the runway"; return 0; }
         // As real traffic flies (user, 10 Dec, BGR–ORD: "LAIA should at least assume I'm going to stay within the ADS-B
         // cone" — counted along the filed STAR's legs and a guessed downwind, the user ~70 nm out was taken for ~165 nm and
         // put in line with RPA5611 160 nm out): the travelled lanes from where they are to the runway — the same real-data
         // path LAIA's arrivals fly — and, beyond 40 nm, straight to where those lanes begin on their side of the field.
-        var lane = UserLaneNm(r, u);
-        if (!double.IsNaN(lane)) { UserNmHow = "the real lanes from where you are"; return lane; }
+        // (Since 13 Dec these are fallbacks behind the real average: the filed STAR into the real way off it first, as
+        // agreed — "your SimBrief route and STAR into the real arrival routes" — then the real lanes.)
         var routed = UserRouteNm(r, u);
-        if (!double.IsNaN(routed)) { UserNmHow = "your filed STAR (no real lanes from where you are)"; return routed; }
-        UserNmHow = "straight to an 11-nm final (no real lanes or STAR)";
+        if (!double.IsNaN(routed)) { UserNmHow = "fallback: your filed STAR into the real way off it (too few real flights near you)"; return routed; }
+        var lane = UserLaneNm(r, u);
+        if (!double.IsNaN(lane)) { UserNmHow = "fallback: the real lanes from where you are (too few real flights near you, no STAR)"; return lane; }
+        UserNmHow = "last resort: straight to an 11-nm final (no real flights, lanes or STAR)";
         var join = r.Threshold - r.Dir * (11 * Geo2.MPerNm);
         return (u - join).Length / Geo2.MPerNm + 11;
     }
+
+    /// <summary>
+    /// The user's miles and minutes to go from the real average (user, 13 Dec, KORD–KSEA: "wouldn't ADS-B data give an
+    /// avg to go by?" — the user flies the live map's real tracks and STARs, so where real flights went from here is the
+    /// best guess of where they will): the median remaining flying miles and minutes to landing of the real flights that
+    /// passed near the user going the same way. Within 45 nm, the real arrivals to this runway (each one's nearest point
+    /// within 3 nm, heading within 60°; eight or more needed). Further out, the real routes into this airport that pass
+    /// within 15 nm going the same way (weighted by how many flew each): along the route to where it crosses 45 nm out,
+    /// then the real arrivals from there. Minutes at the real speeds, except at cruise, where the user's own groundspeed
+    /// counts. Null when there aren't enough.
+    /// </summary>
+    private (double nm, double sec, int n, string how)? UserRealToGo(RunwayEnd r, V2 u)
+    {
+        if (_userReal is { } c0 && c0.r == r && Time - c0.at < 5) return c0.v is null ? null : c0.v.Value with { sec = c0.v.Value.sec - (Time - c0.at), nm = Math.Max(0, c0.v.Value.nm - UserGs * (Time - c0.at) / 3600) };
+        var v = UserRealToGoNow(r, u);
+        _userReal = (r, Time, v);
+        return v;
+    }
+    private (RunwayEnd r, double at, (double nm, double sec, int n, string how)? v)? _userReal;
+
+    private (double nm, double sec, int n, string how)? UserRealToGoNow(RunwayEnd r, V2 u)
+    {
+        var nmM = Geo2.MPerNm;
+        var dNow = (u - r.Threshold).Length / nmM;
+        if (dNow <= 44)
+        {
+            if (NearRealArrivals(r, u, UserTrack) is { } near) return (near.nm, near.sec, near.n, $"the real average of {near.n} arrivals to {r.Ident} from near you");
+            return null;
+        }
+        // Beyond 45 nm: the real routes into this airport near the user, going the same way.
+        var cands = new List<(double nm, double sec, double w)>();
+        var flights = 0;
+        foreach (var rt in PairRoutes.Into(Apt.Icao))
+        {
+            var n = rt.Lat.Length;
+            if (n < 3) continue;
+            var pts = new V2[n];
+            for (var i = 0; i < n; i++) pts[i] = Apt.Map.ToXY(rt.Lat[i], rt.Lon[i]);
+            // Nearest point on the route to the user, on a leg heading within 45° of the user's track.
+            var bestD = double.MaxValue; var bi = -1; var bt = 0.0;
+            for (var i = 0; i + 1 < n; i++)
+            {
+                var a = pts[i]; var b = pts[i + 1]; var ab = b - a; var len2 = V2.Dot(ab, ab);
+                if (len2 < 1) continue;
+                if (Math.Abs(Geo2.Diff(ab.Bearing, UserTrack)) > 45) continue;
+                var t = Math.Clamp(V2.Dot(u - a, ab) / len2, 0, 1);
+                var dd = (a + ab * t - u).Length;
+                if (dd < bestD) { bestD = dd; bi = i; bt = t; }
+            }
+            if (bi < 0 || bestD > 15 * nmM) continue;
+            // Along the route from there to where it first comes within 45 nm of the runway.
+            double nmTo = 0, sec = 0; V2 cur = pts[bi] + (pts[bi + 1] - pts[bi]) * bt; var entry = (V2?)null;
+            for (var i = bi + 1; i < n; i++)
+            {
+                var nxt = pts[i];
+                var seg = (nxt - cur).Length;
+                var inside = (nxt - r.Threshold).Length / nmM <= 45;
+                if (inside)
+                {
+                    // Cut the leg where it crosses 45 nm.
+                    var lo = 0.0; var hi = 1.0;
+                    for (var k = 0; k < 20; k++) { var mid = (lo + hi) / 2; if (((cur + (nxt - cur) * mid) - r.Threshold).Length / nmM > 45) lo = mid; else hi = mid; }
+                    seg *= hi; nxt = cur + (nxt - cur) * hi; entry = nxt;
+                }
+                var alt = rt.Alt[Math.Min(i, n - 1)];
+                double gs = rt.Gs[Math.Min(i, n - 1)] > 100 ? rt.Gs[Math.Min(i, n - 1)] : 300;
+                // At cruise, the user's own groundspeed (theirs differs from the real median in the wind they have).
+                if (alt > 25000 && UserAltFt > 25000 && UserGs > 200) gs = UserGs;
+                nmTo += seg / nmM; sec += seg / nmM / gs * 3600;
+                cur = nxt;
+                if (inside) break;
+            }
+            if (entry is not { } e) continue;
+            if (NearRealArrivals(r, e, (r.Threshold - e).Bearing) is not { } rest) continue;
+            cands.Add((bestD / nmM + nmTo + rest.nm, sec + rest.sec, Math.Max(1, rt.Flights)));
+            flights += Math.Max(1, rt.Flights);
+        }
+        if (cands.Count == 0 || flights < 5) return null;
+        double WMedian(Func<(double nm, double sec, double w), double> sel)
+        {
+            var l = cands.OrderBy(sel).ToList(); var half = l.Sum(c => c.w) / 2; var acc = 0.0;
+            foreach (var c in l) { acc += c.w; if (acc >= half) return sel(c); }
+            return sel(l[^1]);
+        }
+        return (WMedian(c => c.nm), WMedian(c => c.sec), flights, $"the real average of {flights} flights on {cands.Count} real route(s) into {Apt.Icao} near you");
+    }
+
+    private readonly Dictionary<string, List<(double[][] pts, double[] cumNm)>> _realArrPts = new();
+    /// <summary>Real arrivals to this runway that passed within 3 nm of a point heading within 60° of a direction: the
+    /// median of their flying miles and seconds left to landing from there (eight or more needed).</summary>
+    private (double nm, double sec, int n)? NearRealArrivals(RunwayEnd r, V2 at, double dir)
+    {
+        if (Learned is not { Samples.Count: > 0 } prof) return null;
+        var key = r.Ident;
+        if (!_realArrPts.TryGetValue(key, out var list) || !ReferenceEquals(_realArrFor, prof))
+        {
+            if (!ReferenceEquals(_realArrFor, prof)) { _realArrPts.Clear(); _realArrFor = prof; }
+            list = new();
+            foreach (var smp in prof.Samples)
+            {
+                if (smp.Kind != "arrival" || smp.Runway != r.Ident || smp.Points.Count < 5 || smp.Points[0].Length < 4) continue;
+                var pts = smp.Points.ToArray();
+                var cum = new double[pts.Length];
+                for (var i = pts.Length - 2; i >= 0; i--) cum[i] = cum[i + 1] + Geo2.DistanceNm(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+                list.Add((pts, cum));
+            }
+            _realArrPts[key] = list;
+        }
+        var nms = new List<double>(); var secs = new List<double>();
+        var (la, lo) = Apt.Map.ToLatLon(at);
+        foreach (var (pts, cum) in list)
+        {
+            var best = double.MaxValue; var bi = -1;
+            for (var i = 0; i + 1 < pts.Length; i++)
+            {
+                var d = Geo2.DistanceNm(la, lo, pts[i][0], pts[i][1]);
+                if (d >= best) continue;
+                var brg = Geo2.BearingDeg(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+                if (Math.Abs(Geo2.Diff(brg, dir)) > 60) continue;
+                best = d; bi = i;
+            }
+            if (bi < 0 || best > 3) continue;
+            // From the point's own place, plus the little way from here to it.
+            nms.Add(cum[bi] + best * 0.5);
+            if (pts[bi][3] > 0) secs.Add(pts[bi][3]);
+        }
+        if (nms.Count < 8 || secs.Count < 8) return null;
+        nms.Sort(); secs.Sort();
+        return (nms[nms.Count / 2], secs[secs.Count / 2], nms.Count);
+    }
+    private object? _realArrFor;
 
     /// <summary>How the user's flying miles were worked out last (for the 30-second log line).</summary>
     public string UserNmHow = "";
@@ -210,7 +344,11 @@ public sealed partial class TrafficWorld
             {
                 var dmin = double.MaxValue;
                 for (var i = 1; i < sp.Count; i++) dmin = Math.Min(dmin, DistToSegment(u, sp[i - 1], sp[i]));
-                if (sp.Count >= 2 && dmin > 3 * nm) return double.NaN;
+                // Still short of the STAR, heading for its start (user, 13 Dec, KORD–KSEA: GLASR3 counted only once within
+                // 3 nm of it): straight to its first fix, then along it — the filed route from the start.
+                var shortOfIt = sp.Count >= 2 && (u - r.Threshold).Length > (sp[0] - r.Threshold).Length + 5 * nm
+                    && Math.Abs(Geo2.Diff(UserTrack, (sp[0] - u).Bearing)) < 60;
+                if (sp.Count >= 2 && dmin > 3 * nm && !shortOfIt) return double.NaN;
             }
             // Where real traffic leaves this STAR, and the way it flies on from there (21 Nov, KORD: the user on WYNDE3
             // counted along its legs past PAPPI that real arrivals never fly — "vectors after PAPPI", real tracks off it
@@ -298,15 +436,14 @@ public sealed partial class TrafficWorld
             }
             return (bs, bo, bd);
         }
-        (string, string, double, bool, double)? best = null; var bestNm = 80.0;
+        var all = new List<(string cs, string type, double nm, bool merging, double vert, V2 p)>();
         void Consider(string cs, string type, V2 p, double alt, double track, IReadOnlyList<V2>? theirWay, double theirS)
         {
             if ((p - u).Length > 80 * nm) return;
             var (sp, off, dir) = Project(p);
             if (off < 3 * nm && sp > 0.5 * nm && Math.Abs(Geo2.Diff(dir, track)) < 60)
             {
-                var ahead = sp / nm;
-                if (ahead < bestNm) { bestNm = ahead; best = (cs, type, ahead, false, alt - UserAltFt); }
+                all.Add((cs, type, sp / nm, false, alt - UserAltFt, p));
                 return;
             }
             // A merge: their own way comes within 2 nm of the user's ahead — how much sooner they're there.
@@ -320,21 +457,39 @@ public sealed partial class TrafficWorld
                 if (om < 2 * nm && sm > 1 * nm && Math.Abs(Geo2.Diff(dm, (theirWay[i] - theirWay[i - 1]).Bearing)) < 60)
                 {
                     var lead = (sm - (run - theirS)) / nm;   // > 0: they're there first by that many nm of the user's way
-                    if (lead > 0 && lead < bestNm) { bestNm = lead; best = (cs, type, lead, true, alt - UserAltFt); }
+                    all.Add((cs, type, lead, true, alt - UserAltFt, p));
                     return;
                 }
                 if (run - theirS > 120 * nm) return;
             }
         }
+        var behindYou = new HashSet<string>();
         foreach (var o in Flights)
         {
             if (o == UserArr || o.Done || o.OnGround || o.Kind != "arrival" || o.Path is null) continue;
+            if (o.BehindUser) behindYou.Add(o.Callsign);
             Consider(o.Callsign, o.Type, o.Pos, o.AltFt, o.Heading, o.Path.Points, o.S);
         }
         foreach (var o in Others)
             if (o.Phase is not ("parked" or "taxi" or "ground") && o.AltFt > 500) Consider(o.Callsign, o.Airport, o.Pos, o.AltFt, o.Track, null, 0);
-        return best is { } b ? (b.Item1, b.Item2, b.Item3, b.Item4, b.Item5) : null;
+        // Matching the landing order and steady (user, 13 Dec, KORD–KSEA: the notice swapped between ASA1593 and QXE2016
+        // every few seconds — QXE2016 "merging about 0 nm ahead of you", level with the user — and named QXE2016 the same
+        // second it was put behind the user): never one the order puts behind the user; only one clearly ahead (more than
+        // 5 nm — level with the user is merging traffic, given one traffic call instead); and once named, kept until it
+        // lands, leaves the user's way or the order changes.
+        const double TieNm = 5;
+        var ok = all.Where(c => !behindYou.Contains(c.cs) && c.nm > TieNm).ToList();
+        _closeMerging = all.Where(c => !behindYou.Contains(c.cs) && c.merging && Math.Abs(c.nm) <= TieNm).Select(c => (c.cs, c.type, c.vert, c.p)).ToList();
+        (string cs, string type, double nm, bool merging, double vert, V2 p)? pick = null;
+        if (_leaderCs is { } prev && ok.FirstOrDefault(c => c.cs == prev) is { cs: not null } keep) pick = keep;
+        else if (ok.Count > 0) pick = ok.MinBy(c => c.nm);
+        if (pick is not { } b) { _leaderCs = null; return null; }
+        if (_leaderCs != b.cs) { if (_leaderCs is not null) Log($"{UserArr?.Callsign ?? "you"} (you): traffic you follow now {b.cs} (was {_leaderCs})"); _leaderCs = b.cs; }
+        return (b.cs, b.type, b.nm, b.merging, b.vert);
     }
+    private string? _leaderCs;
+    private List<(string cs, string type, double vert, V2 p)> _closeMerging = new();
+    private readonly Dictionary<string, (double at, string text)> _mergeCalled = new();
 
     private readonly Dictionary<string, (double at, (V2 at, List<V2> way)? res)> _userWay = new();
 
@@ -499,9 +654,9 @@ public sealed partial class TrafficWorld
         }
         if (!UserArriving() || UserPos is not { } u)
         {
-            if (UserArr is not null) foreach (var o in Flights) o.BehindUser = false;
+            if (UserArr is not null) foreach (var o in Flights) { o.BehindUser = false; o.UserSideKnown = false; o.UserSwapSince = double.NaN; }
             _userInSeq = false;
-            UserArr = null; Sequence = null; _userSlot = double.NaN; _userEtaAbs = double.NaN; _etaScale = 1; _etaSamples.Clear(); _seqSig = ""; _userRwyChanges = 0; _userHoldLogged = false; return;
+            UserArr = null; Sequence = null; _userSlot = double.NaN; _userEtaAbs = double.NaN; _userNmSm = double.NaN; _etaSamples.Clear(); _seqSig = ""; _userRwyChanges = 0; _userHoldLogged = false; return;
         }
         var arrs = ArrRwys.Count > 0 ? ArrRwys : ArrRwy is null ? new List<RunwayEnd>() : new() { ArrRwy };
         if (arrs.Count == 0) return;
@@ -525,24 +680,43 @@ public sealed partial class TrafficWorld
         f.OnGround = false; f.Gear = false;
         f.Pos = u; f.AltFt = UserAltFt; f.Gs = UserGs; f.Ias = Math.Min(UserGs, 250); f.Heading = UserTrack;
         f.SetPhase("arriving", Time);
-        var nm = UserTrackNm(f.Rwy, u);
+        // Miles and minutes to go from the real average (13 Dec, KORD–KSEA: switching between the real lanes and "straight to
+        // an 11-nm final" moved the user's miles to go by ~30 nm at a time; a "learn how you fly" multiplier, fed by those
+        // jumps, hit its 1.4 limit and made 36.5 minutes 47.5 at the same 204 nm — it's gone). On the final, the
+        // straight measure; otherwise the real flights near the user; the old measures as logged fallbacks.
+        var nmTrack = UserTrackNm(f.Rwy, u);
+        double nmRaw = nmTrack, raw;
+        if (UserNmHow == "over the runway") raw = UserEtaSec(nmTrack);
+        else if (UserNmHow == "on the final")
+        {
+            // On the final the miles are exact; the minutes still from the real arrivals there when there are enough.
+            raw = NearRealArrivals(f.Rwy, u, UserTrack) is { } rf && nmTrack > 2 ? rf.sec * nmTrack / Math.Max(0.5, rf.nm) : UserEtaSec(nmTrack);
+        }
+        else if (UserRealToGo(f.Rwy, u) is not { } real) raw = UserEtaSec(nmTrack);
+        else { nmRaw = real.nm; raw = real.sec; UserNmHow = real.how; }
+        // No jumps: a reading can move the miles only by about what could be flown since the last; more than 2 nm (or
+        // 30 s) off that is eased in over a minute (and a near-zero drop or a big leap never lands at once).
+        var nm = nmRaw;
+        if (!double.IsNaN(_userNmSm) && Time - _userNmAt < 30)
+        {
+            var dt = Math.Max(0, Time - _userNmAt);
+            var expect = Math.Max(0, _userNmSm - Math.Max(UserGs, 0) * dt / 3600);
+            var dev = nmRaw - expect;
+            nm = Math.Abs(dev) <= 2 ? nmRaw : expect + dev * Math.Min(1, dt / 60);
+            var expSec = _userSecSm - dt;
+            var devS = raw - expSec;
+            raw = Math.Abs(devS) <= 30 ? raw : expSec + devS * Math.Min(1, dt / 60);
+            if (Math.Abs(dev) > 5 && Time - _userJumpLogged > 60)
+            {
+                _userJumpLogged = Time;
+                Log($"{f.Callsign} (you): a reading of {nmRaw:0} flying nm ({UserNmHow}) against {expect:0} expected — eased in over a minute, not taken at once");
+            }
+        }
+        nm = Math.Max(0, nm); raw = Math.Max(0, raw);
+        _userNmSm = nm; _userSecSm = raw; _userNmAt = Time;
         f.ThrS = nm * Geo2.MPerNm; f.S = 0;
         f.EtaAt = Time;
-        var raw = UserEtaSec(nm);
-        // Learn how the user actually flies (16 Nov, KAUS: the user flew in faster than the speeds assumed, caught up
-        // SWA581 from behind, and was only put ahead of it 4 nm apart — a loop and a 360 for SWA581): the estimate
-        // should come 1 s closer every second; if it comes closer faster (or slower), the rest of it is scaled by what
-        // the last two minutes showed (between 0.75 and 1.25), beyond 10 nm out.
-        _etaSamples.Add((Time, Time + raw));
-        _etaSamples.RemoveAll(x => Time - x.t > 120);
-        if (_etaSamples.Count >= 2 && Time - _etaSamples[0].t > 45)
-        {
-            var (t0, e0) = _etaSamples[0];
-            var rate = ((Time + raw) - e0) / (Time - t0);   // 0 when on the estimate; −0.2 when 20 % quicker
-            var k = Math.Clamp(1 / Math.Max(0.5, 1 - rate), 0.6, 1.4);
-            _etaScale += (k - _etaScale) * Math.Min(1, 0.05);
-        }
-        f.EtaSec = nm > 10 ? UserEtaSec(10) + (raw - UserEtaSec(10)) * _etaScale : raw;
+        f.EtaSec = raw;
         // A jump of more than 30 s in the user's landing time counts only once it has held for 10 s (22 Nov, KMSP: on
         // final, one reading put the user minutes later — behind SWA4367 — and its downwind was stretched 12 nm for it).
         var etaAbs = Time + f.EtaSec;
@@ -894,7 +1068,21 @@ public sealed partial class TrafficWorld
                     (sq.AheadWhere is null ? "" : $" — {sq.AheadCallsign} is at your {sq.AheadWhere}") +
                     (sq.SpeedAdvice is null ? "" : $". {char.ToUpper(sq.SpeedAdvice[0])}{sq.SpeedAdvice[1..]}"), sq.Replanned));
             }
-            Notices = list; LogNotices(); return;
+            // Merging traffic close by that isn't the one the user follows: one traffic call, shown a minute, never repeated.
+            foreach (var m in _closeMerging)
+            {
+                if (!_mergeCalled.TryGetValue(m.cs, out var mc))
+                {
+                    var rel = Geo2.Norm((m.p - u).Bearing - UserTrack);
+                    var clock = (int)Math.Round(rel / 30) % 12; if (clock == 0) clock = 12;
+                    var v = Math.Round(m.vert / 100) * 100;
+                    mc = (Time, $"Traffic: {m.cs} ({m.type}), {clock} o'clock, {Math.Round((m.p - u).Length / Geo2.MPerNm):0} nm, merging, " +
+                        (Math.Abs(v) < 100 ? "at your level" : $"{Math.Abs(v):N0} ft {(v > 0 ? "above" : "below")}"));
+                    _mergeCalled[m.cs] = mc;
+                }
+                if (Time - mc.at < 60) list.Add(new Notice("tfc-" + m.cs, mc.text, false));
+            }
+            Notices = list.Select(Steady).ToList(); LogNotices(); return;
         }
         var nm = Geo2.MPerNm;
         // The runway the user is on or holding short of (within 90 m of its centreline, beside it or on it).
@@ -954,6 +1142,21 @@ public sealed partial class TrafficWorld
         Notices = list.GroupBy(n => n.Id).Select(g => g.First()).OrderBy(n => n.Clear).Take(4).ToList();
         LogNotices();
     }
+
+    /// <summary>
+    /// A notice changes only when something in it matters (user, 13 Dec, KORD–KSEA: 19 notices in 33 s, each only 100 ft
+    /// different — about 350 in 40 minutes): who to follow, the runway, the number, the speed to fly. Distances, heights,
+    /// minutes and clock positions alone don't make a new one; with nothing else changed the same notice stands for two
+    /// minutes before its numbers are brought up to date (the live map shows them as they change).
+    /// </summary>
+    private Notice Steady(Notice n)
+    {
+        var sig = System.Text.RegularExpressions.Regex.Replace(n.Text, @"\d[\d,]*(\.\d+)?\s*(nm|min|ft|o'clock|s\b)", "#");
+        if (_steady.TryGetValue(n.Id, out var was) && was.sig == sig && Time - was.at < 120) return n with { Text = was.text };
+        _steady[n.Id] = (sig, n.Text, Time);
+        return n;
+    }
+    private readonly Dictionary<string, (string sig, string text, double at)> _steady = new();
 
     /// <summary>Every notice shown to the user, word for word, when it appears or its wording changes (user, 10 Dec:
     /// the notices weren't in the logs, so a review couldn't compare what he was told with what the traffic did).</summary>
