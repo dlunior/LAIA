@@ -4393,6 +4393,76 @@ Console.WriteLine("== Real routes between airport pairs (the LAIA Collector's AD
     PairRoutes.Set(Array.Empty<PairRoutes.Route>());   // not used by the other checks
 }
 
+Console.WriteLine("== KORD–KSEA (13 Dec): taken-over arrivals get real height floors; the user's miles and minutes from real flights near them");
+{
+    var data = TestAirport.Build(false);
+    var map = new LocalMap(data.Lat, data.Lon);
+    var nm = Geo2.MPerNm;
+    var apt = new AirportModel(data);
+    var r27 = apt.Ends.First(e => e.Ident == "27");
+    // Forty real arrivals straight in from the east along 27's final, 1,000 ft above a 3° path, about 240 kt, with the
+    // seconds to their landing.
+    var prof = new AirportProfile { Icao = "TEST" };
+    var rng = new Random(13);
+    for (var k = 0; k < 40; k++)
+    {
+        var pts = new List<double[]>();
+        var j = (rng.NextDouble() - 0.5) * 0.6;
+        for (var d = 44.0; d >= 0.5; d -= 1)
+        {
+            var q = r27.Threshold - r27.Dir * (d * nm) + new V2(-r27.Dir.Y, r27.Dir.X) * (j * nm);
+            var (la, lo) = map.ToLatLon(q);
+            var alt = r27.ElevationFt + 50 + d * 318 + (d > 12 ? 1000 : 0);
+            var sec = d > 12 ? (d - 12) / 240.0 * 3600 + 12 / 170.0 * 3600 : d / 170.0 * 3600;
+            pts.Add(new[] { la, lo, alt, sec });
+        }
+        prof.Samples.Add(new AirportProfile.SampleTrack { Kind = "arrival", Runway = "27", Points = pts });
+    }
+    var w = new TrafficWorld(apt, new TestSource(), seed: 4) { Automatic = false, Wind = new Wind(270, 5), Learned = prof };
+    var log = new List<string>(); w.Log = log.Add;
+    w.SelectRunways(true);
+    var f = w.SpawnArrival(0, true, entry: (r27.Threshold - r27.Dir * (40 * nm) + new V2(-r27.Dir.Y, r27.Dir.X) * (3 * nm), 14000, 30000));
+    Console.WriteLine($"  {f?.Callsign}: {f?.RealBandNote}; {f?.AltLimits.Count(c => c.Min > 0)} floors at {f?.AltFt:0} ft");
+    Check(f is not null && f.AltLimits.Any(c => c.Min > 0) && !(f.RealBandNote.Contains(" 0 floors")), "an arrival taken over from the whole sky gets the real floors (not \"N ceilings, 0 floors\")");
+
+    // The user 30 nm out, 2 nm off the final's line, heading in: miles and minutes from those real arrivals.
+    w.UserCallsign = "UAL1196"; w.UserType = "A320"; w.UserDestination = "TEST"; w.UserOnGround = false;
+    w.UserAltFt = 10000; w.UserGs = 250; w.UserTrack = r27.Heading;
+    w.UserPos = r27.Threshold - r27.Dir * (30 * nm) + new V2(-r27.Dir.Y, r27.Dir.X) * (2 * nm);
+    var nmSeen = new List<double>();
+    for (var t = 0.0; t < 60; t += 0.5)
+    {
+        w.Step(0.5);
+        w.UserPos = w.UserPos.Value + V2.FromBearing(w.UserTrack) * (w.UserGs * 0.5144 * 0.5);
+        if (w.UserArr is { } ua) nmSeen.Add(ua.ThrS / nm);
+    }
+    Console.WriteLine($"  user: {w.UserNmHow}; {(nmSeen.Count > 0 ? nmSeen[^1] : double.NaN):0.0} flying nm, {w.UserArr?.EtaSec / 60:0.0} min");
+    Check(w.UserNmHow.Contains("real average"), $"the user's miles come from the real arrivals near them ({w.UserNmHow})");
+    Check(nmSeen.Count > 0 && Math.Abs(nmSeen[^1] - 26) < 4, $"about the real flying miles from there ({(nmSeen.Count > 0 ? nmSeen[^1] : 0):0.0} nm)");
+    var jumps = nmSeen.Zip(nmSeen.Skip(1), (a, b) => Math.Abs(b - a)).DefaultIfEmpty(0).Max();
+    Check(jumps < 2, $"no jumps in the user's miles to go (largest step {jumps:0.0} nm)");
+}
+
+Console.WriteLine("== KORD–KSEA (13 Dec): the order around the user is sticky — an AI ahead stays ahead as the user closes");
+{
+    var nm = Geo2.MPerNm;
+    var w = new TrafficWorld(new AirportModel(TestAirport.Build(false)), new TestSource(), seed: 8) { Automatic = false, Wind = new Wind(270, 5) };
+    var log = new List<string>(); w.Log = s2 => log.Add(s2);
+    w.SelectRunways(true);
+    var r = w.ArrRwy!;
+    var left = new V2(-r.Dir.Y, r.Dir.X);
+    var ai = w.SpawnArrival(0, false, entry: (r.Threshold - r.Dir * (110 * nm) + left * (8 * nm), 20000, 20000))!;
+    w.UserCallsign = "DAL1196"; w.UserType = "A321"; w.UserDestination = "TEST"; w.UserStar = "ARRVL1";
+    w.UserOnGround = false; w.UserAltFt = 20000;
+    // 8 nm behind it on its way, 40 kt faster: closing, but still behind for these minutes.
+    w.UserPos = ai.Pos - V2.FromBearing(ai.Heading) * (8 * nm);
+    w.UserTrack = ai.Heading; w.UserGs = Math.Max(ai.Gs, 250) + 40;
+    for (var t = 0.0; t < 240; t += 0.5) { w.Step(0.5); w.UserPos = w.UserPos.Value + V2.FromBearing(w.UserTrack) * (w.UserGs * 0.5144 * 0.5); w.UserTrack = ai.Heading; }
+    var flips = log.Count(x => x.StartsWith(ai.Callsign + ": moved") || x.StartsWith(ai.Callsign + ": now behind") || x.StartsWith(ai.Callsign + ": re-sequenced behind"));
+    foreach (var x in log.Where(x => x.Contains(ai.Callsign + ":") && x.Contains("(you)")).Take(6)) Console.WriteLine("  " + x);
+    Check(!ai.BehindUser && flips == 0, $"the AI ahead stays ahead of the user ({flips} changes)");
+}
+
 Console.WriteLine("== The log's repeat guard: the same line again within 5 minutes left out, then counted");
 {
     var now = 0.0;

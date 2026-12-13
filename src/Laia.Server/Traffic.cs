@@ -488,12 +488,19 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             foreach (var o in outs)
             {
                 var fit = network.Adopt(o.Callsign, w0.Apt.Icao, o.Lat, o.Lon, NetClock, o.AltFt);
-                _handedOut[o.Callsign] = DateTime.UtcNow;
+                var adopted = fit is { } fo && fo < Laia.Server.TrafficCore.TrafficWorld.HandOffAdoptNm;
+                // "Just handed out" (drawn even low and near the airport) only when the whole sky really took it on from
+                // where it is (user, 13 Dec, KSEA: DAL2635 and SWA3832 were marked handed out when the hand-off was
+                // refused, and the whole sky's own copies took off from KSEA again 15 minutes later). Otherwise the
+                // whole sky's flight of it from this airport is never started again: the airport has flown it.
+                if (adopted) _handedOut[o.Callsign] = DateTime.UtcNow;
+                else _flownOut[o.Callsign + "|" + w0.Apt.Icao] = DateTime.UtcNow;
                 log.LogInformation("{cs}: climbed out of {apt} at {alt:N0} ft — {what}", o.Callsign, w0.Apt.Icao, o.AltFt,
-                    fit is { } nmOff ? (nmOff < 15 ? $"carried on by the whole sky from there ({nmOff:0.0} nm from its schedule's place)" : $"the whole sky's flight is {nmOff:0} nm away; not carried on") : "not in the whole sky's schedules; not carried on");
+                    fit is { } nmOff ? (adopted ? $"carried on by the whole sky from there ({nmOff:0.0} nm from its schedule's place, eased in)" : $"the whole sky's flight is {nmOff:0} nm away; not carried on, and its copy from {w0.Apt.Icao} won't be flown") : "not in the whole sky's schedules; not carried on");
             }
         }
         foreach (var k in _handedOut.Where(kv => DateTime.UtcNow - kv.Value > TimeSpan.FromMinutes(30)).Select(kv => kv.Key).ToList()) _handedOut.Remove(k);
+        foreach (var k in _flownOut.Where(kv => DateTime.UtcNow - kv.Value > TimeSpan.FromHours(6)).Select(kv => kv.Key).ToList()) _flownOut.Remove(k);
         var tHand = swR.Elapsed.TotalMilliseconds;
         var exclude = new HashSet<string>(worlds.SelectMany(x => x.Flights).Select(f => f.Reg).Where(r => r.Length > 0), StringComparer.OrdinalIgnoreCase);
         var callsigns = worlds.SelectMany(x => x.Flights).Where(f => !f.Done).Select(f => f.Callsign).ToHashSet();
@@ -506,6 +513,12 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             if ((p.AltFt < 8000 && !handed) || TrafficWorld.IsCargo(l.Airline) || TrafficWorld.IsCargo(l.Operator) || Perf.For(l.Type).Family == "turboprop") continue;
             var keep = TrafficWorld.KeepAtLevel(Level, l.Reg.Length > 0 ? l.Reg : l.Callsign);   // the level thins it, as at the airports
             if (callsigns.Contains(l.Callsign)) continue;
+            // Already flown out by an airport here and not taken on by the whole sky: its copy isn't flown again.
+            if (!handed && _flownOut.ContainsKey(l.Callsign + "|" + l.Dep.ToUpperInvariant()))
+            {
+                if (_dupKept.Add(l.Callsign + "|" + l.Dep)) log.LogInformation("{cs}: the whole sky's copy from {dep} kept off — the airport already flew it out (duplicates kept off: {n})", l.Callsign, l.Dep, _dupKept.Count);
+                continue;
+            }
             var owned = false;
             if (!handed)
             foreach (var wd in worlds)
@@ -964,6 +977,8 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     /// CYWG: Jazz, Endeavor and PSA CRJ-900s all in SAS colours).
     /// </summary>
     private readonly Dictionary<string, DateTime> _handedOut = new();
+    private readonly Dictionary<string, DateTime> _flownOut = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _dupKept = new(StringComparer.OrdinalIgnoreCase);
 
     // Since 9 Dec LAIA Sim is given the operator and the brand as they are and picks by both (brand first for an operator
     // flying for another airline — SkyWest's Alaska E175 had been drawn for every SkyWest flight).

@@ -209,6 +209,13 @@ public static class PairRoutes
         Version++;
     }
 
+    /// <summary>Every real route into this airport (from any origin).</summary>
+    public static List<Route> Into(string arr)
+    {
+        var a = arr.ToUpperInvariant();
+        return _routes.Values.Where(r => r.Arr.Equals(a, StringComparison.OrdinalIgnoreCase)).ToList();
+    }
+
     /// <summary>The real route between two airports, or null.</summary>
     public static Route? Get(string dep, string arr) =>
         dep.Length == 0 || arr.Length == 0 ? null : _routes.GetValueOrDefault((dep.ToUpperInvariant(), arr.ToUpperInvariant()));
