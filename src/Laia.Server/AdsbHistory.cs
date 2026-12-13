@@ -248,7 +248,27 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
                 // Two weeks, not three days (user, 19 Nov: "that ADSB data is powerful and we are underutilizing it"):
                 // enough landings from every direction for which runway each really uses, and its real timing.
                 foreach (var d in days.Take(14)) await Add(d);
-                var prof = TrackLearner.Learn(a.Icao, a.Map, a.ElevationFt, a.Ends, tracks, "LAIA Collector", DaysText());
+                // Each real departure's first 100 nm with where it went (user, 12 Dec), for the days the collector has them.
+                var deps = new List<(string to, IReadOnlyList<TrackPoint> pts)>();
+                foreach (var d in used)
+                {
+                    try
+                    {
+                        using var resp = await http.GetAsync($"{src}/api/deps/{a.Icao}/{d.Day}", ct);
+                        if (!resp.IsSuccessStatusCode) continue;
+                        var b = await resp.Content.ReadAsByteArrayAsync(ct);
+                        if (b.Length > 2 && b[0] == 0x1f && b[1] == 0x8b)
+                        {
+                            using var gz = new GZipStream(new MemoryStream(b), CompressionMode.Decompress);
+                            using var raw = new MemoryStream();
+                            await gz.CopyToAsync(raw, ct);
+                            b = raw.ToArray();
+                        }
+                        deps.AddRange(TrackStore.ReadDepartures(b));
+                    }
+                    catch (HttpRequestException) { }
+                }
+                var prof = TrackLearner.Learn(a.Icao, a.Map, a.ElevationFt, a.Ends, tracks, "LAIA Collector", DaysText(), deps);
                 if (MissingFlow(prof, a.Ends) is { } miss)
                 {
                     var extra = days.Skip(14).Where(d => TrackStore.Facing(d.Landings, miss.heading) >= 10)
@@ -257,7 +277,7 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
                     if (extra.Count > 0)
                     {
                         foreach (var d in extra) await Add(d);
-                        prof = TrackLearner.Learn(a.Icao, a.Map, a.ElevationFt, a.Ends, tracks, "LAIA Collector", DaysText());
+                        prof = TrackLearner.Learn(a.Icao, a.Map, a.ElevationFt, a.Ends, tracks, "LAIA Collector", DaysText(), deps);
                     }
                 }
                 // A quiet airport (KGPI, 16 Nov: 24 tracks in 3 days): more of the stored days, newest first, until
@@ -272,7 +292,7 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
                         await Add(d); added++;
                         if (added % 3 == 0 || d == more[^1])
                         {
-                            prof = TrackLearner.Learn(a.Icao, a.Map, a.ElevationFt, a.Ends, tracks, "LAIA Collector", DaysText());
+                            prof = TrackLearner.Learn(a.Icao, a.Map, a.ElevationFt, a.Ends, tracks, "LAIA Collector", DaysText(), deps);
                             if (Seen("arrival") >= 30 && Seen("departure") >= 30) break;
                         }
                     }

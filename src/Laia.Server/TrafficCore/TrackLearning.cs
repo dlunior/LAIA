@@ -29,7 +29,7 @@ public sealed class AirportProfile
     public List<TaxiTrack> Taxi { get; set; } = new();
     /// <summary>What the profile holds: 2 = with taxi tracks; 3 = airline passenger jets only; 4 = three days. Older ones are learned again.</summary>
     public int Version { get; set; }
-    public const int CurrentVersion = 13;  // 13: heights on the local altimeter (GPS height, else each flight's own altimeter offset from its final), not pressure altitude; 12: arrival flows (by the direction they come from); 11: close parallels told apart (nearest centreline); 10: arrivals counted by the direction they came from; 9: seen only well above the runway (KGPI)
+    public const int CurrentVersion = 14;  // 14: real departures' first 100 nm with their destinations; 13: heights on the local altimeter (GPS height, else each flight's own altimeter offset from its final), not pressure altitude; 12: arrival flows (by the direction they come from); 11: close parallels told apart (nearest centreline); 10: arrivals counted by the direction they came from; 9: seen only well above the runway (KGPI)
     // 8: thin flows;   // 7: more days when one flow wasn't seen (KATL);   // 5: landings seen only down to a few hundred feet count (KMCI); 6: arrival samples kept (KMCI)
 
     /// <summary>Where a point lies seen from a runway's threshold, measured from the extended final (degrees, -180…180;
@@ -110,6 +110,20 @@ public sealed class AirportProfile
         public List<double[]> Points { get; set; } = new();
     }
 
+    /// <summary>
+    /// Real departures' first 100 nm with where they went (user, 12 Dec): off which runway, to which airport ("" when it
+    /// landed somewhere not watched), the bearing from the field where it was last seen (about 100 nm out, on course by
+    /// then), and every nm along its way: lat, lon, height (local altimeter below 18,000 ft), seconds since the take-off.
+    /// </summary>
+    public List<DepartureTrack> Departures100 { get; set; } = new();
+    public sealed class DepartureTrack
+    {
+        public string Runway { get; set; } = "";
+        public string To { get; set; } = "";
+        public double EndBearing { get; set; }
+        public List<double[]> Points { get; set; } = new();
+    }
+
     public sealed class SampleTrack
     {
         public string Kind { get; set; } = "";
@@ -127,6 +141,7 @@ public sealed class AirportProfile
                       (a.Vectored > 0 ? $", downwind {a.DownwindNm:0.0} nm out, base at {a.BaseNm:0} nm" : ""));
         foreach (var (r, d) in Departures.OrderByDescending(x => x.Value.Count).Take(3))
             parts.Add($"{r}: {d.Count} departures in {d.Paths.Count} directions");
+        if (Departures100.Count > 0) parts.Add($"{Departures100.Count} departures to 100 nm with where they went ({Departures100.Count(d => d.To.Length > 0)} to a known airport)");
         if (Taxi.Count > 0) parts.Add($"{Taxi.Count} taxi tracks ({Taxi.Count(t => t.Kind == "arrival")} in, {Taxi.Count(t => t.Kind == "departure")} out, {Taxi.Sum(t => t.Points.Count)} ground positions)");
         return $"{Source} {Day}: " + (parts.Count == 0 ? "nothing usable" : string.Join("; ", parts));
     }
@@ -155,6 +170,58 @@ public static class TrackLearner
         RunwayEnd? best = null; var bd = double.MaxValue;
         foreach (var e in ends) { if (!ok(e)) continue; var d = Math.Abs(e.Offset(p)); if (d < bd) { bd = d; best = e; } }
         return best;
+    }
+
+    /// <summary>
+    /// The real departures' first 100 nm (user, 12 Dec): the runway each took off from (its first point on the runway or
+    /// climbing out along its centreline), then a point every nm along its way with the seconds since its take-off. At
+    /// most 30 to any one destination and 800 per runway, newest first, so a busy hub stays a manageable size.
+    /// </summary>
+    public static List<AirportProfile.DepartureTrack> LearnDepartures100(LocalMap map, double elevFt, IReadOnlyList<RunwayEnd> ends,
+        IReadOnlyList<(string to, IReadOnlyList<TrackPoint> pts)> deps)
+    {
+        var res = new List<AirportProfile.DepartureTrack>();
+        if (ends.Count == 0) return res;
+        var perTo = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var perRwy = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (to, tr) in deps.OrderByDescending(d => d.pts[0].T))
+        {
+            if (tr.Count < 10) continue;
+            RunwayEnd? r = null; var i0 = -1;
+            for (var i = 0; i < Math.Min(tr.Count, 200) && r is null; i++)
+            {
+                var xy = map.ToXY(tr[i].Lat, tr[i].Lon);
+                var a = tr[i].AltFt ?? elevFt;
+                if (a > elevFt + 5000) break;
+                r = Nearest(ends, xy, e => e.Along(xy) > e.LengthM * 0.2 && e.Along(xy) < e.LengthM + 15 * Nm
+                    && Math.Abs(e.Offset(xy)) < 300 + 0.1 * Math.Max(0, e.Along(xy) - e.LengthM)
+                    && Math.Abs(Geo2.Diff(tr[i].Track, e.Heading)) < 20
+                    && a - elevFt < 1500 + 700 * (Math.Max(0, e.Along(xy) - e.LengthM) / Nm));
+                if (r is not null) i0 = i;
+            }
+            if (r is null) continue;
+            var key = r.Ident + "|" + to;
+            if (perTo.GetValueOrDefault(key) >= 30 || perRwy.GetValueOrDefault(r.Ident) >= 800) continue;
+            var t0 = tr[i0].T;
+            var pts = new List<double[]>();
+            var start = map.ToXY(tr[i0].Lat, tr[i0].Lon);
+            var prev = start; var run = 0.0; var next = 0.0;
+            for (var i = i0; i < tr.Count; i++)
+            {
+                var q = map.ToXY(tr[i].Lat, tr[i].Lon);
+                run += (q - prev).Length; prev = q;
+                if (run < next || tr[i].AltFt is not { } alt) continue;
+                pts.Add(new[] { Math.Round(tr[i].Lat, 5), Math.Round(tr[i].Lon, 5), Math.Round(alt), Math.Round(tr[i].T - t0) });
+                next = run + Nm;
+            }
+            if (pts.Count < 10) continue;
+            var end = map.ToXY(pts[^1][0], pts[^1][1]);
+            if (end.Length < 30 * Nm) continue;   // seen only a little way out
+            res.Add(new AirportProfile.DepartureTrack { Runway = r.Ident, To = to, EndBearing = Math.Round(end.Bearing), Points = pts });
+            perTo[key] = perTo.GetValueOrDefault(key) + 1;
+            perRwy[r.Ident] = perRwy.GetValueOrDefault(r.Ident) + 1;
+        }
+        return res;
     }
 
     /// <summary>
@@ -230,8 +297,12 @@ public static class TrackLearner
     }
 
     public static AirportProfile Learn(string icao, LocalMap map, double elevFt, IReadOnlyList<RunwayEnd> ends, IEnumerable<IReadOnlyList<TrackPoint>> tracks,
-        string source = "", string day = "")
+        string source = "", string day = "", IReadOnlyList<(string to, IReadOnlyList<TrackPoint> pts)>? departures = null)
     {
+        // The departures to 100 nm go through the same altimeter correction as the rest (they're in the same batch, so
+        // the day's finals give their offsets), then are split off again.
+        var depList = departures ?? Array.Empty<(string, IReadOnlyList<TrackPoint>)>();
+        if (depList.Count > 0) tracks = tracks.Concat(depList.Select(d => d.pts)).ToList();
         var arr = new Dictionary<string, List<(double join, double icpt, double dw, double bas, bool left, double[] alt, double from)>>();
         var fromBin = new Dictionary<string, int[]>();
         var dep = new Dictionary<string, List<List<V2>>>();
@@ -240,6 +311,14 @@ public static class TrackLearner
         var sampleCount = new Dictionary<string, int>();
         var taxi = new List<AirportProfile.TaxiTrack>();
         tracks = ToLocalAltimeter(map, elevFt, ends, tracks.ToList(), out var altNote);
+        var depFixed = new List<(string to, IReadOnlyList<TrackPoint> pts)>();
+        if (depList.Count > 0)
+        {
+            var all = tracks.ToList();
+            var n0 = all.Count - depList.Count;
+            for (var k = 0; k < depList.Count; k++) depFixed.Add((depList[k].to, all[n0 + k]));
+            tracks = all.Take(n0).ToList();
+        }
         foreach (var tr in tracks)
         {
             if (tr.Count < 5) continue;
@@ -350,6 +429,7 @@ public static class TrackLearner
 
         var prof = new AirportProfile { Icao = icao, Source = source, Day = day, LearnedUtc = DateTime.UtcNow, Samples = samples, Taxi = taxi, Version = AirportProfile.CurrentVersion };
         prof.AltitudeNote = altNote;
+        prof.Departures100 = LearnDepartures100(map, elevFt, ends, depFixed);
         foreach (var (rw, l) in arr)
         {
             if (l.Count < 3) continue;

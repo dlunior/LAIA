@@ -1655,6 +1655,60 @@ Console.WriteLine("== Departures: pilot-nav SIDs as published, hybrid SIDs' vect
     }
 }
 
+Console.WriteLine("== Departures flown like the real ones to the same destination, first 100 nm (user, 12 Dec, KORD 22L)");
+{
+    var nm = Geo2.MPerNm;
+    var data = TestAirport.Build(false);
+    var apt = new AirportModel(data);
+    var map = apt.Map;
+    var r27 = apt.Ends.First(e => e.Ident == "27");
+    // Real departures off 27 (west) to KBOS, east: a left turn to the south for 30 nm, then east — at 30 nm they're
+    // still heading south, so a choice by where 45-nm tracks end would find none going east.
+    var prof = new AirportProfile { Icao = "TEST" };
+    double J(int k) => ((k * 7919) % 9 - 4) * 0.15;
+    for (var k = 0; k < 20; k++)
+    {
+        var corners = new List<(double x, double y)> { (-2, 0), (-6, -2 + J(k)), (-6 + J(k), -30), (40, -40 + J(k)), (90, -40) };
+        var pts = new List<double[]>(); var run = 0.0;
+        for (var i = 0; i + 1 < corners.Count; i++)
+        {
+            var a = corners[i]; var b = corners[i + 1];
+            var len = Math.Sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+            for (var q = 0; q < (int)Math.Ceiling(len); q++)
+            {
+                var t = (double)q / Math.Ceiling(len);
+                var (la, lo) = map.ToLatLon(new V2((a.x + (b.x - a.x) * t) * nm, (a.y + (b.y - a.y) * t) * nm));
+                pts.Add(new[] { la, lo, Math.Min(25000, 1500 + 900 * (run + len * t)), Math.Round((run + len * t) * 3600 / 250) });
+            }
+            run += len;
+        }
+        var end = map.ToXY(pts[^1][0], pts[^1][1]);
+        prof.Departures100.Add(new AirportProfile.DepartureTrack { Runway = "27", To = "KBOS", EndBearing = Math.Round(end.Bearing), Points = pts });
+    }
+    var far = new Dictionary<string, (double, double)> { ["KBOS"] = map.ToLatLon(new V2(600 * nm, -80 * nm)), ["KMSP"] = map.ToLatLon(new V2(30 * nm, 600 * nm)) };
+    var w = new TrafficWorld(apt, new TestSource(), seed: 4) { Automatic = false, Wind = new Wind(270, 10), Learned = prof, Locate = c => far.TryGetValue(c, out var p) ? p : null };
+    var log = new List<string>(); w.Log = log.Add;
+    w.SelectRunways(true);
+    var f = new Flight { Id = "D1", Callsign = "AAL100", Airline = "AAL", Type = "B738", Kind = "departure", P = Perf.For("B738"), Rwy = r27, Pos = r27.Threshold, Other = "KBOS" };
+    w.PlanTakeoffForTest(f);
+    var path = f.Path!;
+    V2 AtNm(double d) => path.At(Math.Min(path.Length, path.Project(r27.FarEnd) + d * nm)).p;
+    var p20 = AtNm(20); var p60 = AtNm(60);
+    Console.WriteLine($"  AAL100 to KBOS: {f.DepRoute} ({f.DepConeNote}); 20 nm out at {p20.X / nm:0},{p20.Y / nm:0} nm, 60 nm out at {p60.X / nm:0},{p60.Y / nm:0} nm; {f.RealBandNote}");
+    Check(f.DepConeNote.Contains("to KBOS") && p20.Y < -10 * nm && p60.X > 10 * nm, "flown like the real KBOS departures: south first, then east (not straight at Boston, not north)");
+    Check(f.AltLimits.Count > 10 && f.RealBandNote.Contains("ceilings"), "their heights every nm as its band");
+    // No real departures toward KMSP (north): LAIA's last resort turns toward it, not away (the sign bug: 270 → 010 is a
+    // right turn; it had turned left, south).
+    var w2 = new TrafficWorld(apt, new TestSource(), seed: 4) { Automatic = false, Wind = new Wind(270, 10), Locate = c => far.TryGetValue(c, out var p) ? p : null };
+    var log2 = new List<string>(); w2.Log = log2.Add;
+    w2.SelectRunways(true);
+    var g = new Flight { Id = "D2", Callsign = "DAL200", Airline = "DAL", Type = "B738", Kind = "departure", P = Perf.For("B738"), Rwy = r27, Pos = r27.Threshold, Other = "KMSP" };
+    w2.PlanTakeoffForTest(g);
+    var q20 = g.Path!.At(Math.Min(g.Path.Length, g.Path.Project(r27.FarEnd) + 20 * nm)).p;
+    Console.WriteLine($"  DAL200 to KMSP (no real data): {log2.LastOrDefault(l => l.Contains("fallback"))}; 20 nm out at {q20.X / nm:0},{q20.Y / nm:0} nm");
+    Check(q20.Y > 5 * nm, "with no real data, the last resort turns toward the destination (north), not away from it");
+}
+
 Console.WriteLine("== Vectored to an approach's own first fix, not a straight-in final through a neighbour");
 {
     // Like LaGuardia's RNAV Y 31: its final comes in from a fix off to the side, while the extended centreline
