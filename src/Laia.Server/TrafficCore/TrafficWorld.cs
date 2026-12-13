@@ -8216,7 +8216,9 @@ public sealed partial class TrafficWorld
         _lastBreakoffAt = Time; _lastBreakoffSide = side;
         // Out at about right angles to the final (a controller's "turn right heading 360" off a 270 final), not back
         // the way it came: the way round to the final again is then one circuit, about 360° in all.
-        var outPt = p + left * (side * (wide ? 7 : 4) * nm) - rwy.Dir * ((wide ? 3 : 1) * nm);
+        // 5 nm out to the side (4 until 13 Dec: the base between a 4 nm downwind and the intercept was too short for its
+        // two turns at circuit speed — SWA1366 flew a mile wide of it in the offline KPIT case).
+        var outPt = p + left * (side * (wide ? 7 : 5) * nm) - rwy.Dir * ((wide ? 3 : 1) * nm);
         var heading = (outPt - p).Bearing;
         _breakoffs++; f.BreakOffs++; f.Mgr = "vectored around"; f.Frozen = false; f.Rejoin = true;   // re-sequenced behind those nearer in
         Log($"{f.Callsign}: breaking off the approach for spacing ({why}): turn {(V2.Cross(V2.FromBearing(dir), outPt - p) > 0 ? "left" : "right")} heading {heading:000}, vectors back around");
