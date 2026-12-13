@@ -11273,6 +11273,10 @@ public sealed partial class TrafficWorld
                     // A break-off is the last resort (user, 9 Dec, KSFO: UAL195 broken off 20 s short of ASA33's stagger,
                     // which started a chain of three): under 45 s, speed (the one behind slowed, the other kept fast) does it.
                     if (dth is > 5 and <= 12 && depAdd > 45 && onFin && Time - f.LastOrbit > 240) { BreakOff(f, $"landing after {depWho}, {depAdd:0} s short"); return; }
+                    // Behind the user on a crossing runway nobody can be kept fast — the user flies as they fly: still short
+                    // 5–8 nm out after speed, broken off there rather than a go-around at the threshold (13 Dec, offline
+                    // KPIT case: SWA1366 17 s short after its vectors went around over the threshold).
+                    if (dth is > 5 and <= 8 && depAdd > 15 && depWho is { } dw && dw.Contains("(you)") && Time - f.LastOrbit > 240) { BreakOff(f, $"landing after {depWho}, {depAdd:0} s short — the user can't be sped up"); return; }
                 }
             }
             f.LeaderCs = leader?.Callsign;
