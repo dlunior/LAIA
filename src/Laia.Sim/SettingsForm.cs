@@ -30,6 +30,9 @@ internal sealed class SettingsForm : Form
     private LevelMeter _meter = null!;
     private Slider _volume = null!;
     private CheckBox _clicks = null!, _autostart = null!;
+    // Connection
+    private RadioButton _modeLocal = null!, _modeCloud = null!;
+    private TextBox _cloudAddress = null!;
     // Push-to-talk
     private PttBinding? _ptt;
     private Label _pttLabel = null!;
@@ -184,6 +187,11 @@ internal sealed class SettingsForm : Form
         FlatStyle = FlatStyle.Flat, FlatAppearance = { BorderColor = Theme.Muted, CheckedBackColor = Theme.Accent },
     };
 
+    private static RadioButton Radio(string text, bool value) => new()
+    {
+        Text = text, Checked = value, ForeColor = Theme.Text, AutoSize = true, Font = new Font("Segoe UI", 10.5f), Margin = new Padding(0, 0, 0, 0),
+    };
+
     private static FlowLayoutPanel Row(params Control[] controls)
     {
         var r = new FlowLayoutPanel { FlowDirection = FlowDirection.LeftToRight, AutoSize = true, WrapContents = false, Margin = new Padding(0), BackColor = Theme.Bg };
@@ -309,10 +317,44 @@ internal sealed class SettingsForm : Form
 
     private Control BuildConnection()
     {
-        var p = Page("Connection", "LAIA Sim finds your LAIA Server automatically.");
-        p.Controls.Add(FieldTitle("LAIA Server"));
+        var p = Page("Connection", "Choose which LAIA Server this PC uses: your own ATC PC, or the shared cloud server.");
+        p.Controls.Add(FieldTitle("Which LAIA Server"));
+        _modeLocal = Radio("Local - my ATC PC on this network (found automatically)", !_s.UseCloud);
+        _modeCloud = Radio("Cloud - the shared LAIA Server on the NAS", _s.UseCloud);
+        _modeCloud.Margin = new Padding(0, 6, 0, 0);
+        p.Controls.Add(_modeLocal);
+        p.Controls.Add(_modeCloud);
+        p.Controls.Add(FieldTitle("Cloud server address"));
+        _cloudAddress = Input();
+        _cloudAddress.Text = string.IsNullOrWhiteSpace(_s.CloudAddress) ? ServerChoice.DefaultCloudAddress : _s.CloudAddress;
+        var test = Theme.SecondaryButton("Test");
+        var testResult = Result();
+        test.Click += async (_, _) =>
+        {
+            if (ServerChoice.ParseAddress(_cloudAddress.Text) is null) { testResult.ForeColor = Theme.Bad; testResult.Text = "That isn't an address. Type a name like laia-nas, or name:port."; return; }
+            test.Enabled = false;
+            testResult.ForeColor = Theme.Muted;
+            testResult.Text = "Testing…";
+            var found = await ServerChoice.ProbeAsync(_cloudAddress.Text, TimeSpan.FromSeconds(4));
+            if (found is null)
+            {
+                var host = ServerChoice.HostOf(_cloudAddress.Text);
+                found = (await Discovery.FindServersAsync(TimeSpan.FromSeconds(2))).FirstOrDefault(s => string.Equals(s.Machine, host, StringComparison.OrdinalIgnoreCase));
+            }
+            testResult.ForeColor = found is null ? Theme.Bad : Theme.Ok;
+            testResult.Text = found is null ? "No LAIA Server answered at that address." : $"Found {found.Machine} at {found.Address}  ·  version {found.Version}";
+            test.Enabled = true;
+        };
+        p.Controls.Add(Row(_cloudAddress, test));
+        p.Controls.Add(testResult);
+        p.Controls.Add(Hint("Usually laia-nas. The cloud server works on your home network for now; reaching it from anywhere comes with sign-in."));
+        void SyncMode() { _cloudAddress.Enabled = test.Enabled = _modeCloud.Checked; }
+        _modeCloud.CheckedChanged += (_, _) => SyncMode();
+        SyncMode();
+
+        p.Controls.Add(FieldTitle("Connected to"));
         var status = _server is null
-            ? "Not connected. Make sure the ATC PC is on and LAIA Server is installed."
+            ? (_s.UseCloud ? "Not connected. Check that the NAS is on and the address is right." : "Not connected. Make sure the ATC PC is on and LAIA Server is installed.")
             : $"{_server.Machine} at {_server.Address}  ·  version {_server.Version}  ·  speech engine {(_speech == "ready" ? "ready" : _speech)}";
         p.Controls.Add(new Label { Text = status, ForeColor = _server is null ? Theme.Warn : Theme.Ok, Font = new Font("Segoe UI", 10.5f), AutoSize = true, MaximumSize = new Size(600, 0) });
         var search = Theme.SecondaryButton("Search again");
@@ -439,6 +481,14 @@ internal sealed class SettingsForm : Form
         _s.Volume = _volume.Value;
         _s.RadioClicks = _clicks.Checked;
         _s.Ptt = _ptt;
+        if (_modeCloud.Checked && ServerChoice.ParseAddress(_cloudAddress.Text) is null)
+        {
+            ShowPage("Connection");
+            MessageBox.Show(this, "The cloud server address isn't one LAIA Sim can use. Type a name like laia-nas, or name:port.", "LAIA Sim", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        _s.ServerMode = _modeCloud.Checked ? ServerChoice.Cloud : ServerChoice.Local;
+        _s.CloudAddress = _cloudAddress.Text.Trim();
         _s.Save();
         WriteAutostart(_autostart.Checked);
 

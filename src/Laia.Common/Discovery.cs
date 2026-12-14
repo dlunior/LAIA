@@ -14,10 +14,56 @@ public static class LaiaPorts
     public const int SpeechWorker = 47811; // TCP, localhost only: speech engine inside the server
 }
 
-/// <summary>A LAIA server found on the local network.</summary>
-public sealed record ServerInfo(string Name, string Machine, string Address, int Port, string Version)
+/// <summary>A LAIA server found on the local network, or reached by its address (the cloud server).</summary>
+public sealed record ServerInfo(string Name, string Machine, string Address, int Port, string Version, string Scheme = "http")
 {
-    public string BaseUrl => $"http://{Address}:{Port}";
+    public string BaseUrl => $"{Scheme}://{Address}:{Port}";
+}
+
+/// <summary>
+/// Which LAIA Server LAIA Sim uses. "Local" is the ATC PC found on the home network, as always.
+/// "Cloud" is the shared LAIA Server on the NAS, reached by its address (by default its name, laia-nas).
+/// </summary>
+public static class ServerChoice
+{
+    public const string Local = "local";
+    public const string Cloud = "cloud";
+    public const string DefaultCloudAddress = "laia-nas";
+
+    /// <summary>Reads what the user typed: a name, name:port, or an http(s) address. Null if it isn't usable.</summary>
+    public static (string scheme, string host, int port)? ParseAddress(string? text)
+    {
+        var t = (text ?? "").Trim().TrimEnd('/');
+        if (t.Length == 0) return null;
+        if (!t.Contains("://")) t = "http://" + t;
+        if (!Uri.TryCreate(t, UriKind.Absolute, out var u) || (u.Scheme != "http" && u.Scheme != "https") || u.Host.Length == 0) return null;
+        if (u.AbsolutePath != "/" || u.Query.Length > 0) return null;
+        var explicitPort = t.IndexOf(':', t.IndexOf("://") + 3) > 0;
+        var port = explicitPort ? u.Port : u.Scheme == "https" ? 443 : LaiaPorts.Http;
+        return (u.Scheme, u.Host, port);
+    }
+
+    /// <summary>The machine name in an address, used to recognise the cloud server when it answers on the network.</summary>
+    public static string HostOf(string? address) => ParseAddress(address)?.host ?? "";
+
+    /// <summary>Asks the server at this address "are you there?" over HTTP. Null if nothing answered as LAIA Server.</summary>
+    public static async Task<ServerInfo?> ProbeAsync(string? address, TimeSpan timeout, CancellationToken ct = default)
+    {
+        var a = ParseAddress(address);
+        if (a is null) return null;
+        var (scheme, host, port) = a.Value;
+        try
+        {
+            using var http = new HttpClient { Timeout = timeout };
+            using var doc = JsonDocument.Parse(await http.GetStringAsync($"{scheme}://{host}:{port}/api/status", ct));
+            var r = doc.RootElement;
+            if (!r.TryGetProperty("app", out var app) || app.GetString() != "LAIA Server") return null;
+            var machine = r.TryGetProperty("machine", out var m) ? m.GetString() ?? host : host;
+            var version = r.TryGetProperty("version", out var v) ? v.GetString() ?? "" : "";
+            return new ServerInfo($"LAIA Server on {machine}", machine, host, port, version, scheme);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException) { return null; }
+    }
 }
 
 /// <summary>The JSON a server sends back when asked "are you there?".</summary>

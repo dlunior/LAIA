@@ -142,8 +142,12 @@ internal sealed class TrayApp : ApplicationContext
         _searching = true;
         try
         {
+            if (_settings.UseCloud) { await ConnectCloudAsync(); return; }
             SetState(Light.Searching, "Looking for LAIA Server on your network…");
-            var found = await Discovery.FindServersAsync(TimeSpan.FromSeconds(2));
+            // Local means the ATC PC: the cloud server on the NAS answers on the network too, so leave it out here.
+            var cloudHost = ServerChoice.HostOf(_settings.CloudAddress);
+            var found = (await Discovery.FindServersAsync(TimeSpan.FromSeconds(2)))
+                .Where(s => !string.Equals(s.Machine, cloudHost, StringComparison.OrdinalIgnoreCase)).ToList();
             if (found.Count == 0)
             {
                 SetState(Light.Searching, "LAIA Server not found yet - is the ATC PC on?");
@@ -168,41 +172,30 @@ internal sealed class TrayApp : ApplicationContext
         finally { _searching = false; }
     }
 
-    private async Task HeartbeatAsync()
+    /// <summary>
+    /// Cloud: the shared LAIA Server on the NAS. Tries its address first; at home the name may not resolve
+    /// (the NAS container's name isn't in DNS), so it also listens for it answering on the network.
+    /// </summary>
+    private async Task ConnectCloudAsync()
     {
-        if (_busy) return;
-        if (_server is null) { await DiscoverAsync(); return; }
-        var (ok, speech, detail) = await _link.StatusAsync(_server);
-        if (!ok)
+        var address = string.IsNullOrWhiteSpace(_settings.CloudAddress) ? ServerChoice.DefaultCloudAddress : _settings.CloudAddress.Trim();
+        SetState(Light.Searching, $"Looking for the cloud LAIA Server ({address})…");
+        var pick = await ServerChoice.ProbeAsync(address, TimeSpan.FromSeconds(4));
+        if (pick is null)
         {
-            if (++_misses >= 2) { _server = null; await DiscoverAsync(); }
+            var host = ServerChoice.HostOf(address);
+            var found = await Discovery.FindServersAsync(TimeSpan.FromSeconds(2));
+            pick = found.FirstOrDefault(s => string.Equals(s.Machine, host, StringComparison.OrdinalIgnoreCase));
+        }
+        if (pick is null)
+        {
+            SetState(Light.Searching, $"Cloud LAIA Server ({address}) not reachable yet");
             return;
         }
+        _server = pick;
         _misses = 0;
-        if (speech != _lastSpeech) Log.Write($"Server speech status: {speech} {detail}");
-        var wasReady = _lastSpeech == "ready";
-        _lastSpeech = speech;
-        switch (speech)
-        {
-            case "ready":
-                SetState(Light.Ready, _settings.Ptt is null
-                    ? $"Connected to {_server.Machine} - set a push-to-talk button"
-                    : $"Connected to {_server.Machine} - hold {_settings.Ptt.Describe()} to talk");
-                if (!wasReady && !_settings.FirstRunDone && _settings.Ptt is not null)
-                {
-                    _settings.FirstRunDone = true;
-                    _settings.Save();
-                    _tray.ShowBalloonTip(6000, "LAIA is ready", $"Hold {_settings.Ptt.Describe()} and call the controller, e.g. \"LaGuardia Ground, Delta 123, radio check.\"", ToolTipIcon.Info);
-                    if (_settings.ShowTranscript) ToggleLog(forceShow: true);
-                }
-                break;
-            case "error":
-                SetState(Light.Problem, $"{_server.Machine}: {detail ?? "speech engine problem"}");
-                break;
-            default:
-                SetState(Light.WarmingUp, $"{_server.Machine} is warming up its speech engine…");
-                break;
-        }
+        Log.Write($"Using the cloud LAIA Server {pick.Machine} at {pick.BaseUrl} (v{pick.Version})");
+        await HeartbeatAsync();
     }
 
     // ------------------------------------------------------------------ push-to-talk
@@ -305,12 +298,19 @@ internal sealed class TrayApp : ApplicationContext
         _ptt.Suspended = true;
         try
         {
+            var (mode, address) = (_settings.ServerMode, _settings.CloudAddress);
             using var f = new SettingsForm(_settings, _server, _link, async () => { _server = null; await DiscoverAsync(); }, _lastSpeech);
             if (f.ShowDialog() == DialogResult.OK)
             {
                 ApplyAudioSettings();
                 _ptt.Binding = _settings.Ptt;
                 Log.Write("Settings saved");
+                if (mode != _settings.ServerMode || address != _settings.CloudAddress)
+                {
+                    Log.Write($"Server choice: {_settings.ServerMode}{(_settings.UseCloud ? " (" + _settings.CloudAddress + ")" : "")}");
+                    _server = null;
+                    await DiscoverAsync();
+                }
             }
         }
         finally { _ptt.Suspended = false; _settingsOpen = false; }

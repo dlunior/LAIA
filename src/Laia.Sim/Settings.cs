@@ -29,6 +29,11 @@ public sealed class SimSettings
 {
     public PttBinding? Ptt { get; set; }
     public string? PreferredServer { get; set; }
+    /// <summary>"local" (the ATC PC on this network, found automatically) or "cloud" (the shared LAIA Server on the NAS).</summary>
+    public string ServerMode { get; set; } = Laia.Common.ServerChoice.Local;
+    /// <summary>Where the cloud server is: a name, name:port or http(s) address.</summary>
+    public string CloudAddress { get; set; } = Laia.Common.ServerChoice.DefaultCloudAddress;
+    public bool UseCloud => ServerMode == Laia.Common.ServerChoice.Cloud;
     public bool ShowTranscript { get; set; } = true;
     public bool FirstRunDone { get; set; }
     public string? MicDeviceId { get; set; }
