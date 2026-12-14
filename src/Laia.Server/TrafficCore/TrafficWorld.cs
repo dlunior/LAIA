@@ -4006,7 +4006,10 @@ public sealed partial class TrafficWorld
         }
         var canGo = crossers.Select(c => (c, t: ReadyIn(c))).Where(x => x.t + CrossSec(x.c.f, x.c.st) + 30 <= eta)
             .OrderBy(x => double.IsNaN(x.c.st.WaitSince) ? Time : x.c.st.WaitSince).Select(x => x.c).FirstOrDefault();
-        if (canGo.f is not null && (eta < needed + crossSec || (!double.IsNaN(canGo.st.WaitSince) && canGo.st.WaitSince < f.PhaseTime)))
+        // A crosser that has waited a minute and a half (through a landing and a departure, about) goes first now, even
+        // behind a departure queue that was there before it (14 Dec test: SCX560 watched DAL504 and then DAL503 line up
+        // and go ahead of it, one per gap).
+        if (canGo.f is not null && (eta < needed + crossSec || (!double.IsNaN(canGo.st.WaitSince) && (canGo.st.WaitSince < f.PhaseTime || Time - canGo.st.WaitSince > 90))))
         { f.HoldWhy = $"letting {canGo.f.Callsign} cross"; return false; }
         if (eta < needed) { f.HoldWhy = $"an arrival {eta:0} s out (needs {needed:0} s)"; return false; }
         // Don't line up and wait on the runway while arrivals to a crossing runway keep the takeoff from happening:
