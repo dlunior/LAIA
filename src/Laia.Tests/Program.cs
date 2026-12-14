@@ -4513,6 +4513,19 @@ Console.WriteLine("== The log's repeat guard: the same line again within 5 minut
     Check(e is not null && e.Contains("also 2 more times"), $"next time it says how many were left out ({e})");
 }
 
+Console.WriteLine("== LAIA Sim's cloud server address (local or cloud choice)");
+{
+    var a = Laia.Common.ServerChoice.ParseAddress("laia-nas");
+    Check(a == ("http", "laia-nas", Laia.Common.LaiaPorts.Http), "a bare name means that machine on LAIA's usual port");
+    Check(Laia.Common.ServerChoice.ParseAddress(" laia-nas:8080/ ") == ("http", "laia-nas", 8080), "name:port keeps the port");
+    Check(Laia.Common.ServerChoice.ParseAddress("http://192.168.0.50") == ("http", "192.168.0.50", Laia.Common.LaiaPorts.Http), "an http address with no port uses LAIA's port");
+    Check(Laia.Common.ServerChoice.ParseAddress("https://laia.example.dev") == ("https", "laia.example.dev", 443), "an https address uses 443");
+    Check(Laia.Common.ServerChoice.ParseAddress("") is null && Laia.Common.ServerChoice.ParseAddress("ftp://x") is null
+          && Laia.Common.ServerChoice.ParseAddress("laia-nas/api") is null, "blank, other schemes and paths are refused");
+    Check(Laia.Common.ServerChoice.HostOf("LAIA-NAS:47801") == "laia-nas", "the host name is read for spotting the NAS on the network");
+    Check(new Laia.Common.ServerInfo("n", "m", "h", 443, "v", "https").BaseUrl == "https://h:443", "the server address keeps https");
+}
+
 Console.WriteLine("== Loops and unrealistic turns, in everything flown above (user, 28 Nov: \"Even one loop or unrealistic turn is a failure\")");
 {
     sectionOut.Drain();
