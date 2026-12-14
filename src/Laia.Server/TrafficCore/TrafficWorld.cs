@@ -4002,6 +4002,11 @@ public sealed partial class TrafficWorld
             if (why is null) return 0;
             if (why.EndsWith(" on the runway") && Flights.FirstOrDefault(o => o.Callsign == why[..why.IndexOf(' ')] && o.Kind == "arrival" && o.Phase == "landing roll") is { } lander)
                 return TimeToClear(lander);
+            // The landing just turned off into its way on the far side, still moving: it'll be out of the way in about
+            // half a minute (14 Dec test: DAL707 turned off right in front of SCX560, and DAL504 lined up meanwhile).
+            if (why.EndsWith(" in the way on the far side") && Flights.FirstOrDefault(o => o.Callsign == why[..why.IndexOf(' ')]) is { Gs: > 3 } mover
+                && mover.Phase is "landing roll" or "taxi in" or "taxi")
+                return 30;
             return double.PositiveInfinity;
         }
         var canGo = crossers.Select(c => (c, t: ReadyIn(c))).Where(x => x.t + CrossSec(x.c.f, x.c.st) + 30 <= eta)
