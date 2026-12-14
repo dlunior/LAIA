@@ -3996,7 +3996,16 @@ public sealed partial class TrafficWorld
             // Only for a crosser that can really go in this gap, and for one gap at most (user, 13 Dec, KSEA: QXE2065 held
             // 4 minutes "letting DAL1714 cross" while DAL1714 waited for each landing on 16L to roll out — each waiting for
             // the other until the user removed QXE2065).
-            var canGo = crossers.FirstOrDefault(c => CrossingBlock(c.st, c.f) is null);
+            // Able to go in this gap: nothing in its way now, or only a landing that will have rolled past in time.
+            double ReadyIn((Flight f, Stop st) c)
+            {
+                var why = CrossingBlock(c.st, c.f);
+                if (why is null) return 0;
+                if (why.EndsWith(" on the runway") && Flights.FirstOrDefault(o => o.Callsign == why[..why.IndexOf(' ')] && o.Kind == "arrival") is { } lander)
+                    return TimeToClear(lander);
+                return double.PositiveInfinity;
+            }
+            var canGo = crossers.Select(c => (c, t: ReadyIn(c))).Where(x => x.t + crossSec + 30 <= eta).Select(x => x.c).FirstOrDefault();
             var gapEnd = Time + eta;
             var newGap = Time > f.CrossYieldGapEnd + 5;
             if (canGo.f is not null && eta >= Math.Max(60, crossSec + 30) && (f.CrossYields == 0 || !newGap))
