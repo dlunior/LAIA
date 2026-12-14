@@ -4070,6 +4070,16 @@ public sealed partial class TrafficWorld
 
     /// <summary>A departure already rolling past where this crossing is (300 m or more beyond it): the crossing can go
     /// behind it ("cross behind the departing traffic").</summary>
+    /// <summary>Another aircraft crossing the same runway well apart from this one (300 m or more along it): both may
+    /// cross at once, as controllers clear several crossings together (13 Dec).</summary>
+    private bool CrossingElsewhere(Flight o, Flight f, Stop st, int runway)
+    {
+        if (!o.OnGround || o.Phase is not ("taxi" or "taxi in") || o.Kind == "arrival" && o.Phase == "landing roll") return false;
+        if (f.Path is not { } path || Apt.Ends.FirstOrDefault(e => e.Runway == runway) is not { } rw) return false;
+        var mine = rw.Along(path.At(st.S).p);
+        return Math.Abs(rw.Along(o.Pos) - mine) > 300;
+    }
+
     private bool PassedCrossing(Flight dep, Flight f, Stop st)
     {
         // A landing rolling out counts too, once it's 300 m past the crossing ("cross behind the landing traffic").
@@ -10330,7 +10340,7 @@ public sealed partial class TrafficWorld
         if (UserOnRunway(runway)) return "your aircraft on the runway";
         foreach (var o in Flights)
             if (o != f && !o.Done && (o.Reserve == runway || (o.OnRunway == runway && !(o.Kind == "departure" && !o.OnGround))) && !PassedCrossing(o, f, st)
-                && !DepartureYields(o, f, st))
+                && !DepartureYields(o, f, st) && !CrossingElsewhere(o, f, st, runway))
                 return $"{o.Callsign} {(o.Reserve == runway && o.OnRunway != runway ? "crossing" : "on the runway")}";
         // Time to be across and clear of it, plus 30 s.
         var crossSec = CrossSec(f, st);
