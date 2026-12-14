@@ -875,7 +875,10 @@ Console.WriteLine("== Crossings in the runway's sequence (6 Dec, KMSP: SCX1949 h
             if (f.Callsign.StartsWith("SCX") && f.OnGround)
             {
                 foreach (var st in f.Stops.Where(st => st.Runway >= 0 && !double.IsNaN(st.WaitSince) && !st.Cleared))
+                {
                     maxCross[f.Callsign] = Math.Max(maxCross.GetValueOrDefault(f.Callsign), world.Time - st.WaitSince);
+                    if (world.Time - st.WaitSince > 200 && (int)(world.Time * 2) % 20 == 0) Console.WriteLine($"    DBG {world.Time:0} {f.Callsign} waits: {f.CrossWhy}; next arrival {string.Join(",", world.Flights.Where(a => a.Kind == "arrival" && !a.Done && !a.OnGround).OrderBy(a => a.ThrS - a.S).Take(2).Select(a => $"{a.Callsign} {(a.ThrS - a.S) / Geo2.MPerNm:0.0}nm"))}");
+                }
                 if (f.Pos.Y < -100) crossed.Add(f.Callsign);
             }
             if (f.Kind == "departure" && f.Phase == "holding short" && world.Time - f.PhaseTime > maxHold) { maxHold = world.Time - f.PhaseTime; maxHoldWho = f.Callsign; }

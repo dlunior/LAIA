@@ -120,6 +120,8 @@ public sealed class Flight
     public int CrossYields; public double CrossYieldGapEnd = double.NegativeInfinity;
     /// <summary>Waiting for the user on the taxiways (13 Dec), and whether that was logged.</summary>
     public bool HeadOnHold, HeadOnLogged;
+    /// <summary>Why it waits at a hold line to cross (for the logs and tests).</summary>
+    public string CrossWhy = "";
     public object? InterceptCheckedPath; public double InterceptReplanAt = double.NegativeInfinity;
     public double UserSepCeil = double.NaN, UserSepFloor = double.NaN, UserSepUntil, UserSepActAt = double.NaN; public int UserSepSteps;
     public string? SepFrom;
@@ -10370,6 +10372,7 @@ public sealed partial class TrafficWorld
     private void WaitAtCrossing(Flight f, Stop st, string why)
     {
         if (double.IsNaN(st.WaitSince)) st.WaitSince = Time;
+        f.CrossWhy = why;
         var waited = Time - st.WaitSince;
         // Again every 2 minutes while it waits, with the reason then (6 Dec, KMSP: SCX568's one line, then 15 minutes of nothing).
         if (waited > 60 && (!st.WaitLogged || Time - st.WaitLoggedAt > 120))
