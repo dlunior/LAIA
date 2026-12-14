@@ -1311,7 +1311,7 @@ public sealed partial class TrafficWorld
             RefreshEta(f);
         }
         if (Time - _lastDepPredict >= 5) { _lastDepPredict = Time; try { PredictDepartures(); } catch { } }
-        if (Time - _lastSepWatch >= 2) { _lastSepWatch = Time; try { WatchSeparation(); } catch { } try { SeparateOwnArrivals(); } catch { } try { StreamSpacing(); } catch (Exception ex) { Log("Stream spacing failed: " + ex.Message); } }
+        if (Time - _lastSepWatch >= 2) { _lastSepWatch = Time; try { WatchSeparation(); } catch { } try { SeparateOwnArrivals(); } catch { } try { StreamSpacing(); } catch (Exception ex) { Log("Stream spacing failed: " + ex.Message); } try { DropUsersFlightCopy(); } catch { } }
         // Landing order on each runway, by predicted time, and the arrival manager: each arrival's slot is the later of
         // its own unhindered time and the slot ahead plus the gap needed; the difference is the delay it should lose
         // far out with speed (cruise and descent slower), so it reaches the approach already spaced instead of holding.
@@ -2213,7 +2213,7 @@ public sealed partial class TrafficWorld
             {
                 var u = Until(l.DepMin);
                 if (u > -12 || u < -16 || _done.Contains(Key(l, 'D'))) continue;
-                if (CallsignBusy(l.Callsign) || FlownHere(l.Callsign, 'D') || _depQueue.Any(q => q.f.Callsign == l.Callsign)) continue;
+                if (CallsignBusy(l.Callsign) || FlownHere(l.Callsign, 'D') || IsUsersFlight(l.Callsign, l.Dep, l.Arr) || _depQueue.Any(q => q.f.Callsign == l.Callsign)) continue;
                 if (l.Reg.Length > 0 && Flights.Any(f => !f.Done && f.Reg == l.Reg)) continue;
                 if (QueueDeparture(l)) _done.Add(Key(l, 'D'));
             }
@@ -2221,7 +2221,7 @@ public sealed partial class TrafficWorld
             {
                 var u = Until(l.ArrMin);
                 if (u > 50 || u < 1 || _done.Contains(Key(l, 'A'))) continue;
-                if (CallsignBusy(l.Callsign) || FlownHere(l.Callsign, 'A')) continue;
+                if (CallsignBusy(l.Callsign) || FlownHere(l.Callsign, 'A') || IsUsersFlight(l.Callsign, l.Dep, l.Arr)) continue;
                 if (l.Reg.Length > 0 && Flights.Any(f => !f.Done && f.Reg == l.Reg)) continue;
                 var np = NetworkPosition(l);
                 if (np is null) continue;
@@ -2472,7 +2472,7 @@ public sealed partial class TrafficWorld
         {
             var u = Until(l.DepMin);
             if (u <= 3 || u > GateBeforeMin) continue;
-            if (_done.Contains(Key(l, 'D')) || CallsignBusy(l.Callsign) || FlownHere(l.Callsign, 'D')) continue;
+            if (_done.Contains(Key(l, 'D')) || CallsignBusy(l.Callsign) || FlownHere(l.Callsign, 'D') || IsUsersFlight(l.Callsign, l.Dep, l.Arr)) continue;
             if (l.Reg.Length > 0 && Flights.Any(f => !f.Done && f.Reg == l.Reg)) continue;   // still flying in, or already there
             if (l.Reg.Length == 0 && Flights.Any(f => !f.Done && f.Kind == "parked" && f.Callsign == l.Callsign)) continue;
             var gate = FindGate(Perf.For(l.Type), l.Operator, l.Airline, l.Callsign);
@@ -2502,7 +2502,7 @@ public sealed partial class TrafficWorld
             var u = Until(l.DepMin);
             if (u > 8 || u < -15) continue;   // boarding from 8 minutes before (it may push up to 5 early)
             if (_done.Contains(Key(l, 'D'))) continue;
-            if (CallsignBusy(l.Callsign) || FlownHere(l.Callsign, 'D')) continue;   // the same flight number still flying: this one waits
+            if (CallsignBusy(l.Callsign) || FlownHere(l.Callsign, 'D') || IsUsersFlight(l.Callsign, l.Dep, l.Arr)) continue;   // the same flight number still flying: this one waits
             _done.Add(Key(l, 'D'));
             if (active >= maxActive && !UnderShare("departure", maxActive)) { Log($"{l.Callsign}: skipped (traffic limit)"); continue; }
             var f = Flights.FirstOrDefault(x => !x.Done && (l.Reg.Length > 0 ? x.Reg == l.Reg : x.Callsign == l.Callsign && double.IsNaN(x.ArrivedAt))
@@ -2534,7 +2534,7 @@ public sealed partial class TrafficWorld
             if (u > 75 || u < 1) continue;
             if (l.Reg.Length > 0 && Flights.Any(f => !f.Done && f.Reg == l.Reg)) continue;   // that airframe is still around
             if (_done.Contains(Key(l, 'A'))) continue;
-            if (CallsignBusy(l.Callsign) || FlownHere(l.Callsign, 'A')) continue;
+            if (CallsignBusy(l.Callsign) || FlownHere(l.Callsign, 'A') || IsUsersFlight(l.Callsign, l.Dep, l.Arr)) continue;
             if (u > 13 || NetPosOf(l) is not null)
             {
                 var np = NetPosOf(l);
@@ -11431,6 +11431,26 @@ public sealed partial class TrafficWorld
     }
     private readonly Dictionary<string, double> _landedHere = new(), _leftHere = new();
     private readonly HashSet<string> _flownHereLogged = new();
+
+    /// <summary>The user's own flight — the SimBrief callsign between the same two airports (user, 14 Dec: "the user
+    /// aircraft stays, the AI one is removed"); the same callsign on another city pair is another leg and stays.</summary>
+    private bool IsUsersFlight(string cs, string? dep, string? arr) => UserCallsign.Length > 0 && cs.Equals(UserCallsign, StringComparison.OrdinalIgnoreCase)
+        && UserOrigin is { Length: > 0 } uo && UserDestination is { Length: > 0 } ud
+        && string.Equals(dep, uo, StringComparison.OrdinalIgnoreCase) && string.Equals(arr, ud, StringComparison.OrdinalIgnoreCase);
+    private readonly HashSet<string> _usersFlightLogged = new();
+
+    /// <summary>LAIA's copy of the user's own flight, if any is here: removed (logged once).</summary>
+    private void DropUsersFlightCopy()
+    {
+        foreach (var f in Flights)
+        {
+            if (f.Done || f == UserArr || f.Test) continue;
+            var (dep, arr) = f.Kind == "arrival" ? (f.Other, Apt.Icao) : f.Kind is "departure" or "parked" ? (Apt.Icao, f.Other) : ((string?)null, (string?)null);
+            if (dep is null || !IsUsersFlight(f.Callsign, dep, arr)) continue;
+            f.Done = true;
+            if (_usersFlightLogged.Add(f.Callsign)) Log($"{f.Callsign}: removed — you're flying {f.Callsign} {dep}–{arr} yourself (the same flight)");
+        }
+    }
 
     private bool CallsignBusy(string cs) => cs.Length > 0 && (Flights.Any(f => !f.Done && f.Kind != "parked" && f.Callsign == cs) || (CallsignInUse?.Invoke(cs) ?? false));
 

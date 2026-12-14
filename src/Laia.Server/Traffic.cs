@@ -2024,6 +2024,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                             w.UserType = plan?.Aircraft ?? "";
                             w.UserDestination = plan?.Destination;
                             w.UserOrigin = plan?.Origin;
+                            network.UserFlight = plan is { Callsign.Length: > 0, Origin.Length: > 0, Destination.Length: > 0 } up0 ? (up0.Callsign, up0.Origin, up0.Destination) : null;
                             w.UserStar = plan?.Star;
                             w.UserStarFrom = plan?.Star is { Length: > 0 } pst && plan.Route.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 1 } toks
                                 && Array.FindLastIndex(toks, x => x.Equals(pst, StringComparison.OrdinalIgnoreCase)) is > 0 and var si ? toks[si - 1] : null;

@@ -26,16 +26,21 @@ internal sealed class Updater
     public event Action? ExitRequested;
 
     public Updater(Func<ServerInfo?> server) => _server = server;
+    /// <summary>On the cloud server (the NAS): it updates itself overnight, so LAIA Sim neither offers nor asks for it.</summary>
+    public Func<bool> IsCloud { get; set; } = () => false;
 
     public string? Latest => _latest?.Version;
     public bool SimUpdate => _latest?.SimUrl is not null && Updates.IsNewer(_latest.Version, Current);
-    public bool ServerUpdate => _latest?.ServerUrl is not null && _serverVersion is not null && Updates.IsNewer(_latest.Version, _serverVersion);
+    public bool ServerUpdate => !IsCloud() && _latest?.ServerUrl is not null && _serverVersion is not null && Updates.IsNewer(_latest.Version, _serverVersion);
+    /// <summary>The cloud server is behind: it catches up by itself overnight (user, 14 Dec: the menu said "Update the ATC PC").</summary>
+    public bool CloudBehind => IsCloud() && _latest is not null && _serverVersion is not null && Updates.IsNewer(_latest.Version, _serverVersion);
     public bool Available => SimUpdate || ServerUpdate;
 
     public string MenuText =>
         SimUpdate && ServerUpdate ? $"Update LAIA to {_latest!.Version} (both PCs)"
-        : SimUpdate ? $"Update LAIA Sim to {_latest!.Version}"
+        : SimUpdate ? $"Update LAIA Sim to {_latest!.Version}{(CloudBehind ? " (the NAS updates itself tonight)" : "")}"
         : ServerUpdate ? $"Update the ATC PC to {_latest!.Version}"
+        : CloudBehind ? $"LAIA Sim is up to date — the NAS updates itself tonight ({_serverVersion} → {_latest!.Version})"
         : "LAIA is up to date";
 
     /// <summary>Called every few seconds by the tray heartbeat; does real work only now and then.</summary>
@@ -66,7 +71,7 @@ internal sealed class Updater
             _latest = await Updates.LatestAsync(_github);
             if (Available)
             {
-                Log.Write($"Update available: {_latest!.Version} (this PC {Current}, ATC PC {_serverVersion ?? "?"})");
+                Log.Write($"Update available: {_latest!.Version} (this PC {Current}, {(IsCloud() ? "cloud server" : "ATC PC")} {_serverVersion ?? "?"})");
                 if (!_announced) { _announced = true; Notify?.Invoke("LAIA update available", MenuText + " — right-click the LAIA icon to install."); }
             }
         }
@@ -127,7 +132,8 @@ internal sealed class Updater
                 try { Process.Start(new ProcessStartInfo("https://github.com/dlunior/LAIA/releases") { UseShellExecute = true }); } catch { }
             }
         }
-        else if (!ServerUpdate) Notify?.Invoke("LAIA", $"Both PCs are up to date ({_latest.Version}).");
+        else if (CloudBehind) Notify?.Invoke("LAIA", $"LAIA Sim is up to date ({_latest.Version}). The cloud server on the NAS is on {_serverVersion} and updates itself tonight.");
+        else if (!ServerUpdate) Notify?.Invoke("LAIA", IsCloud() ? $"LAIA Sim and the cloud server are up to date ({_latest.Version})." : $"Both PCs are up to date ({_latest.Version}).");
     }
 
     /// <summary>

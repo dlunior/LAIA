@@ -156,6 +156,11 @@ internal sealed class SettingsForm : Form
             else if (c.Tag is int want) c.Width = Math.Min((int)(want * Theme.Scale(f)), avail);
             else if (c is FlowLayoutPanel row)
             {
+                // A row of buttons wider than the page wraps onto a second line instead of pushing the page sideways
+                // (user, 14 Dec: a sideways scrollbar on Connection, "Search again" and "Open control page" side by side).
+                var all = row.Controls.Cast<Control>().Sum(x => x.Width + x.Margin.Horizontal);
+                row.WrapContents = all > avail;
+                row.MaximumSize = new Size(avail, 0);
                 var others = row.Controls.Cast<Control>().Where(x => x.Tag is not int).Sum(x => x.Width + x.Margin.Horizontal);
                 foreach (Control x in row.Controls)
                     if (x.Tag is int w) x.Width = Math.Max((int)(160 * Theme.Scale(f)), Math.Min((int)(w * Theme.Scale(f)), avail - others - x.Margin.Horizontal));
