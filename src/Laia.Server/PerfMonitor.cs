@@ -24,6 +24,20 @@ public sealed class PerfMonitor(ILogger<PerfMonitor> log) : BackgroundService
     public object? Latest { get; private set; }
 
     /// <summary>One traffic update: how long it took, how long it waited for the lock, and its parts (name → ms).</summary>
+    private readonly Dictionary<string, (int n, double ms, double max, long bytes)> _fetches = new();
+
+    /// <summary>A fetch of the traffic (LAIA Sim's positions, the live map): how long it took to put together, and its size
+    /// (user, 14 Dec: "do you suspect it's the sending of models and positions to a user PC that is the culprit?" —
+    /// it wasn't measured).</summary>
+    public void Fetch(string what, double ms, long bytes)
+    {
+        lock (_gate)
+        {
+            var f = _fetches.GetValueOrDefault(what);
+            _fetches[what] = (f.n + 1, f.ms + ms, Math.Max(f.max, ms), f.bytes + bytes);
+        }
+    }
+
     public void Tick(double ms, double lockMs, IReadOnlyList<(string part, double ms)> parts)
     {
         lock (_gate)
@@ -130,14 +144,17 @@ public sealed class PerfMonitor(ILogger<PerfMonitor> log) : BackgroundService
                 try { (memPct, memGb) = ReadMemory(); } catch { }
                 var laiaMb = proc.WorkingSet64 / 1048576.0;
                 var gpu = OperatingSystem.IsWindows() ? await GpuAsync(ct) : null;
-                int ticks, slow, over; double avg, max, maxLock; string where;
+                int ticks, slow, over; double avg, max, maxLock; string where; string fetches;
                 lock (_gate)
                 {
+                    fetches = string.Join(", ", _fetches.Select(kv => $"{kv.Key} {kv.Value.n} (average {kv.Value.ms / Math.Max(1, kv.Value.n):0.0} ms, longest {kv.Value.max:0} ms, {kv.Value.bytes / Math.Max(1, kv.Value.n) / 1024.0:0} KB each)"));
+                    _fetches.Clear();
                     ticks = _ticks; slow = _slow; over = _overBudget; avg = _ticks > 0 ? _sumMs / _ticks : 0; max = _maxMs; maxLock = _maxLockMs; where = _maxWhere;
                     _ticks = 0; _slow = 0; _overBudget = 0; _sumMs = 0; _maxMs = 0; _maxLockMs = 0; _maxWhere = "";
                 }
                 var line = $"PC processor {(pcCpu is { } pc ? $"{pc:0}%" : "?")} (LAIA {laiaCpu:0.0}%), memory {(memPct is { } mp ? $"{mp:0}% of {memGb:0} GB" : "?")} (LAIA {laiaMb:N0} MB); "
                     + $"traffic updates {ticks} (average {avg:0.0} ms, longest {max:0} ms{(where.Length > 0 && max >= 50 ? $": {where}" : "")}, {over} over the {BudgetMs:0} ms budget, {slow} over 250 ms{(maxLock > 50 ? $", longest wait for the lock {maxLock:0} ms" : "")}); "
+                    + (fetches.Length > 0 ? $"fetches: {fetches}; " : "")
                     + $".NET pauses {pauseMs:0} ms" + (OperatingSystem.IsWindows() ? $"; graphics card {gpu?.text ?? "not read"}" : "");
                 log.LogInformation("Performance, last minute: {line}", line);
                 Latest = new

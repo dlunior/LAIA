@@ -293,10 +293,20 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
 
     // ------------------------------------------------------------------ what LAIA Sim draws
 
+    /// <summary>The positions for LAIA Sim, put together at the end of each traffic update (user, 14 Dec: every fetch made the
+    /// traffic wait while it was built — up to 80–105 ms most minutes on the NAS); a fetch just takes the latest.</summary>
+    private volatile List<TrafficAircraft>? _snap;
+    private DateTime _snapAt;
+
     public List<TrafficAircraft> Snapshot()
     {
+        if (_snap is { } ready && DateTime.UtcNow - _snapAt < TimeSpan.FromSeconds(1)) return ready;
+        lock (_gate) return BuildSnapshot();
+    }
+
+    private List<TrafficAircraft> BuildSnapshot()
+    {
         var sim = state.Sim;
-        lock (_gate)
         {
             var drawn = DrawnIds();
             var list = new List<TrafficAircraft>();
@@ -1173,13 +1183,25 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 approach = w?.ApproachInUse,
                 runways,
                 flights,
-                net = withSky ? NetFlights(w, live ? sim!.Lat : (double?)null, live ? sim!.Lon : null) : null,
+                net = withSky ? NetFlightsCached(w, live ? sim!.Lat : (double?)null, live ? sim!.Lon : null) : null,
                 netStatus = network.Status,
             };
         }
     }
 
     private const double NetRadiusNm = 400;
+    private (DateTime at, List<object> list)? _netCache;
+
+    /// <summary>The map's whole-sky layer, worked out at most every 15 s (user, 14 Dec: "the whole sky traffic isn't really
+    /// near the user, maybe we can lower the refresh rate on that"; on the NAS each map refresh packed up to 1,500
+    /// flights inside the traffic lock).</summary>
+    private List<object> NetFlightsCached(TrafficWorld? w, double? lat, double? lon)
+    {
+        if (_netCache is { } c && DateTime.UtcNow - c.at < TimeSpan.FromSeconds(15)) return c.list;
+        var list = NetFlights(w, lat, lon);
+        _netCache = (DateTime.UtcNow, list);
+        return list;
+    }
 
     /// <summary>The rest of the sky: scheduled flights flying logically (not drawn in the sim), around the user or the airport.</summary>
     private List<object> NetFlights(TrafficWorld? w, double? lat, double? lon)
@@ -1439,7 +1461,19 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     }
 
     /// <summary>For the control page.</summary>
+    private (DateTime at, object o)? _statusCache;
+
+    /// <summary>The status for LAIA Sim and the control page, worked out at most every 2 s (it counts the whole sky's flights
+    /// in the air, and LAIA Sim asks four times a second — inside the traffic lock).</summary>
     public object Status()
+    {
+        if (_statusCache is { } c && DateTime.UtcNow - c.at < TimeSpan.FromSeconds(2)) return c.o;
+        var o = StatusNow();
+        _statusCache = (DateTime.UtcNow, o);
+        return o;
+    }
+
+    private object StatusNow()
     {
         lock (_gate)
         {
@@ -2079,7 +2113,9 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                             var sw1 = System.Diagnostics.Stopwatch.StartNew();
                             try { w.Step(dt); }
                             catch (Exception ex) { log.LogWarning("{icao} step failed: {msg}", w.Apt.Icao, ex.Message); }
-                            times[w.Apt.Icao] = sw1.Elapsed.TotalMilliseconds;
+                            var ms1 = sw1.Elapsed.TotalMilliseconds;
+                            // A slow airport says where its time went (user, 14 Dec, NAS: "KATL 1,1xx ms" every 20 s, nothing more).
+                            times[ms1 >= 100 && w.StepPartsText(3) is { Length: > 0 } wp ? $"{w.Apt.Icao} ({wp})" : w.Apt.Icao] = ms1;
                         });
                         partSw.Restart();
                         foreach (var (k, v) in times.OrderByDescending(x => x.Value)) parts.Add((k, v));
@@ -2123,6 +2159,8 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                         }
                     }
                     try { SelfTestStep(); } catch (Exception ex) { log.LogInformation("Self-test stopped: {msg}", ex.Message); _shadow = null; _shadowDoneFor = _shadowKey; }
+                    try { _snap = BuildSnapshot(); _snapAt = DateTime.UtcNow; } catch { _snap = null; }
+                    Part("positions for LAIA Sim");
                     _stampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 }
             }

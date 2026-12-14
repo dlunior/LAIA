@@ -1239,12 +1239,37 @@ public sealed partial class TrafficWorld
 
     private double _userMovedAt = -1e9;
 
+    /// <summary>
+    /// Where the last step's time went (user, 14 Dec, KATL on the NAS: "KATL 1,1xx ms" every 20 s with nothing to say what
+    /// it was): each part's milliseconds, for the performance lines.
+    /// </summary>
+    public readonly Dictionary<string, double> StepParts = new();
+    private readonly System.Diagnostics.Stopwatch _stepSw = new();
+    private double _markAt;
+    private void Mark(string part)
+    {
+        var now = _stepSw.Elapsed.TotalMilliseconds;
+        StepParts[part] = StepParts.GetValueOrDefault(part) + (now - _markAt);
+        _markAt = now;
+    }
+    /// <summary>The biggest parts of the last step, e.g. "runway planning 950 ms, flying 120 ms".</summary>
+    public string StepPartsText(int n = 4) => string.Join(", ", StepParts.Where(kv => kv.Value >= 5).OrderByDescending(kv => kv.Value).Take(n).Select(kv => $"{kv.Key} {kv.Value:0} ms"));
+
     public void Step(double dt)
+    {
+        StepParts.Clear(); _stepSw.Restart(); _markAt = 0;
+        try { StepCore(dt); }
+        finally { Mark("the rest"); }
+    }
+
+    private void StepCore(double dt)
     {
         Time += dt;
         if (UserPos is not null && (!UserOnGround || UserGs > 3)) _userMovedAt = Time;
         if (!HoldRunways && (ArrRwy is null || Time - _lastRunwayCheck > 120)) { SelectRunways(); _lastRunwayCheck = Time; }
+        Mark("runway choice");
         UpdateTaxiFlow();
+        Mark("taxi flow");
         foreach (var f in Flights)
         {
             f.Age += dt;
@@ -1263,6 +1288,7 @@ public sealed partial class TrafficWorld
             if (Schedule is { Legs.Count: > 0 } && WeekMinute >= 0) RunSchedule();
             else if (GenericTraffic) Schedule_();
         }
+        Mark("schedule");
         if (Level == TrafficLevel.Off) foreach (var f in Flights) if (!f.Test) f.Done = true;
         var sig = string.Join(",", ArrRwys.Select(e => e.Ident)) + "|" + string.Join(",", DepRwys.Select(e => e.Ident));
         if (_rwySig.Length > 0 && sig != _rwySig) { try { FlowChanged(); } catch (Exception ex) { Log("Runway change: " + ex.Message); } }
@@ -1273,6 +1299,7 @@ public sealed partial class TrafficWorld
             try { Advance(f, dt); RecordTrail(f); CheckPlannedIntercept(f); WatchFlown(f); BandSample(f); CaptureCheck(f); if (!f.OnGround && f.Checks.Count > 0) CheckRestrictions(f); if (!f.OnGround && f.Fixes.Count > 0) CheckFixes(f); }
             catch (Exception ex) { Log($"{f.Callsign}: {ex.Message}; removed"); f.Done = true; }
         }
+        Mark("flying and checks");
         foreach (var f in Flights.Where(f => f.Done && f.Spot is not null)) f.Spot = null;
         foreach (var f in _coneReplan.ToList())
         {
@@ -1310,17 +1337,23 @@ public sealed partial class TrafficWorld
             f.S = 0; f.Frozen = false; f.EtaAt = -99;
             RefreshEta(f);
         }
+        Mark("re-plans onto the real data");
         if (Time - _lastDepPredict >= 5) { _lastDepPredict = Time; try { PredictDepartures(); } catch { } }
+        Mark("departure predictions");
         if (Time - _lastSepWatch >= 2) { _lastSepWatch = Time; try { WatchSeparation(); } catch { } try { SeparateOwnArrivals(); } catch { } try { StreamSpacing(); } catch (Exception ex) { Log("Stream spacing failed: " + ex.Message); } try { DropUsersFlightCopy(); } catch { } }
         // Landing order on each runway, by predicted time, and the arrival manager: each arrival's slot is the later of
         // its own unhindered time and the slot ahead plus the gap needed; the difference is the delay it should lose
         // far out with speed (cruise and descent slower), so it reaches the approach already spaced instead of holding.
+        Mark("separation and spacing");
         // The user takes part with a generous planned slot (M8): LAIA's arrivals space around it.
         try { UpdateUserArrival(); } catch { UserArr = null; }
+        Mark("your arrival");
         if (Time - _lastTmi >= 60) { _lastTmi = Time; try { TrafficManagement(); } catch { } }
+        Mark("traffic management");
         // Every 30 s, and at once when an arrival it hasn't planned yet appears (before its delay is taken anywhere).
         if (Time - _lastPlan >= 30 || Flights.Any(f => f.Kind == "arrival" && !f.Planned && !f.Done && !f.OnGround && !double.IsNaN(f.EtaNominal)))
         { _lastPlan = Time; try { PlanRunways(); } catch (Exception ex) { Log("Runway planning failed: " + ex.Message); } }
+        Mark("runway planning");
         var sequenced = Flights.Where(f => f.Kind == "arrival" && !f.OnGround && !f.Done && !double.IsNaN(f.EtaSec) && f.Rwy is not null && f.Phase != "go-around").ToList();
         if (UserArr is { } ua) sequenced.Add(ua);
         // Runways that depend on each other — two that cross (7110.65 3-10-4), or close parallels less than 2,500 ft
@@ -1492,7 +1525,9 @@ public sealed partial class TrafficWorld
             }
             if (UserArr is { } me && ordered.Contains(me)) DescribeUserSequence(ordered);
         }
+        Mark("landing sequence");
         try { UpdateNotices(); } catch { }
+        Mark("your notices");
         Flights.RemoveAll(f => f.Done);
     }
 
