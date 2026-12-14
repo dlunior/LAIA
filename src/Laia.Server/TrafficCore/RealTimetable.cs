@@ -22,8 +22,8 @@ public static class RealTimetable
     {
         public List<ScheduleLeg> Legs = new();
         public Dictionary<string, int> WeeklyAt = new(StringComparer.OrdinalIgnoreCase);
-        public int Seen, NoEnd, NoLivery, Cargo, Kept;
-        public string Summary => $"{Kept:N0} flights a week from {Seen:N0} seen ({NoEnd:N0} with an end not seen, {NoLivery:N0} with no installed livery, {Cargo:N0} cargo left out)";
+        public int Seen, NoEnd, NoLivery, Cargo, Kept, Merged;
+        public string Summary => $"{Kept:N0} flights a week from {Seen:N0} seen ({NoEnd:N0} with an end not seen, {NoLivery:N0} with no installed livery, {Cargo:N0} cargo left out; timetable: {Merged:N0} duplicate flights merged)";
     }
 
     /// <summary>Minutes from Monday 00:00 UTC (the AIG week).</summary>
@@ -51,6 +51,7 @@ public static class RealTimetable
         var all = days.SelectMany(d => d).Where(l => !double.IsNaN(l.DepT) || !double.IsNaN(l.ArrT))
             .OrderByDescending(l => double.IsNaN(l.DepT) ? l.ArrT : l.DepT).ToList();
         var seen = new HashSet<(string cs, int dow)>();
+        var keptMin = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
         foreach (var l in all)
         {
             res.Seen++;
@@ -73,8 +74,18 @@ public static class RealTimetable
                 if (double.IsNaN(depT)) depT = arrT - block; else arrT = depT + block;
             }
             var depMin = WeekMinute(depT - 12 * 60);
-            var key = (l.Callsign, depMin / 1440);
+            // The day by the LOCAL date where it departs (user, 13 Dec, KSEA–KIAD: JZA620 and SCX3019 leave around midnight
+            // UTC — about 7 pm Eastern — so some weeks they counted as one UTC day, others the next, and the same evening
+            // flight was flown twice, 30–50 minutes apart). The time zone from the longitude (an hour per 15°) is
+            // plenty for telling the days apart.
+            var offH = locate(dep) is { } dp ? Math.Round(dp.lon / 15) : 0;
+            var localDay = WeekMinute(depT - 12 * 60 + offH * 3600) / 1440;
+            var key = (l.Callsign, localDay);
             if (!seen.Add(key)) continue;
+            // And never two of the same flight from the same airport within 4 hours of each other in the week: the newest kept.
+            var dk = l.Callsign + "|" + dep;
+            if (keptMin.TryGetValue(dk, out var mins) && mins.Any(m => { var dd = Math.Abs(m - depMin) % 10080; return Math.Min(dd, 10080 - dd) < 240; }))
+            { res.Merged++; continue; }
             var title = ""; var brand = op;
             if (l.Reg.Length > 0 && byReg.TryGetValue(l.Reg, out var ai)) { title = ai.Title; if (ai.Brand.Length > 0) brand = ai.Brand; }
             else if (brandFor?.Invoke(l.Callsign, op, dep, arr) is { Length: 3 } bf) brand = bf;
@@ -85,6 +96,8 @@ public static class RealTimetable
                 Dep = dep, Arr = arr, DepMin = depMin, ArrMin = WeekMinute(arrT + 6 * 60),
             };
             res.Legs.Add(leg);
+            if (!keptMin.TryGetValue(dk, out var km)) keptMin[dk] = km = new List<int>();
+            km.Add(depMin);
             res.WeeklyAt[dep] = res.WeeklyAt.GetValueOrDefault(dep) + 1;
             res.WeeklyAt[arr] = res.WeeklyAt.GetValueOrDefault(arr) + 1;
             res.Kept++;

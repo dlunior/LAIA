@@ -123,7 +123,13 @@ public sealed partial class TrafficWorld
         var dNow = (u - r.Threshold).Length / nmM;
         if (dNow <= 44)
         {
-            if (NearRealArrivals(r, u, UserTrack) is { } near) return (near.nm, near.sec, near.n, $"the real average of {near.n} arrivals to {r.Ident} from near you");
+            if (NearRealArrivals(r, u, UserTrack) is { } near)
+            {
+                // Clearly slower than they were here (more than 10%), inside 40 nm: your own speed counts too (13 Dec).
+                var sec = near.sec;
+                if (dNow < 40 && !double.IsNaN(near.kt) && UserGs > 60 && UserGs < 0.9 * near.kt) sec *= Math.Min(1.5, near.kt / UserGs);
+                return (near.nm, sec, near.n, $"the real average of {near.n} {(near.fam.Length > 0 ? near.fam + " " : "")}arrivals to {r.Ident} from near you{(sec > near.sec + 1 ? $", slower than them ({UserGs:0} kt against {near.kt:0})" : "")}");
+            }
             return null;
         }
         // Beyond 45 nm: the real routes into this airport near the user, going the same way.
@@ -184,10 +190,13 @@ public sealed partial class TrafficWorld
         return (WMedian(c => c.nm), WMedian(c => c.sec), flights, $"the real average of {flights} flights on {cands.Count} real route(s) into {Apt.Icao} near you");
     }
 
-    private readonly Dictionary<string, List<(double[][] pts, double[] cumNm)>> _realArrPts = new();
+    private readonly Dictionary<string, List<(double[][] pts, double[] cumNm, string fam)>> _realArrPts = new();
     /// <summary>Real arrivals to this runway that passed within 3 nm of a point heading within 60° of a direction: the
-    /// median of their flying miles and seconds left to landing from there (eight or more needed).</summary>
-    private (double nm, double sec, int n)? NearRealArrivals(RunwayEnd r, V2 at, double dir)
+    /// median of their flying miles and seconds left to landing from there, and their median speed over the ground there
+    /// (eight or more needed). Of the user's aircraft family first (user, 13 Dec: "different aircraft have different
+    /// landing speeds" — a 737 measured against 737s and A320s, not a mix with regional jets and widebodies) when eight or
+    /// more of that family passed there; otherwise all of them.</summary>
+    private (double nm, double sec, int n, double kt, string fam)? NearRealArrivals(RunwayEnd r, V2 at, double dir)
     {
         if (Learned is not { Samples.Count: > 0 } prof) return null;
         var key = r.Ident;
@@ -201,13 +210,14 @@ public sealed partial class TrafficWorld
                 var pts = smp.Points.ToArray();
                 var cum = new double[pts.Length];
                 for (var i = pts.Length - 2; i >= 0; i--) cum[i] = cum[i + 1] + Geo2.DistanceNm(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
-                list.Add((pts, cum));
+                list.Add((pts, cum, AirportProfile.ApproachFamily(smp.Type)));
             }
             _realArrPts[key] = list;
         }
-        var nms = new List<double>(); var secs = new List<double>();
+        var myFam = AirportProfile.ApproachFamily(UserType);
         var (la, lo) = Apt.Map.ToLatLon(at);
-        foreach (var (pts, cum) in list)
+        var hits = new List<(double nm, double sec, double kt, string fam)>();
+        foreach (var (pts, cum, fam) in list)
         {
             var best = double.MaxValue; var bi = -1;
             for (var i = 0; i + 1 < pts.Length; i++)
@@ -218,14 +228,18 @@ public sealed partial class TrafficWorld
                 if (Math.Abs(Geo2.Diff(brg, dir)) > 60) continue;
                 best = d; bi = i;
             }
-            if (bi < 0 || best > 3) continue;
-            // From the point's own place, plus the little way from here to it.
-            nms.Add(cum[bi] + best * 0.5);
-            if (pts[bi][3] > 0) secs.Add(pts[bi][3]);
+            if (bi < 0 || best > 3 || pts[bi][3] <= 0) continue;
+            // Its speed there: the next couple of points.
+            var j = Math.Min(pts.Length - 1, bi + 2);
+            var dtS = pts[bi][3] - pts[j][3];
+            var kt = dtS > 5 ? (cum[bi] - cum[j]) / dtS * 3600 : double.NaN;
+            hits.Add((cum[bi] + best * 0.5, pts[bi][3], kt, fam));
         }
-        if (nms.Count < 8 || secs.Count < 8) return null;
-        nms.Sort(); secs.Sort();
-        return (nms[nms.Count / 2], secs[secs.Count / 2], nms.Count);
+        var mine = myFam.Length > 0 ? hits.Where(h => h.fam == myFam).ToList() : new();
+        var use = mine.Count >= 8 ? mine : hits;
+        if (use.Count < 8) return null;
+        double Med(IEnumerable<double> xs) { var l = xs.Where(x => !double.IsNaN(x)).OrderBy(x => x).ToList(); return l.Count == 0 ? double.NaN : l[l.Count / 2]; }
+        return (Med(use.Select(h => h.nm)), Med(use.Select(h => h.sec)), use.Count, Med(use.Select(h => h.kt)), mine.Count >= 8 ? myFam : "");
     }
     private object? _realArrFor;
 
@@ -690,7 +704,9 @@ public sealed partial class TrafficWorld
         else if (UserNmHow == "on the final")
         {
             // On the final the miles are exact; the minutes still from the real arrivals there when there are enough.
-            raw = NearRealArrivals(f.Rwy, u, UserTrack) is { } rf && nmTrack > 2 ? rf.sec * nmTrack / Math.Max(0.5, rf.nm) : UserEtaSec(nmTrack);
+            raw = NearRealArrivals(f.Rwy, u, UserTrack) is { } rf && nmTrack > 2
+                ? rf.sec * nmTrack / Math.Max(0.5, rf.nm) * (!double.IsNaN(rf.kt) && UserGs > 60 && UserGs < 0.9 * rf.kt ? Math.Min(1.5, rf.kt / UserGs) : 1)
+                : UserEtaSec(nmTrack);
         }
         else if (UserRealToGo(f.Rwy, u) is not { } real) raw = UserEtaSec(nmTrack);
         else { nmRaw = real.nm; raw = real.sec; UserNmHow = real.how; }
@@ -1019,19 +1035,75 @@ public sealed partial class TrafficWorld
         if (UserOrigin is { Length: > 0 } org && !org.Equals(Apt.Icao, StringComparison.OrdinalIgnoreCase)) return;
         var deps = Flights.Where(o => o.Kind == "departure" && !o.Done && o.OnGround && o.Rwy is not null
             && o.Phase is "taxi" or "holding short" or "lining up" or "lined up").ToList();
-        if (deps.Count == 0) return;
-        RunwayEnd? rwy = deps.Where(o => (o.Pos - u).Length < 250).OrderBy(o => (o.Pos - u).Length).FirstOrDefault()?.Rwy;
-        rwy ??= deps.Select(o => o.Rwy!).Distinct().Where(r => (r.Threshold - u).Length < 3000).OrderBy(r => (r.Threshold - u).Length).FirstOrDefault();
+        // The user's departure runway, given once (user, 13 Dec, KSEA: it was guessed from whichever LAIA departure taxied
+        // nearest and flipped 16C → 16L → 16C → 16L; "SimBrief is often wrong … ADS-B data"): of the runways in use for
+        // departures, the one most real departures from here to the user's destination used — else those going the same
+        // way 100 nm out — else the nearest in use. It changes only when the airport changes its runways.
+        var rwy = UserDepartureRunway(u);
         if (rwy is null) return;
+        // Waiting at its hold line (stopped within 150 m of the runway, near its start): first come, first served with
+        // LAIA's own departures (13 Dec).
+        var atHold = UserGs < 3 && Math.Abs(rwy.Offset(u)) is > 0 and < 150 && rwy.Along(u) is > -200 and < 900 && Math.Abs(rwy.Offset(u)) > rwy.WidthM / 2 + 5;
+        if (atHold) { if (double.IsNaN(_userHoldSince) || _userHoldRwy != rwy.Runway) { _userHoldSince = Time; _userHoldRwy = rwy.Runway; } }
+        else if (UserGs > 5) _userHoldSince = double.NaN;
+        if (_userDepNotice.Length > 0 && Time - _userDepNoticeAt < 90) list.Add(new Notice("depr", _userDepNotice, false));
         // On the runway already (lined up): nothing to number.
         if (Math.Abs(rwy.Offset(u)) < rwy.WidthM / 2 + 10 && rwy.Along(u) > -10 && rwy.Along(u) < rwy.LengthM) return;
         var mine = (rwy.Threshold - u).Length;
-        var ahead = deps.Where(o => o.Rwy!.Runway == rwy.Runway &&
-                (o.Phase is "holding short" or "lining up" or "lined up" || (o.Pos - rwy.Threshold).Length < mine - 20))
-            .OrderBy(o => o.Phase is "lined up" or "lining up" ? 0 : o.Phase == "holding short" ? 1 : 2).ThenBy(o => (o.Pos - rwy.Threshold).Length).ToList();
+        // Ahead: those for this runway at the runway or nearer its start than the user, and anything physically ahead of the
+        // user on the taxiway (whatever its runway — it can't be passed; 13 Dec: SKW3052, for 16C, between him and
+        // QXE2065, never mentioned).
+        var fwd = V2.FromBearing(UserTrack);
+        bool OnMyWay(Flight o) { var v = o.Pos - u; var al = V2.Dot(v, fwd); return al > 15 && al < 500 && Math.Abs(v.X * fwd.Y - v.Y * fwd.X) < 30; }
+        var forMine = deps.Where(o => o.Rwy!.Runway == rwy.Runway &&
+                (o.Phase is "holding short" or "lining up" or "lined up" || (o.Pos - rwy.Threshold).Length < mine - 20)).ToList();
+        var inTheWay = deps.Where(o => o.Rwy!.Runway != rwy.Runway && OnMyWay(o)).ToList();
+        var ahead = forMine.OrderBy(o => o.Phase is "lined up" or "lining up" ? 0 : o.Phase == "holding short" ? 1 : 2).ThenBy(o => (o.Pos - rwy.Threshold).Length).ToList();
         var last = ahead.LastOrDefault();
+        var follow = inTheWay.OrderBy(o => (o.Pos - u).Length).FirstOrDefault();
         list.Add(new Notice("depq", $"Number {ahead.Count + 1} for departure, runway {rwy.Ident}" +
-            (last is null ? " — nobody ahead" : $", behind {last.Callsign} ({last.Type})"), false));
+            (last is null ? " — nobody ahead" : $", behind {last.Callsign} ({last.Type})") +
+            (follow is not null ? $"; following {follow.Callsign} (to {follow.Rwy!.Ident}) on the taxiway" : ""), false));
+    }
+
+    private double _userHoldSince = double.NaN; private int _userHoldRwy = -1;
+    /// <summary>The user holding short of this runway since before this time (first in line), for LAIA's departures.</summary>
+    internal bool UserFirstAt(int runway, double since) => !double.IsNaN(_userHoldSince) && _userHoldRwy == runway && _userHoldSince < since - 0.5 && UserOnGround;
+    private RunwayEnd? _userDepRwy; private string _userDepSet = "", _userDepNotice = ""; private double _userDepNoticeAt = -1e9;
+    /// <summary>The user's departure runway (see <see cref="DepartureQueue"/>), chosen once per runway set-up.</summary>
+    internal RunwayEnd? UserDepartureRunway(V2 u)
+    {
+        var inUse = DepRwys.Count > 0 ? DepRwys : DepRwy is { } d1 ? new List<RunwayEnd> { d1 } : new List<RunwayEnd>();
+        if (inUse.Count == 0) return null;
+        var set = string.Join("/", inUse.Select(e => e.Ident));
+        if (_userDepRwy is not null && set == _userDepSet) return _userDepRwy;
+        var changed = _userDepRwy is not null;
+        RunwayEnd pick = inUse.OrderBy(e => (e.Threshold - u).Length).First();
+        var why = "the nearest in use (too few real departures to tell)";
+        if (inUse.Count > 1 && Learned is { Departures100.Count: > 0 } lp)
+        {
+            var dest = UserDestination ?? "";
+            var off = lp.Departures100.Where(dd => inUse.Any(e => e.Ident == dd.Runway)).ToList();
+            var to = dest.Length > 0 ? off.Where(dd => dd.To.Equals(dest, StringComparison.OrdinalIgnoreCase)).ToList() : new();
+            var how = to.Count >= 8 ? $"real departures to {dest}" : "";
+            if (to.Count < 8 && dest.Length > 0 && Locate?.Invoke(dest) is { } dl)
+            {
+                var brg = Geo2.BearingDeg(Apt.Data.Lat, Apt.Data.Lon, dl.lat, dl.lon);
+                to = off.Where(dd => Math.Abs(Geo2.Diff(dd.EndBearing, brg)) <= 20).ToList();
+                how = to.Count >= 8 ? $"real departures going your way ({brg:000}°)" : "";
+            }
+            if (how.Length > 0)
+            {
+                var shares = to.GroupBy(dd => dd.Runway).Select(g => (r: g.Key, n: g.Count())).OrderByDescending(x => x.n).ToList();
+                pick = inUse.First(e => e.Ident == shares[0].r);
+                why = $"{how}: {string.Join(", ", shares.Select(x => $"{x.r} {100.0 * x.n / to.Count:0}%"))}";
+            }
+        }
+        _userDepRwy = pick; _userDepSet = set;
+        _userDepNotice = $"{(changed ? "Runway change — " : "")}Expect runway {pick.Ident} for departure ({why})";
+        _userDepNoticeAt = Time;
+        Log($"{UserCallsign} (you): departure runway {pick.Ident} of {set} — {why}");
+        return pick;
     }
 
     /// <summary>The notices that matter now (rebuilt every step, shown while true).</summary>
@@ -1139,7 +1211,9 @@ public sealed partial class TrafficWorld
         foreach (var o in Flights.Where(o => !o.Done && o.OnGround && o.BlockedByUser && o.BlockedFor > 5))
             list.Add(new Notice("wait-" + o.Id, $"{o.Callsign} ({o.Type}) is {(o.Phase == "boarding" || o.Phase == "pushback" ? "waiting to push back" : "holding")} for you", false));
         AllClear(u, list);
-        Notices = list.GroupBy(n => n.Id).Select(g => g.First()).OrderBy(n => n.Clear).Take(4).ToList();
+        // The same rule as in the air (user, 13 Dec, KSEA: "pushing back on your right, 49 m … 50 m …" 32 times; "Give
+        // way … 129 m … in 0 s" 10 times): a notice changes only when something in it matters.
+        Notices = list.GroupBy(n => n.Id).Select(g => g.First()).OrderBy(n => n.Clear).Take(4).Select(Steady).ToList();
         LogNotices();
     }
 
@@ -1151,7 +1225,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     private Notice Steady(Notice n)
     {
-        var sig = System.Text.RegularExpressions.Regex.Replace(n.Text, @"\d[\d,]*(\.\d+)?\s*(nm|min|ft|o'clock|s\b)", "#");
+        var sig = System.Text.RegularExpressions.Regex.Replace(n.Text, @"\d[\d,]*(\.\d+)?\s*(nm|min|ft|o'clock|m\b|s\b)", "#");
         if (_steady.TryGetValue(n.Id, out var was) && was.sig == sig && Time - was.at < 120) return n with { Text = was.text };
         _steady[n.Id] = (sig, n.Text, Time);
         return n;
@@ -1194,7 +1268,7 @@ public sealed partial class TrafficWorld
             var ahead = V2.Dot(v, fwd); var lateral = Math.Abs(v.X * fwd.Y - v.Y * fwd.X);
             if (ahead > 0 && ahead < 400 && lateral < 30 && Math.Abs(Geo2.Diff(o.Heading, UserTrack)) > 150 && o.Phase != "pushback")
             {
-                list.Add(new Notice("headon-" + o.Id, $"Traffic ahead coming the other way: {o.Callsign} ({o.Type}), {ahead:0} m — hold position, it will turn off or wait for you", true));
+                list.Add(new Notice("headon-" + o.Id, $"Oncoming: {o.Callsign} ({o.Type}) on your taxiway — {(o.HeadOnHold ? "holding for you" : "it will turn off or wait for you")}", true));
                 continue;
             }
             // Where its route ahead first comes within 30 m of the user's way ahead.
@@ -1221,10 +1295,10 @@ public sealed partial class TrafficWorld
             var theirs = TaxiwayAt(meet.p, (o.Path.At(Math.Min(o.Path.Length, o.S + dir * sA + 10)).p - meet.p).Bearing);
             if (tA <= tU || (Math.Abs(tA - tU) < 15 && sA < sU))
                 list.Add(new Notice("gw-" + o.Id, theirs is not null && theirs != mine && o.Phase != "pushback"
-                    ? $"Hold short of {theirs}{(mine is not null ? $" on {mine}" : "")} for {o.Callsign} ({o.Type}) crossing from the {side}, about {sU:0} m, in {tA:0} s"
-                    : $"Give way: {o.Callsign} ({o.Type}) {what} ahead from the {side}, about {sU:0} m, in {tA:0} s", true));
+                    ? $"Hold short of {theirs}{(mine is not null ? $" on {mine}" : "")} for {o.Callsign} ({o.Type}) crossing from the {side}"
+                    : $"Give way: {o.Callsign} ({o.Type}) {what} ahead from the {side}", true));
             else if (o.Phase != "pushback")
-                list.Add(new Notice("gw-" + o.Id, $"{o.Callsign} ({o.Type}) from the {side} gives way to you ({sU:0} m ahead)", false));
+                list.Add(new Notice("gw-" + o.Id, $"{o.Callsign} ({o.Type}) from the {side} gives way to you", false));
         }
     }
 
@@ -1397,7 +1471,7 @@ public sealed partial class TrafficWorld
             if (d > 80) continue;
             var side = Geo2.Diff((o.Pos - u).Bearing, UserTrack);
             var where = Math.Abs(side) < 45 ? "ahead" : Math.Abs(side) > 135 ? "behind you" : side < 0 ? "on your left" : "on your right";
-            list.Add(new Notice("push-" + o.Id, $"{o.Callsign} ({o.Type}) pushing back {where}, {d:0} m", true));
+            list.Add(new Notice("push-" + o.Id, $"{o.Callsign} ({o.Type}) pushing back {where}", true));
         }
     }
 

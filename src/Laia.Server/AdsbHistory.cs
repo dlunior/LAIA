@@ -298,6 +298,35 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
                     }
                     if (added > 0) log.LogInformation("{icao}: a quiet airport — {n} more stored day(s) learned ({arr} arrivals, {dep} departures now)", a.Icao, added, Seen("arrival"), Seen("departure"));
                 }
+                // Each real track's aircraft type from the collector's flight records for the same days (13 Dec).
+                try
+                {
+                    var legs = new List<TraceLegs.Leg>();
+                    var tdir = Path.Combine(Paths.DataDir, "timetable");
+                    foreach (var d in used)
+                    {
+                        var file = Path.Combine(tdir, d.Day + ".json.gz");
+                        byte[] lb;
+                        if (File.Exists(file) && new FileInfo(file).Length > 0) lb = await File.ReadAllBytesAsync(file, ct);
+                        else
+                        {
+                            using var resp = await http.GetAsync($"{src}/api/legs/{d.Day}", ct);
+                            if (!resp.IsSuccessStatusCode) continue;
+                            lb = await resp.Content.ReadAsByteArrayAsync(ct);
+                        }
+                        if (lb.Length > 2 && lb[0] == 0x1f && lb[1] == 0x8b)
+                        {
+                            using var gz = new GZipStream(new MemoryStream(lb), CompressionMode.Decompress);
+                            using var raw = new MemoryStream();
+                            await gz.CopyToAsync(raw, ct);
+                            lb = raw.ToArray();
+                        }
+                        legs.AddRange(TraceLegs.Read(lb));
+                    }
+                    var tagged = AirportProfile.TagTypes(prof, a.Icao, legs);
+                    log.LogInformation("{icao}: aircraft type known for {n} of {m} learned tracks", a.Icao, tagged, prof.Samples.Count);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException) { log.LogInformation("{icao}: aircraft types not added ({msg})", a.Icao, ex.Message); }
                 Directory.CreateDirectory(Dir);
                 await File.WriteAllTextAsync(Path.Combine(Dir, a.Icao + ".json"), JsonSerializer.Serialize(prof, Json), ct);
                 lock (_gate) _profiles[a.Icao] = prof;

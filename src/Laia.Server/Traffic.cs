@@ -873,7 +873,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     /// airports"): every 10 s, every airborne whole-sky flight not near the user nor an airport's, region by region
     /// (4° squares), by the same rules — 5 nm and 1,000 ft, one levelling off or moving 2,000 ft. Logged as a count.
     /// </summary>
-    private void SeparateFarSky(AircraftState sim)
+    private void StartFarSky(AircraftState sim)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var worlds = Worlds().ToList();
@@ -882,40 +882,42 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         var all = network.Around(NetClock, sim.Lat, sim.Lon, 4000, exclude, 8000)
             .Where(p => p.AltFt >= 3000 && !near.Contains(p.Leg.Id) && !worlds.Any(w => Geo2.DistanceNm(p.Lat, p.Lon, w.Apt.Data.Lat, w.Apt.Data.Lon) < 30))
             .ToList();
-        var tFind = sw.Elapsed.TotalMilliseconds;
         foreach (var p in all) _sepFar.Adopt(p.Leg, _sep);
         foreach (var l in _enroute) _sep.Adopt(l, _sepFar);
-        var tAdopt = sw.Elapsed.TotalMilliseconds;
-        var before = _sepFar.Limits;
-        var tiles = new List<(string key, int n, double ms, (int n, double projMs, double pairsMs, double solveMs) t)>();
+        _farBefore = _sepFar.Limits;
+        _farIds = all.Select(p => p.Leg.Id).ToHashSet();
+        _farCount = all.Count;
+        _farRoundMs = sw.Elapsed.TotalMilliseconds; _farTiles = 0;
         foreach (var tile in all.GroupBy(p => (Math.Floor(p.Lat / 4), Math.Floor(p.Lon / 4))))
         {
             var legs = tile.Select(p => p.Leg).ToList();
-            if (legs.Count < 2) continue;
-            var t0 = sw.Elapsed.TotalMilliseconds;
-            _sepFar.Update(NetClock, tile.Key.Item1 * 4 + 2, tile.Key.Item2 * 4 + 2, legs, Array.Empty<EnRouteSeparation.Obstacle>(), prune: false);
-            tiles.Add(($"{tile.Key.Item1 * 4:0}°/{tile.Key.Item2 * 4:0}°", legs.Count, sw.Elapsed.TotalMilliseconds - t0, _sepFar.LastTiming));
+            if (legs.Count >= 2) _farQueue.Enqueue((tile.Key.Item1 * 4 + 2, tile.Key.Item2 * 4 + 2, legs));
         }
-        var tTiles = sw.Elapsed.TotalMilliseconds;
-        _sepFar.Prune(all.Select(p => p.Leg.Id).ToHashSet());
-        _farGiven += _sepFar.Limits - before;
-        var total = sw.Elapsed.TotalMilliseconds;
-        // Where the time goes when it's slow (user, 8 Dec: "Do we know whats causing these freezes/delays?"): logged at
-        // most once a minute.
-        if (total > 500 && Environment.TickCount64 / 1000.0 - _farSlowLogAt > 60)
+    }
+
+    /// <summary>The whole sky's regions, worked through a few at a time (about <paramref name="budgetMs"/> each update).</summary>
+    private void StepFarSky(double budgetMs)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (_farQueue.Count > 0 && sw.Elapsed.TotalMilliseconds < budgetMs)
         {
-            _farSlowLogAt = Environment.TickCount64 / 1000.0;
-            var worst = tiles.OrderByDescending(x => x.ms).Take(3).Select(x => $"{x.key} {x.n} flights {x.ms:0} ms (projecting {x.t.projMs:0}, pairs {x.t.pairsMs:0}, solving {x.t.solveMs:0})");
-            log.LogInformation("Whole-sky separation took {total:0} ms: finding the {n} flights {find:0} ms, handing over {adopt:0} ms, {tiles} regions {tilesMs:0} ms (slowest: {worst}), forgetting {prune:0} ms; full .NET collections so far {gc}",
-                total, all.Count, tFind, tAdopt - tFind, tiles.Count, tTiles - tAdopt, string.Join("; ", worst), total - tTiles, GC.CollectionCount(2));
+            var (lat, lon, legs) = _farQueue.Dequeue();
+            _sepFar.Update(NetClock, lat, lon, legs, Array.Empty<EnRouteSeparation.Obstacle>(), prune: false);
+            _farTiles++;
         }
+        _farRoundMs += sw.Elapsed.TotalMilliseconds;
+        if (_farQueue.Count > 0) return;
+        _sepFar.Prune(_farIds);
+        _farGiven += _sepFar.Limits - _farBefore;
         if (Environment.TickCount64 / 1000.0 - _farLogAt > 900)
         {
             _farLogAt = Environment.TickCount64 / 1000.0;
-            log.LogInformation("Whole sky: {n} flights in the air away from you and the airports; {g} given a level to keep 5 nm / 1,000 ft apart in the last 15 minutes", all.Count, _farGiven);
+            log.LogInformation("Whole sky: {n} flights in the air away from you and the airports; {g} given a level to keep 5 nm / 1,000 ft apart in the last 15 minutes (each round {ms:0} ms of work over {t} regions, spread across the updates)", _farCount, _farGiven, _farRoundMs, _farTiles);
             _farGiven = 0;
         }
     }
+    private readonly Queue<(double lat, double lon, List<Laia.Server.TrafficCore.NetLeg> legs)> _farQueue = new();
+    private HashSet<string> _farIds = new(); private int _farBefore, _farCount, _farTiles; private double _farRoundMs;
     private double _farSlowLogAt = -9999;
     private readonly EnRouteSeparation _sepFar = new();
     private int _farGiven; private double _farLogAt = -9999, _farAt = -99;
@@ -1977,7 +1979,19 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     if (now - _othersAt > 1) { _othersAt = now; ShareTraffic(); Part("sharing between airports"); }
                     if (live) UpdateFlCorrection(sim!);
                     if (live && now - _enrouteAt > 2) { _enrouteAt = now; _enroute = EnRoute(sim!); Part("en route"); }
-                    if (live && now - _farAt > 10 && Level != TrafficLevel.Off) { _farAt = now; try { SeparateFarSky(sim!); } catch (Exception ex) { log.LogWarning("Whole-sky separation failed: {msg}", ex.Message); } Part("whole sky"); }
+                    // Spread over the updates (user, 13 Dec, KSEA: the whole-sky work took 85–128 ms in one go about every 10 s,
+                    // and at those moments LAIA Sim's updates came more than a second apart — the finals on 16L "slewed up and
+                    // down"): a new round every 10 s, its regions worked through about 15 ms per update.
+                    if (live && Level != TrafficLevel.Off)
+                    {
+                        try
+                        {
+                            if (_farQueue.Count == 0 && now - _farAt > 10) { _farAt = now; StartFarSky(sim!); }
+                            if (_farQueue.Count > 0) StepFarSky(15);
+                        }
+                        catch (Exception ex) { log.LogWarning("Whole-sky separation failed: {msg}", ex.Message); _farQueue.Clear(); }
+                        Part("whole sky");
+                    }
                     if (live) UpdateWinds(sim!, now);
                     if (AirportStore.Nav is null && nasrDb.Nav is { } navLoaded) { AirportStore.Nav = navLoaded; airports.NavLoaded(); }
                     if (now - _routesAt >= 60 && routesDb.Routes is { } prr && nasrDb.Nav is { } navr) { _routesAt = now; try { network.ApplyRoutes(prr, navr); } catch (Exception ex) { log.LogInformation("Whole-sky routes failed: {msg}", ex.Message); } }
