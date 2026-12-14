@@ -10342,6 +10342,7 @@ public sealed partial class TrafficWorld
     /// half-way, on the runway, behind an aircraft waiting on the far side, keeping the runway reserved and every other
     /// crossing waiting behind it).
     /// </summary>
+    private bool _crossOrderCheck;
     private string? CrossingBlock(Stop st, Flight f)
     {
         var runway = st.Runway;
@@ -10354,6 +10355,21 @@ public sealed partial class TrafficWorld
         var crossSec = CrossSec(f, st);
         if (ArrivalEta(runway) is var eta && eta < Math.Max(60, crossSec + 30)) return $"an arrival {eta:0} s out";
         if (Flights.FirstOrDefault(o => o != f && o.Rwy?.Runway == runway && o.Phase is "lined up" or "takeoff roll" && !PassedCrossing(o, f, st) && !DepartureYields(o, f, st)) is { } dep) return $"{dep.Callsign} departing";
+        // First come, first served at the same runway (14 Dec test: SCX560 at the hold line first watched DAL504 and then
+        // DAL503, both arriving there after it, take the gaps in turn): one that has waited longer and could go now —
+        // not at a crossing well apart, which may go at the same time — goes first.
+        if (!_crossOrderCheck && !double.IsNaN(st.WaitSince))
+        {
+            _crossOrderCheck = true;
+            try
+            {
+                foreach (var (o, ost) in CrossersWaiting(runway))
+                    if (o != f && (ost.WaitSince < st.WaitSince - 1 || (Math.Abs(ost.WaitSince - st.WaitSince) <= 1 && string.CompareOrdinal(o.Callsign, f.Callsign) < 0))
+                        && !CrossingElsewhere(o, f, st, runway) && CrossingBlock(ost, o) is null)
+                        return $"{o.Callsign} waiting longer";
+            }
+            finally { _crossOrderCheck = false; }
+        }
         // Room on the far side: nobody on its way between the runway and 60 m past where it's clear of it.
         if (f.Path is { } path && st.ExitS > st.S)
         {
