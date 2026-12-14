@@ -96,7 +96,7 @@ public sealed partial class LearningService
         if (!File.Exists(rows)) return;
         if (File.Exists(outPath) && File.GetLastWriteTimeUtc(outPath) > File.GetLastWriteTimeUtc(rows)) return;
         var script = Path.Combine(Paths.InstallDir, "learning", "train_techniques.py");
-        if (!File.Exists(Paths.Python) || !File.Exists(script)) { log.LogInformation("Techniques: Python or the training script isn't installed"); return; }
+        if (!File.Exists(Paths.Python) || !File.Exists(script)) { NoPython(); return; }
         if (!await EnsureTorch(ct)) return;
         Status = "techniques: learning on the graphics card";
         Directory.CreateDirectory(ModelDir);

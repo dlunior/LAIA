@@ -103,7 +103,7 @@ async function poll(){
   try{
     const r=await fetch("/api/status");const s=await r.json();
     $("machine").textContent=`${s.machine} · version ${s.version} · up ${dur(s.uptimeSeconds)}`;
-    const st=s.speech.status;const map={ready:["ok","Ready"],loading:["warn","Warming up"],starting:["warn","Starting"],error:["bad","Problem"]};
+    const st=s.speech.status;const map={ready:["ok","Ready"],loading:["warn","Warming up"],starting:["warn","Starting"],error:["bad","Problem"],off:["","Off"]};
     const [cls,label]=map[st]||["","Unknown"];$("sdot").className="dot "+cls;$("stext").textContent=label;
     $("sdetail").textContent=s.speech.detail||"";
     const h=s.speech.health||{};const rows=[];

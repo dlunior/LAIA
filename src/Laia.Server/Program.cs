@@ -190,9 +190,18 @@ app.MapGet("/api/learned", (TrafficEngine t, AdsbHistory h) => Results.Json(t.Ai
 app.MapPost("/api/selftest", (TrafficEngine t) => { t.RestartSelfTest(); return Results.Ok(); });
 // Restart the server (user, 24 Nov: "Is there a way to remotely restart the service?"): a small detached command stops
 // the LAIA service and starts it again a few seconds after this answers, so the page and LAIA Sim get the reply first.
-app.MapPost("/api/restart", (ILogger<TrafficEngine> log) =>
+app.MapPost("/api/restart", (ILogger<TrafficEngine> log, IHostApplicationLifetime life) =>
 {
-    if (!OperatingSystem.IsWindows()) return Results.Json(new { ok = false, message = "Restart works on Windows only." }, jsonOpts);
+    if (!OperatingSystem.IsWindows())
+    {
+        // The NAS container (LAIA World): the server ends a moment after answering and Container Manager starts it again
+        // ("restart: unless-stopped").
+        if (Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER") != "true")
+            return Results.Json(new { ok = false, message = "Restart works on Windows or in the NAS container only." }, jsonOpts);
+        log.LogInformation("Restart asked for from {from}: the server stops and its container starts it again in a few seconds", "the control page or LAIA Sim");
+        _ = Task.Run(async () => { await Task.Delay(1500); life.StopApplication(); });
+        return Results.Json(new { ok = true, message = "LAIA Server is restarting — back in about 20 seconds." }, jsonOpts);
+    }
     log.LogInformation("Restart asked for from {from}: the LAIA service stops and starts again in a few seconds", "the control page or LAIA Sim");
     var sc = Path.Combine(Environment.SystemDirectory, "sc.exe");
     var ping = Path.Combine(Environment.SystemDirectory, "PING.EXE");
@@ -201,6 +210,10 @@ app.MapPost("/api/restart", (ILogger<TrafficEngine> log) =>
         { UseShellExecute = false, CreateNoWindow = true });
     return Results.Json(new { ok = true, message = "LAIA Server is restarting — back in about 20 seconds." }, jsonOpts);
 });
+// The trained models (made by Python on the graphics card), so a server that can't train — the NAS container, LAIA
+// World — fetches them from this one every night (LearningModels.cs).
+app.MapGet("/api/models", () => Results.Json(LearningService.ModelFiles(), jsonOpts));
+app.MapGet("/api/models/{name}", (string name) => LearningService.ModelFile(name) is { } f ? Results.File(f, "application/json") : Results.NotFound());
 app.MapGet("/api/learned/{icao}", (string icao, AdsbHistory h) => h.ProfileFile(icao) is { } f ? Results.File(f, "application/json") : Results.NotFound());
 // LAIA's own track recording (TrackRecorder): the files, one file, and a time range for the map's replay.
 app.MapGet("/api/tracks", () => Results.Json(Laia.Server.TrafficCore.TrackRecorder.Files().Select(f => new { f.name, f.size, f.modified }), jsonOpts));
@@ -253,6 +266,8 @@ app.MapPost("/api/radio", async (HttpContext ctx, IHttpClientFactory f, ServerSt
     s.TouchSim(ctx.Connection.RemoteIpAddress?.ToString(), ctx.Request.Headers["X-LAIA-Client"].ToString());
     using var body = new MemoryStream();
     await ctx.Request.Body.CopyToAsync(body, ctx.RequestAborted);
+    if (s.SpeechStatus == "off")
+        return Results.Json(new { error = "Speech is off on this server (traffic only)." }, jsonOpts, statusCode: 503);
     if (s.SpeechStatus != "ready")
         return Results.Json(new { error = "LAIA is still warming up its speech engine. Try again in a minute." }, jsonOpts, statusCode: 503);
 

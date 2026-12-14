@@ -1,0 +1,13 @@
+# LAIA Server on the NAS (LAIA World) — paste this into Container Manager → Project → Create.
+# Host network so LAIA Sim finds it on the home network as "laia-nas", and it finds the Windows PC for the trained models.
+services:
+  laia-server:
+    image: ghcr.io/dlunior/laia-server:world
+    container_name: laia-server
+    hostname: laia-nas
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - /volume1/docker/laia-server:/data
+    environment:
+      - TZ=America/New_York

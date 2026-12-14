@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.DataProtection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -92,13 +93,26 @@ public sealed class SettingsStore
         }
     }
 
-    private static string Protect(string v) =>
-        "dpapi:" + Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(v), Entropy, DataProtectionScope.LocalMachine));
+    // Windows: DPAPI, machine scope, as always. Elsewhere (the NAS container, LAIA World) DPAPI doesn't exist: .NET's own
+    // data protection, its key kept in the data folder's "keys" (so a copied settings.json alone can't be read). Keys
+    // saved on Windows can't be read on the NAS: they're typed in once again there.
+    private static readonly Lazy<IDataProtector> Dp = new(() =>
+        DataProtectionProvider.Create(new DirectoryInfo(Path.Combine(Paths.DataDir, "keys")),
+            b => b.SetApplicationName("LAIA")).CreateProtector("LAIA settings v1"));
+
+    private static string Protect(string v) => OperatingSystem.IsWindows()
+        ? "dpapi:" + Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(v), Entropy, DataProtectionScope.LocalMachine))
+        : "dp:" + Dp.Value.Protect(v);
 
     private static string? Unprotect(string v)
     {
-        if (!v.StartsWith("dpapi:")) return v;
-        try { return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(v[6..]), Entropy, DataProtectionScope.LocalMachine)); }
+        try
+        {
+            if (v.StartsWith("dpapi:"))
+                return OperatingSystem.IsWindows() ? Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(v[6..]), Entropy, DataProtectionScope.LocalMachine)) : null;
+            if (v.StartsWith("dp:")) return Dp.Value.Unprotect(v[3..]);
+            return v;
+        }
         catch { return null; }
     }
 }
