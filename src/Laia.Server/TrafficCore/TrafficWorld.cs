@@ -8170,7 +8170,7 @@ public sealed partial class TrafficWorld
         // Aircraft waiting to cross this runway for more than a minute and a half get a gap made for them, as controllers
         // do (13 Dec: with landings every two minutes, a crosser could wait through four of them while each landing's
         // roll-out took the room).
-        if (forDepartures && CrossersWaiting(f.Rwy.Runway).Where(c => !double.IsNaN(c.st.WaitSince) && Time - c.st.WaitSince > 90).ToList() is { Count: > 0 } cw)
+        if (CrossersWaiting(f.Rwy.Runway).Where(c => !double.IsNaN(c.st.WaitSince) && Time - c.st.WaitSince > 90).ToList() is { Count: > 0 } cw)
             need = Math.Max(need, occupancy + cw.Max(c => CrossSec(c.f, c.st)) + 60);
         // The gap real controllers leave behind this kind of leader when the queue is pressed (Release 4b) — more than
         // the minimums only, and at most a minute more.
