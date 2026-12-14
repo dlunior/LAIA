@@ -137,6 +137,74 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     }
 
     /// <summary>The parking spot the user is at (its label), or null; known says whether the airport's layout is in.</summary>
+    // ------------------------------------------------------------------ the user's gates (control page)
+
+    private string? _userDepGate, _userArrGate;          // chosen by the user (null: LAIA's suggestion)
+    private string _userGatesPlan = "";
+    private (DateTime at, string? dep, string? arr, string depWhy, string arrWhy)? _gateSuggest;
+
+    /// <summary>LAIA's suggestion for a gate: where the user is parked (origin), else the real gate of this flight today
+    /// (AirLabs / SimRouteGen), else the stands its airline really uses (real data), else none.</summary>
+    private (string? label, string why) SuggestGate(string icao, string callsign, bool departing, AircraftState? sim)
+    {
+        var model = airports.Model(icao);
+        if (model is not { HasGround: true }) return (null, "the airport's layout isn't on this server yet");
+        if (departing && sim is { OnGround: true } && ParkingAt(sim, icao, out _) is { } here) return (here, "where you're parked");
+        if (source.Gates(icao) is { } rg)
+        {
+            var plan = new GatePlan(model, rg);
+            if (callsign.Length > 0 && plan.ByFlight.TryGetValue(callsign, out var exact) && exact.Count > 0) return (exact[0].Label, "your flight's real gate today");
+            var airline = callsign.Length >= 3 ? callsign[..3] : "";
+            if (plan.ByAirline.TryGetValue(airline, out var mine) && mine.Count > 0)
+                return (mine.OrderBy(x => x.Label).First().Label, $"a gate {airline} really uses");
+        }
+        return (null, "no real gate data for this flight");
+    }
+
+    /// <summary>The control page's gate boxes: the plan's two airports, their stands, LAIA's suggestion and the choice.</summary>
+    public object UserGates()
+    {
+        var plan = simBrief.Plan;
+        if (plan is not { Origin.Length: > 0, Destination.Length: > 0 }) return new { ok = false, message = "Load a SimBrief plan first." };
+        var key = $"{plan.Callsign}|{plan.Origin}|{plan.Destination}";
+        if (key != _userGatesPlan) { _userGatesPlan = key; _userDepGate = null; _userArrGate = null; _gateSuggest = null; }
+        var (dep, depWhy) = SuggestGate(plan.Origin, plan.Callsign ?? "", true, state.Sim);
+        var (arr, arrWhy) = SuggestGate(plan.Destination, plan.Callsign ?? "", false, null);
+        static List<string> Stands(AirportModel? m) => m is null ? new() : m.Spots.Where(x => x.RadiusM >= 14 && x.Type is not (1 or 2 or 11 or 12 or 13)).Select(x => x.Label).Distinct().OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        return new
+        {
+            ok = true,
+            origin = plan.Origin, destination = plan.Destination, callsign = plan.Callsign,
+            dep = new { chosen = _userDepGate ?? dep, suggested = dep, why = depWhy, mine = _userDepGate is not null, options = Stands(airports.Model(plan.Origin)) },
+            arr = new { chosen = _userArrGate ?? arr, suggested = arr, why = arrWhy, mine = _userArrGate is not null, options = Stands(airports.Model(plan.Destination)) },
+        };
+    }
+
+    public void SetUserGates(string? dep, string? arr)
+    {
+        lock (_gate)
+        {
+            _userDepGate = string.IsNullOrWhiteSpace(dep) ? null : dep.Trim();
+            _userArrGate = string.IsNullOrWhiteSpace(arr) ? null : arr.Trim();
+            _gateSuggest = null;
+            log.LogInformation("Your gates: departure {d}, arrival {a}", _userDepGate ?? "(LAIA's suggestion)", _userArrGate ?? "(LAIA's suggestion)");
+        }
+    }
+
+    /// <summary>The gates in effect (the user's choice, else the suggestion — worked out at most every 30 s).</summary>
+    private (string? dep, string? arr) EffectiveUserGates(AircraftState sim)
+    {
+        var plan = simBrief.Plan;
+        if (plan is not { Origin.Length: > 0, Destination.Length: > 0 }) return (null, null);
+        if (_gateSuggest is not { } g || DateTime.UtcNow - g.at > TimeSpan.FromSeconds(30))
+        {
+            var (d, dw) = SuggestGate(plan.Origin, plan.Callsign ?? "", true, sim);
+            var (a, aw) = SuggestGate(plan.Destination, plan.Callsign ?? "", false, null);
+            _gateSuggest = g = (DateTime.UtcNow, d, a, dw, aw);
+        }
+        return (_userDepGate ?? g.dep, _userArrGate ?? g.arr);
+    }
+
     private string? ParkingAt(AircraftState sim, string icao, out bool known)
     {
         var model = airports.Model(icao);
@@ -1195,6 +1263,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             {
                 airport = w is null ? null : new { icao = w.Apt.Icao, name = w.Apt.Name, lat = w.Apt.Map.ToLatLon(new V2(0, 0)).lat, lon = w.Apt.Map.ToLatLon(new V2(0, 0)).lon },
                 user = live ? new { lat = sim!.Lat, lon = sim.Lon, hdg = Math.Round(sim.HeadingTrue), alt = Math.Round(sim.AltitudeFt), gs = Math.Round(sim.GroundSpeed), ground = sim.OnGround, callsign = sim.AtcId } : null,
+                userTaxi = w?.UserTaxi is { } ut ? new { pts = ut.pts, text = ut.text } : null,
                 drawRadiusNm = DrawRadiusNm,
                 level = LevelName,
                 peak = w?.PeakInfo,
@@ -2077,6 +2146,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                             w.UserType = plan?.Aircraft ?? "";
                             w.UserDestination = plan?.Destination;
                             w.UserOrigin = plan?.Origin;
+                            (w.UserDepGate, w.UserArrGate) = EffectiveUserGates(sim);
                             network.UserFlight = plan is { Callsign.Length: > 0, Origin.Length: > 0, Destination.Length: > 0 } up0 ? (up0.Callsign, up0.Origin, up0.Destination) : null;
                             w.UserStar = plan?.Star;
                             w.UserStarFrom = plan?.Star is { Length: > 0 } pst && plan.Route.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 1 } toks

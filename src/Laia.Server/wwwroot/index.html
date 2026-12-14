@@ -69,6 +69,13 @@
     <div class="muted" id="fdetail">Start MSFS on your sim PC and load a flight. LAIA Sim connects on its own.</div>
     <dl id="finfo"></dl>
     <div style="margin-top:12px"><button id="reload" class="ghost">Reload SimBrief plan</button> <span class="muted" id="planStatus"></span></div>
+    <div id="gates" style="margin-top:12px" hidden>
+      <div class="muted" style="margin-bottom:6px">Your gates — LAIA keeps your arrival gate free and tells you the taxi route to expect.</div>
+      <label class="muted">Departure gate <span id="gDepApt"></span><br><select id="gDep"></select></label>
+      <span class="muted" id="gDepWhy"></span><br>
+      <label class="muted">Arrival gate <span id="gArrApt"></span><br><select id="gArr"></select></label>
+      <span class="muted" id="gArrWhy"></span>
+    </div>
   </section>
   <section class="card">
     <h2>Test the controller voice</h2>
@@ -201,6 +208,34 @@ async function pollTraffic(){try{const r=await fetch("/api/traffic");const t=awa
   } else if(!pr) prepWanted=false;
   $("tList").innerHTML=(st.flights||[]).map(f=>`<dt>${esc(f.callsign)} · ${esc(f.type)} · ${f.kind==="departure"?"to":"from"} ${esc(f.other||"?")}</dt><dd>${esc(f.phase)}${f.runway?" · runway "+esc(f.runway):""}${f.gate?" · "+esc(f.gate):""}${f.route?" · "+esc(f.route):""} · ${f.gs} kt${f.ground?"":" · "+f.alt.toLocaleString()+" ft"}</dd>`).join("");}catch(e){}}
 setInterval(pollTraffic,1000);
+// The user's gates (user, 14 Dec): filled with LAIA's suggestion, changeable from the airport's stands.
+function fillGate(sel, g, apt, whyEl, aptEl){
+  aptEl.textContent = apt ? "(" + apt + ")" : "";
+  const cur = sel.value;
+  sel.innerHTML = "";
+  const o0 = document.createElement("option"); o0.value = ""; o0.textContent = g.suggested ? "LAIA's suggestion: " + g.suggested : "No suggestion"; sel.appendChild(o0);
+  for (const label of g.options) { const o = document.createElement("option"); o.value = label; o.textContent = label; sel.appendChild(o); }
+  sel.value = g.mine ? g.chosen : "";
+  whyEl.textContent = g.mine ? " your choice" : (g.suggested ? " — " + g.why : " — " + g.why);
+}
+async function loadGates(){
+  try {
+    const r = await fetch("/api/usergates", { cache: "no-store" }); const d = await r.json();
+    if (!d.ok) { $("gates").hidden = true; return; }
+    $("gates").hidden = false;
+    if (document.activeElement !== $("gDep") && document.activeElement !== $("gArr")) {
+      fillGate($("gDep"), d.dep, d.origin, $("gDepWhy"), $("gDepApt"));
+      fillGate($("gArr"), d.arr, d.destination, $("gArrWhy"), $("gArrApt"));
+    }
+  } catch {}
+}
+async function saveGates(){
+  try { await fetch("/api/usergates", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dep: $("gDep").value, arr: $("gArr").value }) }); } catch {}
+  loadGates();
+}
+$("gDep").addEventListener("change", saveGates);
+$("gArr").addEventListener("change", saveGates);
+loadGates(); setInterval(loadGates, 30000);
 $("reload").addEventListener("click",async()=>{$("planStatus").textContent="Loading…";try{const r=await fetch("/api/simbrief/reload",{method:"POST"});$("planStatus").textContent=(await r.json()).status;}catch(e){$("planStatus").textContent="Failed";}});
 poll();setInterval(poll,2000);
 </script>

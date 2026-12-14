@@ -687,6 +687,7 @@ function render() {
   updateRing(data);
   updateAircraft(data.flights);
   updateUser(data.user);
+  updateUserTaxi(data.userTaxi);
   updateSky();
   updateReal();
   updateTaxiways();
@@ -696,10 +697,22 @@ function render() {
   if (selected) { const f = findSel(selected); if (f) renderSel(f); else { selected = null; $("sel").hidden = true; layers.sel.clearLayers(); } }
 }
 
+// Your expected taxi route (user, 14 Dec: "LAIA gave the user taxi instructions so it knows what to expect").
+let userTaxiKey = "";
+function updateUserTaxi(t) {
+  if (!layers.utaxi) layers.utaxi = L.layerGroup().addTo(map);
+  const key = t ? t.text + t.pts.length : "";
+  if (key === userTaxiKey) return;
+  userTaxiKey = key; layers.utaxi.clearLayers();
+  if (!t || !t.pts || t.pts.length < 2) return;
+  L.polyline(t.pts, { color: COLORS.user, weight: 4, opacity: .7, dashArray: "8 6" }).bindTooltip(t.text).addTo(layers.utaxi);
+}
+
 async function poll() {
   try {
-    // The rest of the sky moves slowly and can be a lot of flights: fetched every 4 seconds.
-    const wantSky = $("tSky").checked && Date.now() - skyAt > 4000;
+    // The rest of the sky moves slowly and can be a lot of flights: fetched every 20 seconds (user, 14 Dec: "lower the
+    // refresh rate on the whole sky"; the server works it out at most every 15 s).
+    const wantSky = $("tSky").checked && Date.now() - skyAt > 20000;
     const r = await fetch(wantSky ? "/api/map?sky=1" : "/api/map", { cache: "no-store" });
     data = await r.json();
     if (data.net) { sky = data.net; skyAt = Date.now(); }

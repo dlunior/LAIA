@@ -1340,7 +1340,7 @@ public sealed partial class TrafficWorld
         Mark("re-plans onto the real data");
         if (Time - _lastDepPredict >= 5) { _lastDepPredict = Time; try { PredictDepartures(); } catch { } }
         Mark("departure predictions");
-        if (Time - _lastSepWatch >= 2) { _lastSepWatch = Time; try { WatchSeparation(); } catch { } try { SeparateOwnArrivals(); } catch { } try { StreamSpacing(); } catch (Exception ex) { Log("Stream spacing failed: " + ex.Message); } try { DropUsersFlightCopy(); } catch { } }
+        if (Time - _lastSepWatch >= 2) { _lastSepWatch = Time; try { WatchSeparation(); } catch { } try { SeparateOwnArrivals(); } catch { } try { StreamSpacing(); } catch (Exception ex) { Log("Stream spacing failed: " + ex.Message); } try { DropUsersFlightCopy(); } catch { } try { KeepUserGateClear(); } catch (Exception ex) { Log("Keeping your gate clear failed: " + ex.Message); } }
         // Landing order on each runway, by predicted time, and the arrival manager: each arrival's slot is the later of
         // its own unhindered time and the slot ahead plus the gap needed; the difference is the delay it should lose
         // far out with speed (cruise and descent slower), so it reaches the approach already spaced instead of holding.
@@ -2627,6 +2627,9 @@ public sealed partial class TrafficWorld
     }
 
     private bool SpotFree(AirportModel.ParkingSpot s) =>
+        // The user's arrival gate is kept for them (user, 14 Dec: "LAIA can protect the user's arriving gate and not park
+        // planes there"), and the stands overlapping it.
+        !(ProtectedSpot is { } ps && (ps == s || s.Overlaps.Contains(ps) || ps.Overlaps.Contains(s))) &&
         !Flights.Any(f => !f.Done && f.Spot is not null && (f.Spot == s || s.Overlaps.Contains(f.Spot))) &&
         // Not next to an aircraft bigger than its own stand (a freighter on a ramp stand): its wings cover the neighbours.
         !Flights.Any(f => !f.Done && f.Spot is { } o && o != s && o.RadiusM > 0 && f.P.SpanM / 2 > o.RadiusM + 2 && (o.P - s.P).Length < f.P.SpanM / 2 + Math.Max(s.RadiusM, 10)) &&
