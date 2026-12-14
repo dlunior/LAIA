@@ -148,6 +148,7 @@ public sealed class Flight
     public bool DepClear;
     public string Reg = "";                 // registration (scheduled flights: the same airframe flies on)
     public string Title = "";               // exact model/livery (scheduled flights)
+    public bool BrandChecked;
     public string? Brand;                   // the airline whose flight it is (DAL for a Delta Connection flight), when known
     public bool UserIsObstacle;
     public char Wake => _wake ??= Cwt.For(Type, P);
@@ -464,15 +465,97 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>
-    /// Who uses a stand: the airlines really seen there; without real data for the stand, the scenery's airlines
-    /// (except airlines whose real gates are known to be elsewhere).
+    /// Real gate use learned from ADS-B (user, 14 Dec: "scenery developers aren't good at updating airlines to gates in
+    /// their sceneries"): where each real arrival's ground track ended and each real departure's began — within 60 m of a
+    /// stand (at KATL a median 37 m for arrivals, 59 m for departures) — counted by airline and by callsign.
+    /// </summary>
+    internal sealed class AdsbGateUse
+    {
+        public readonly Dictionary<AirportModel.ParkingSpot, Dictionary<string, int>> ByStand = new();
+        public readonly Dictionary<string, Dictionary<AirportModel.ParkingSpot, int>> ByAirline = new(StringComparer.OrdinalIgnoreCase);
+        public readonly Dictionary<string, Dictionary<AirportModel.ParkingSpot, int>> ByCallsign = new(StringComparer.OrdinalIgnoreCase);
+        public int Tracks, Placed;
+        /// <summary>The airlines that really use a stand (two flights or more, a tenth or more of its use).</summary>
+        public List<string> Owners(AirportModel.ParkingSpot s) =>
+            ByStand.TryGetValue(s, out var d) ? d.Where(kv => kv.Value >= 2 && kv.Value >= d.Values.Sum() * 0.1).OrderByDescending(kv => kv.Value).Select(kv => kv.Key).ToList() : new();
+        public bool Knows(string airline) => ByAirline.TryGetValue(airline, out var d) && d.Values.Sum() >= 5;
+    }
+    private AdsbGateUse? _adsbGates;
+    private AirportProfile? _adsbGatesFrom;
+
+    internal AdsbGateUse? AdsbGates
+    {
+        get
+        {
+            if (Learned is not { Taxi.Count: > 0 } lp) return null;
+            if (ReferenceEquals(lp, _adsbGatesFrom)) return _adsbGates;
+            _adsbGatesFrom = lp;
+            var u = new AdsbGateUse();
+            var stands = Apt.Spots.Where(x => x.RadiusM >= 14).ToList();
+            foreach (var t in lp.Taxi)
+            {
+                if (t.Callsign.Length < 4 || t.Points.Count == 0) continue;
+                u.Tracks++;
+                var q = t.Kind == "arrival" ? t.Points[^1] : t.Points[0];
+                var p = Apt.Map.ToXY(q[0], q[1]);
+                var best = stands.MinBy(x => (x.P - p).Length);
+                if (best is null || (best.P - p).Length > 60) continue;
+                u.Placed++;
+                var al = t.Callsign[..3];
+                (u.ByStand.TryGetValue(best, out var a) ? a : u.ByStand[best] = new())[al] = a?.GetValueOrDefault(al) + 1 ?? 1;
+                var ba = u.ByAirline.TryGetValue(al, out var b) ? b : u.ByAirline[al] = new();
+                ba[best] = ba.GetValueOrDefault(best) + 1;
+                var bc = u.ByCallsign.TryGetValue(t.Callsign, out var c) ? c : u.ByCallsign[t.Callsign] = new();
+                bc[best] = bc.GetValueOrDefault(best) + 1;
+            }
+            _adsbGates = u.Placed >= 20 ? u : null;
+            if (_adsbGates is not null)
+                Log($"{Apt.Icao}: real gate use from ADS-B: {u.Placed} of {u.Tracks} real ground tracks ended at a stand; {u.ByAirline.Count} airlines at {u.ByStand.Count} stands ({string.Join(", ", u.ByAirline.OrderByDescending(kv => kv.Value.Values.Sum()).Take(5).Select(kv => $"{kv.Key} {kv.Value.Count} stands"))})");
+            return _adsbGates;
+        }
+    }
+
+    /// <summary>
+    /// Who uses a stand: the airlines real ADS-B shows there, then those AirLabs / SimRouteGen saw there; without real data
+    /// for the stand, the scenery's airlines (except airlines whose real gates are known to be elsewhere).
     /// </summary>
     public IReadOnlyList<string> AirlinesAt(AirportModel.ParkingSpot s)
     {
         var plan = Plan;
-        if (plan is null) return s.Airlines;
-        if (plan.Owners.TryGetValue(s, out var o)) return o;
-        return s.Airlines.Where(a => !plan.Knows(a)).ToList();
+        var adsb = AdsbGates;
+        if (adsb?.Owners(s) is { Count: > 0 } ao) return plan is not null && plan.Owners.TryGetValue(s, out var po0) ? ao.Union(po0).ToList() : ao;
+        if (plan is not null && plan.Owners.TryGetValue(s, out var o)) return o;
+        return s.Airlines.Where(a => !(plan?.Knows(a) ?? false) && !(adsb?.Knows(a) ?? false)).ToList();
+    }
+
+    /// <summary>
+    /// The brand a regional flight really flies for, from where it parks here (user, 14 Dec: "can we also use this data to
+    /// ensure the right main paint for the regionals is correct?"): the airline that really uses the stands this callsign
+    /// was seen at (ADS-B). Null when not seen, or the stands are shared.
+    /// </summary>
+    internal string? BrandFromParking(string callsign, string op)
+    {
+        if (AdsbGates is not { } u || !u.ByCallsign.TryGetValue(callsign, out var stands)) return null;
+        var votes = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (st, n) in stands)
+            foreach (var owner in u.Owners(st).Where(a => !a.Equals(op, StringComparison.OrdinalIgnoreCase) && !RegionalOperators.Contains(a)))
+                votes[owner] = votes.GetValueOrDefault(owner) + n;
+        if (votes.Count == 0) return null;
+        var top = votes.MaxBy(kv => kv.Value);
+        return top.Value >= votes.Values.Sum() * 0.7 ? top.Key : null;   // clearly one airline's stands
+    }
+    internal static readonly HashSet<string> RegionalOperators = new(StringComparer.OrdinalIgnoreCase)
+        { "SKW", "EDV", "RPA", "ENY", "JIA", "PDT", "ASH", "GJS", "QXE", "CPZ", "ASQ", "AWI", "UCA", "JZA", "SKV", "MES", "LOF", "HZT" };
+    private readonly HashSet<string> _brandLogged = new();
+
+    /// <summary>A regional flight's brand checked against where it really parks here; a disagreement with AIG is logged.</summary>
+    private void CheckBrand(Flight f)
+    {
+        if (!RegionalOperators.Contains(f.Airline) || BrandFromParking(f.Callsign, f.Airline) is not { } real) return;
+        if (string.Equals(f.Brand, real, StringComparison.OrdinalIgnoreCase)) return;
+        if (_brandLogged.Add(f.Callsign)) Log($"{f.Callsign}: {(f.Brand is { Length: > 0 } b ? $"AIG says {b}" : "no brand known")}, real flights park at {real}'s stands at {Apt.Icao} — flown in {real} colours");
+        f.Brand = real;
+        f.Title = "";   // the AIG livery picked for the old brand: LAIA Sim picks again by the right brand
     }
 
     private int _nextId = 1;
@@ -1296,6 +1379,7 @@ public sealed partial class TrafficWorld
         foreach (var f in Flights.ToList())
         {
             if (f.Done) continue;
+            if (!f.BrandChecked) { f.BrandChecked = true; try { CheckBrand(f); } catch { } }
             try { Advance(f, dt); RecordTrail(f); CheckPlannedIntercept(f); WatchFlown(f); BandSample(f); CaptureCheck(f); if (!f.OnGround && f.Checks.Count > 0) CheckRestrictions(f); if (!f.OnGround && f.Fixes.Count > 0) CheckFixes(f); }
             catch (Exception ex) { Log($"{f.Callsign}: {ex.Message}; removed"); f.Done = true; }
         }
@@ -2678,16 +2762,23 @@ public sealed partial class TrafficWorld
             var hit = exact.FirstOrDefault(free.Contains);
             if (hit is not null) return hit;
         }
+        // Where this very flight usually parks, from ADS-B.
+        if (callsign is not null && AdsbGates is { } ag && ag.ByCallsign.TryGetValue(callsign, out var usual))
+            foreach (var (st, _) in usual.OrderByDescending(kv => kv.Value))
+                if (free.Contains(st)) return st;
         // The brand's own stands first (a Delta Connection flight at Delta's gates), then the operator's,
         // then stands next to the airline's real gates, then stands nobody uses; other airlines' stands last.
         var pools = new List<List<AirportModel.ParkingSpot>>();
         if (alsoAirline is not null && alsoAirline != airline) pools.Add(free.Where(s => AirlinesAt(s).Contains(alsoAirline)).ToList());
         pools.Add(free.Where(s => AirlinesAt(s).Contains(airline)).ToList());
-        if (plan is not null)
+        if (plan is not null || AdsbGates is not null)
         {
             var mine = new List<AirportModel.ParkingSpot>();
             foreach (var a in new[] { alsoAirline, airline })
-                if (a is not null && plan.ByAirline.TryGetValue(a, out var l)) mine.AddRange(l);
+            {
+                if (a is not null && plan is not null && plan.ByAirline.TryGetValue(a, out var l)) mine.AddRange(l);
+                if (a is not null && AdsbGates is { } ag2 && ag2.ByAirline.TryGetValue(a, out var l2)) mine.AddRange(l2.Keys);
+            }
             if (mine.Count > 0)
                 pools.Add(free.Where(s => AirlinesAt(s).Count == 0 && mine.Any(m => (m.P - s.P).Length < 150)).ToList());
         }
@@ -8322,7 +8413,7 @@ public sealed partial class TrafficWorld
             var at = Time + len / (kt * Kt);
             var slot = EarliestSlot(r.Runway, at, f);
             if (slot - at > 20 || slot >= bestAt) continue;
-            if (PlannedMeet(f, pts) is not null) continue;
+            if (PlannedMeet(f, pts) is { } nm2 && nm2.Split(" in ")[0] != (PlannedMeet(f)?.Split(" in ")[0] ?? "")) continue;
             best = r; bestPts = pts; bestAt = slot;
         }
         if (best is null || bestPts is null) return false;
@@ -8685,12 +8776,15 @@ public sealed partial class TrafficWorld
                 why = $"{dCur - alt.d:0} s less delay there; real arrivals from its direction: {string.Join(", ", opts.Select(o => $"{o.Ident} {100 * Used(o):0}%"))}";
             }
             if (pick.Runway == cur.Runway) { Book(f, cur.Runway, f.EtaNominal); continue; }
+            var oldMeet = isFirst ? null : PlannedMeet(f);
             f.Rwy = pick;
             BuildArrivalPath(f, null, f.Pos);
             f.S = 0;
             // Checked before it's moved: its new way in clear of everyone, the user included, for four minutes (user, 14 Dec:
             // the planner put DAL1757 onto 28 1.3 nm under him and only the separation alarm noticed).
-            if (!isFirst && PlannedMeet(f) is { } meet)
+            // Only someone it wouldn't have met anyway (aircraft in a stream are already a few miles apart).
+            static string Who(string? m) => m is null ? "" : m.Split(" in ")[0];
+            if (!isFirst && PlannedMeet(f) is { } meet && Who(meet) != Who(oldMeet))
             {
                 f.Rwy = cur; BuildArrivalPath(f, null, f.Pos); f.S = 0; RefreshEta(f);
                 Log($"{f.Callsign}: stays on {cur.Ident} — runway {pick.Ident} would meet {meet}");
@@ -8880,10 +8974,11 @@ public sealed partial class TrafficWorld
         }
         if (pick is null) return;
         var was = f.Delay;
+        var oldMeet = PlannedMeet(f);
         f.Rwy = pick;
         BuildArrivalPath(f, null, f.Pos);
         f.S = 0;
-        if (PlannedMeet(f) is { } meet) { f.Rwy = cur; BuildArrivalPath(f, null, f.Pos); f.S = 0; RefreshEta(f); Log($"{f.Callsign}: stays on {cur.Ident} — runway {pick.Ident} would meet {meet}"); return; }
+        if (PlannedMeet(f) is { } meet && meet.Split(" in ")[0] != (oldMeet?.Split(" in ")[0] ?? "")) { f.Rwy = cur; BuildArrivalPath(f, null, f.Pos); f.S = 0; RefreshEta(f); Log($"{f.Callsign}: stays on {cur.Ident} — runway {pick.Ident} would meet {meet}"); return; }
         f.S = 0; f.Frozen = false; f.SlowDv = 0; f.RwySwitchAt = Time; f.EtaAt = -99; f.RwySwitches++;
         RefreshEta(f);
         _rwySwitches++;

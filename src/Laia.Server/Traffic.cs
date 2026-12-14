@@ -1568,6 +1568,11 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             return new
             {
                 level = (LevelName),
+                // No real gate data on this server (user, 14 Dec: the NAS had none at KATL — likely no AirLabs key there —
+                // and quietly parked everything by the scenery's assignments).
+                gateData = w is null ? null : w.Plan is null && w.AdsbGates is null
+                    ? $"No real gate data for {w.Apt.Icao} on this server: aircraft are parked by the scenery's own gate assignments. Add your AirLabs key in this server's settings; LAIA also learns gates from ADS-B once it has re-learned {w.Apt.Icao}."
+                    : null,
                 chosenLevel = ChosenName,
                 onOff = _activeWhy,
                 // The traffic airport's checklist, or (en route, no traffic airport) the destination's being prepared ahead.

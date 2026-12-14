@@ -29,7 +29,7 @@ public sealed class AirportProfile
     public List<TaxiTrack> Taxi { get; set; } = new();
     /// <summary>What the profile holds: 2 = with taxi tracks; 3 = airline passenger jets only; 4 = three days. Older ones are learned again.</summary>
     public int Version { get; set; }
-    public const int CurrentVersion = 15;  // 15: each real track's aircraft type (from the collector's flight records); 14: real departures' first 100 nm with their destinations; 13: heights on the local altimeter (GPS height, else each flight's own altimeter offset from its final), not pressure altitude; 12: arrival flows (by the direction they come from); 11: close parallels told apart (nearest centreline); 10: arrivals counted by the direction they came from; 9: seen only well above the runway (KGPI)
+    public const int CurrentVersion = 16;  // 16: ground tracks with their callsigns (real gate use); 15: each real track's aircraft type (from the collector's flight records); 14: real departures' first 100 nm with their destinations; 13: heights on the local altimeter (GPS height, else each flight's own altimeter offset from its final), not pressure altitude; 12: arrival flows (by the direction they come from); 11: close parallels told apart (nearest centreline); 10: arrivals counted by the direction they came from; 9: seen only well above the runway (KGPI)
     // 8: thin flows;   // 7: more days when one flow wasn't seen (KATL);   // 5: landings seen only down to a few hundred feet count (KMCI); 6: arrival samples kept (KMCI)
 
     /// <summary>Where a point lies seen from a runway's threshold, measured from the extended final (degrees, -180…180;
@@ -43,6 +43,26 @@ public sealed class AirportProfile
         public string Kind { get; set; } = "";       // arrival (taxi in) or departure (taxi out)
         public string Runway { get; set; } = "";
         public List<double[]> Points { get; set; } = new();   // lat, lon, track (°)
+        /// <summary>When it landed or took off (Unix seconds), to find its flight in the collector's records.</summary>
+        public double T { get; set; }
+        /// <summary>Its callsign (e.g. EDV5183), from the collector's records (14 Dec: where each airline's aircraft really
+        /// park, and which brand a regional flight flies for); "" when it couldn't be told.</summary>
+        public string Callsign { get; set; } = "";
+    }
+
+    /// <summary>Each learned ground track's callsign, matched by landing / take-off time within 90 s (only one match).</summary>
+    public static int TagTaxi(AirportProfile prof, string icao, IEnumerable<TraceLegs.Leg> legs)
+    {
+        var arr = legs.Where(l => l.Arr.Equals(icao, StringComparison.OrdinalIgnoreCase) && !double.IsNaN(l.ArrT) && l.Callsign.Length >= 4).Select(l => (t: l.ArrT, cs: l.Callsign.Trim())).ToList();
+        var dep = legs.Where(l => l.Dep.Equals(icao, StringComparison.OrdinalIgnoreCase) && !double.IsNaN(l.DepT) && l.Callsign.Length >= 4).Select(l => (t: l.DepT, cs: l.Callsign.Trim())).ToList();
+        var n = 0;
+        foreach (var t in prof.Taxi)
+        {
+            if (t.T <= 0) continue;
+            var near = (t.Kind == "arrival" ? arr : dep).Where(x => Math.Abs(x.t - t.T) < 90).ToList();
+            if (near.Count == 1) { t.Callsign = near[0].cs; n++; }
+        }
+        return n;
     }
 
     public sealed class RunwayArrivals
@@ -548,7 +568,7 @@ public static class TrackLearner
             }
             if (pts.Count < 3) return;
             if (dir < 0) pts.Reverse();
-            taxi.Add(new AirportProfile.TaxiTrack { Kind = kind, Runway = rw, Points = pts });
+            taxi.Add(new AirportProfile.TaxiTrack { Kind = kind, Runway = rw, Points = pts, T = tr[at].T });
         }
 
         void Sample(string kind, string rw, IReadOnlyList<TrackPoint> tr, int from, int to)

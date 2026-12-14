@@ -490,6 +490,40 @@ internal sealed class TrafficRenderer : IAsyncDisposable
         catch (Exception ex) { Log.Write("Traffic path failed: " + ex.Message); }
     }
 
+    // ------------------------------------------------------------------ the missing-paint report
+
+    private readonly Dictionary<(string op, string type, string brand), (int n, string drawnAs, string how)> _missingPaint = new();
+    private DateTime _missingPaintAt = DateTime.UtcNow;
+
+    /// <summary>
+    /// Liveries LAIA had to stand in for (user, 14 Dec: "have it add it to the logs if it struggles to find the right
+    /// paint, I might be able to find it"): counted by airline, type and brand, and written to the log every 30 minutes,
+    /// most-needed first, so the right AIG or FSLTL package can be added.
+    /// </summary>
+    private void NoteMissingPaint(string op, string type, string brand, string drawnAs, string how)
+    {
+        lock (_missingPaint)
+        {
+            var k = (op, type, brand);
+            var was = _missingPaint.GetValueOrDefault(k);
+            _missingPaint[k] = (was.n + 1, drawnAs, how);
+            if (DateTime.UtcNow - _missingPaintAt < TimeSpan.FromMinutes(30)) return;
+            _missingPaintAt = DateTime.UtcNow;
+            WriteMissingPaint();
+        }
+    }
+
+    public void WriteMissingPaint()
+    {
+        lock (_missingPaint)
+        {
+            if (_missingPaint.Count == 0) return;
+            var lines = _missingPaint.OrderByDescending(kv => kv.Value.n).Take(15)
+                .Select(kv => $"{kv.Key.op} {kv.Key.type}{(kv.Key.brand.Length > 0 && kv.Key.brand != kv.Key.op ? $" in {kv.Key.brand} colours" : "")} — drawn as {kv.Value.drawnAs} ({kv.Value.how}), {kv.Value.n} time{(kv.Value.n == 1 ? "" : "s")}");
+            Log.Write("Missing paint — liveries to look for in AIG Manager or FSLTL, most needed first: " + string.Join("; ", lines));
+        }
+    }
+
     private async Task CreateAsync(Obj o)
     {
         var t = o.Latest;
@@ -502,6 +536,7 @@ internal sealed class TrafficRenderer : IAsyncDisposable
             : pickedM.Airline == t.Airline || pickedM.Airline == (t.Brand ?? "") ? $" — no {t.Airline} {t.Type} installed; {pickedM.Airline} colours on a {pickedM.Type}"
             : $" — no {t.Airline}{(string.IsNullOrEmpty(t.Brand) ? "" : "/" + t.Brand)} livery of a {t.Type} or its size installed; {pickedM.Airline}'s";
         Log.Write($"Traffic: creating {t.Callsign} ({t.Type}) as \"{title}\"{why}");
+        if (why.Length > 0 && pickedM is not null) NoteMissingPaint(t.Airline, t.Type, t.Brand ?? "", $"{pickedM.Airline} {pickedM.Type}", why.Contains("livery of a") ? "another airline's" : pickedM.Type != t.Type ? "a stand-in type" : "another livery");
         try
         {
             await _sc.AICreateNonATCAircraftAsync(title, t.Callsign.Length > 12 ? t.Callsign[..12] : t.Callsign, t.Lat, t.Lon, t.AltFt,
@@ -891,6 +926,7 @@ internal sealed class TrafficRenderer : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        try { WriteMissingPaint(); } catch { }
         _cts.Cancel();
         _sc.AssignedObjectId -= OnAssigned;
         _sc.Data -= OnData;
