@@ -30,6 +30,9 @@ public sealed class Updater(ServerState state, ILogger<Updater> log)
 
     public async Task<(bool ok, string message)> UpdateAsync()
     {
+        // The NAS container (LAIA World) isn't updated by an installer: its nightly task fetches the newest image.
+        if (!OperatingSystem.IsWindows())
+            return (false, "This LAIA Server runs on the NAS. It updates itself every night when a new version is out (the NAS's scheduled task).");
         if (!await _gate.WaitAsync(0)) return (false, "An update is already running.");
         try
         {

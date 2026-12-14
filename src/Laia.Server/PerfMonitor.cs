@@ -59,11 +59,48 @@ public sealed class PerfMonitor(ILogger<PerfMonitor> log) : BackgroundService
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GlobalMemoryStatusEx(ref MemStatus m);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
 
+    /// <summary>The whole machine's processor times, in the shape Windows gives them (kernel time includes idle). On Linux
+    /// (the NAS container, LAIA World) from /proc/stat: the total of every column as "kernel", idle plus waiting on the
+    /// disk as idle — the same busy share of all cores.</summary>
+    private static void ReadSystemTimes(out long idle, out long kernel, out long user)
+    {
+        if (OperatingSystem.IsWindows()) { GetSystemTimes(out idle, out kernel, out user); return; }
+        idle = kernel = user = 0;
+        var first = File.ReadLines("/proc/stat").FirstOrDefault(l => l.StartsWith("cpu "));
+        if (first is null) return;
+        var f = first.Split(' ', StringSplitOptions.RemoveEmptyEntries).Skip(1).Select(x => long.TryParse(x, out var v) ? v : 0).ToArray();
+        if (f.Length < 4) return;
+        // user nice system idle iowait irq softirq steal (guest time is already inside user)
+        kernel = f.Take(Math.Min(8, f.Length)).Sum();
+        idle = f[3] + (f.Length > 4 ? f[4] : 0);
+    }
+
+    /// <summary>The whole machine's memory in use (percent) and its size (GB): Windows, or /proc/meminfo on Linux.</summary>
+    private static (double? pct, double? gb) ReadMemory()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var m = new MemStatus { Length = (uint)Marshal.SizeOf<MemStatus>() };
+            if (!GlobalMemoryStatusEx(ref m)) return (null, null);
+            return ((double)m.Load, m.TotalPhys / 1073741824.0);
+        }
+        double total = 0, avail = 0;
+        foreach (var l in File.ReadLines("/proc/meminfo"))
+        {
+            var parts = l.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < 2 || !double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var kb)) continue;
+            if (parts[0] == "MemTotal:") total = kb;
+            else if (parts[0] == "MemAvailable:") avail = kb;
+        }
+        if (total <= 0) return (null, null);
+        return (Math.Round(100.0 * (total - avail) / total), total / 1048576.0);
+    }
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         var proc = Process.GetCurrentProcess();
         long idle0 = 0, kern0 = 0, user0 = 0;
-        try { GetSystemTimes(out idle0, out kern0, out user0); } catch { }
+        try { ReadSystemTimes(out idle0, out kern0, out user0); } catch { }
         var cpu0 = proc.TotalProcessorTime;
         var wall = Stopwatch.StartNew();
         var pause0 = GC.GetTotalPauseDuration();
@@ -76,7 +113,7 @@ public sealed class PerfMonitor(ILogger<PerfMonitor> log) : BackgroundService
                 double? pcCpu = null;
                 try
                 {
-                    GetSystemTimes(out var idle, out var kern, out var user);
+                    ReadSystemTimes(out var idle, out var kern, out var user);
                     var total = (kern - kern0) + (user - user0);   // kernel time includes idle
                     if (total > 0) pcCpu = 100.0 * (total - (idle - idle0)) / total;
                     idle0 = idle; kern0 = kern; user0 = user;
@@ -90,9 +127,9 @@ public sealed class PerfMonitor(ILogger<PerfMonitor> log) : BackgroundService
                 var pause = GC.GetTotalPauseDuration();
                 var pauseMs = (pause - pause0).TotalMilliseconds; pause0 = pause;
                 double? memPct = null, memGb = null;
-                try { var m = new MemStatus { Length = (uint)Marshal.SizeOf<MemStatus>() }; if (GlobalMemoryStatusEx(ref m)) { memPct = m.Load; memGb = m.TotalPhys / 1073741824.0; } } catch { }
+                try { (memPct, memGb) = ReadMemory(); } catch { }
                 var laiaMb = proc.WorkingSet64 / 1048576.0;
-                var gpu = await GpuAsync(ct);
+                var gpu = OperatingSystem.IsWindows() ? await GpuAsync(ct) : null;
                 int ticks, slow, over; double avg, max, maxLock; string where;
                 lock (_gate)
                 {
@@ -101,7 +138,7 @@ public sealed class PerfMonitor(ILogger<PerfMonitor> log) : BackgroundService
                 }
                 var line = $"PC processor {(pcCpu is { } pc ? $"{pc:0}%" : "?")} (LAIA {laiaCpu:0.0}%), memory {(memPct is { } mp ? $"{mp:0}% of {memGb:0} GB" : "?")} (LAIA {laiaMb:N0} MB); "
                     + $"traffic updates {ticks} (average {avg:0.0} ms, longest {max:0} ms{(where.Length > 0 && max >= 50 ? $": {where}" : "")}, {over} over the {BudgetMs:0} ms budget, {slow} over 250 ms{(maxLock > 50 ? $", longest wait for the lock {maxLock:0} ms" : "")}); "
-                    + $".NET pauses {pauseMs:0} ms; graphics card {gpu?.text ?? "not read"}";
+                    + $".NET pauses {pauseMs:0} ms" + (OperatingSystem.IsWindows() ? $"; graphics card {gpu?.text ?? "not read"}" : "");
                 log.LogInformation("Performance, last minute: {line}", line);
                 Latest = new
                 {

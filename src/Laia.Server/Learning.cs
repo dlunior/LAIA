@@ -46,6 +46,7 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
+        _ = Task.Run(() => ModelPickupLoop(ct), ct);
         try { await Task.Delay(TimeSpan.FromMinutes(3), ct); } catch { return; }
         while (!ct.IsCancellationRequested)
         {
@@ -497,7 +498,7 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
         if (!File.Exists(meta)) return;
         if (File.Exists(outPath) && File.GetLastWriteTimeUtc(outPath) > File.GetLastWriteTimeUtc(meta)) return;
         var script = Path.Combine(Paths.InstallDir, "learning", "train_routes.py");
-        if (!File.Exists(Paths.Python) || !File.Exists(script)) { log.LogInformation("Learned ways in: Python or the training script isn't installed ({py})", Paths.Python); return; }
+        if (!File.Exists(Paths.Python) || !File.Exists(script)) { NoPython(); return; }
         if (!await EnsureTorch(ct)) return;
         Status = "learned ways in: training on the graphics card";
         Directory.CreateDirectory(ModelDir);

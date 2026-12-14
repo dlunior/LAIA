@@ -139,6 +139,14 @@ public sealed class SpeechWorker(ServerState state, IHttpClientFactory http, ILo
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
+        // LAIA World (the NAS container) is traffic only: no speech engine, said as "off" rather than a problem.
+        if (!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("LAIA_SPEECH_OFF") == "1")
+        {
+            state.SpeechStatus = "off";
+            state.SpeechDetail = "Speech is off on this server (traffic only).";
+            log.LogInformation("Speech engine off on this server (traffic only)");
+            return;
+        }
         _ = Task.Run(() => HealthLoop(ct), ct);
         var delay = 2;
         while (!ct.IsCancellationRequested)

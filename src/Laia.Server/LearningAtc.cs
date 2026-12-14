@@ -182,7 +182,7 @@ public sealed partial class LearningService
         if (!File.Exists(meta)) return;
         if (File.Exists(outPath) && File.GetLastWriteTimeUtc(outPath) > File.GetLastWriteTimeUtc(meta)) return;
         var script = Path.Combine(Paths.InstallDir, "learning", "train_atc.py");
-        if (!File.Exists(Paths.Python) || !File.Exists(script)) { log.LogInformation("Learned ATC: Python or the training script isn't installed ({py})", Paths.Python); return; }
+        if (!File.Exists(Paths.Python) || !File.Exists(script)) { NoPython(); return; }
         if (!await EnsureTorch(ct)) return;
         Status = "learned ATC: training on the graphics card";
         Directory.CreateDirectory(ModelDir);
