@@ -4005,7 +4005,7 @@ public sealed partial class TrafficWorld
                     return TimeToClear(lander);
                 return double.PositiveInfinity;
             }
-            var canGo = crossers.Select(c => (c, t: ReadyIn(c))).Where(x => x.t + crossSec + 30 <= eta).Select(x => x.c).FirstOrDefault();
+            var canGo = crossers.Select(c => (c, t: ReadyIn(c))).Where(x => !double.IsInfinity(x.t)).Select(x => x.c).FirstOrDefault();
             var gapEnd = Time + eta;
             var newGap = Time > f.CrossYieldGapEnd + 5;
             if (canGo.f is not null && eta >= Math.Max(60, crossSec + 30) && (f.CrossYields == 0 || !newGap))
