@@ -198,6 +198,43 @@ internal sealed class TrayApp : ApplicationContext
         await HeartbeatAsync();
     }
 
+    private async Task HeartbeatAsync()
+    {
+        if (_busy) return;
+        if (_server is null) { await DiscoverAsync(); return; }
+        var (ok, speech, detail) = await _link.StatusAsync(_server);
+        if (!ok)
+        {
+            if (++_misses >= 2) { _server = null; await DiscoverAsync(); }
+            return;
+        }
+        _misses = 0;
+        if (speech != _lastSpeech) Log.Write($"Server speech status: {speech} {detail}");
+        var wasReady = _lastSpeech == "ready";
+        _lastSpeech = speech;
+        switch (speech)
+        {
+            case "ready":
+                SetState(Light.Ready, _settings.Ptt is null
+                    ? $"Connected to {_server.Machine} - set a push-to-talk button"
+                    : $"Connected to {_server.Machine} - hold {_settings.Ptt.Describe()} to talk");
+                if (!wasReady && !_settings.FirstRunDone && _settings.Ptt is not null)
+                {
+                    _settings.FirstRunDone = true;
+                    _settings.Save();
+                    _tray.ShowBalloonTip(6000, "LAIA is ready", $"Hold {_settings.Ptt.Describe()} and call the controller, e.g. \"LaGuardia Ground, Delta 123, radio check.\"", ToolTipIcon.Info);
+                    if (_settings.ShowTranscript) ToggleLog(forceShow: true);
+                }
+                break;
+            case "error":
+                SetState(Light.Problem, $"{_server.Machine}: {detail ?? "speech engine problem"}");
+                break;
+            default:
+                SetState(Light.WarmingUp, $"{_server.Machine} is warming up its speech engine…");
+                break;
+        }
+    }
+
     // ------------------------------------------------------------------ push-to-talk
 
     private void OnPttPressed()
