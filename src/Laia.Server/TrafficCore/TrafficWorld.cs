@@ -10358,13 +10358,14 @@ public sealed partial class TrafficWorld
         // First come, first served at the same runway (14 Dec test: SCX560 at the hold line first watched DAL504 and then
         // DAL503, both arriving there after it, take the gaps in turn): one that has waited longer and could go now —
         // not at a crossing well apart, which may go at the same time — goes first.
-        if (!_crossOrderCheck && !double.IsNaN(st.WaitSince))
+        if (!_crossOrderCheck)
         {
+            var mySince = double.IsNaN(st.WaitSince) ? Time : st.WaitSince;   // just rolling up to it: it's the newest
             _crossOrderCheck = true;
             try
             {
                 foreach (var (o, ost) in CrossersWaiting(runway))
-                    if (o != f && (ost.WaitSince < st.WaitSince - 1 || (Math.Abs(ost.WaitSince - st.WaitSince) <= 1 && string.CompareOrdinal(o.Callsign, f.Callsign) < 0))
+                    if (o != f && (ost.WaitSince < mySince - 1 || (Math.Abs(ost.WaitSince - mySince) <= 1 && string.CompareOrdinal(o.Callsign, f.Callsign) < 0))
                         && !CrossingElsewhere(o, f, st, runway) && CrossingBlock(ost, o) is null)
                         return $"{o.Callsign} waiting longer";
             }
