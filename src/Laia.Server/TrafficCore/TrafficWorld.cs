@@ -3991,32 +3991,24 @@ public sealed partial class TrafficWorld
         var needed = Math.Max(Math.Max(LineUpSec(f), rollOut), WakeRemaining(f)) + TimeToClearForArrival(f) + 10;
         var crossers = CrossersWaiting(r).ToList();
         var crossSec = crossers.Select(c => CrossSec(c.f, c.st)).DefaultIfEmpty(0).Max();
-        if (eta < needed + crossSec)
+        // Aircraft waiting to cross go before the departure when they can really go in this gap — nothing in their way
+        // now, or only a landing that will have rolled past in time — and either the gap won't take both, or they were
+        // at the hold line first (first come, first served). Not for a crosser stuck behind something that won't clear
+        // in time (user, 13 Dec, KSEA: QXE2065 held 4 minutes "letting DAL1714 cross" while DAL1714 waited for a landing
+        // that couldn't get off the runway — each waiting for the other).
+        double ReadyIn((Flight f, Stop st) c)
         {
-            // Not room for the crossings and the take-off both: the crossers go first (they cross while it holds short),
-            // and the departure takes the next gap — unless the crossers can't go in this gap either, when it may.
-            // Only for a crosser that can really go in this gap, and for one gap at most (user, 13 Dec, KSEA: QXE2065 held
-            // 4 minutes "letting DAL1714 cross" while DAL1714 waited for each landing on 16L to roll out — each waiting for
-            // the other until the user removed QXE2065).
-            // Able to go in this gap: nothing in its way now, or only a landing that will have rolled past in time.
-            double ReadyIn((Flight f, Stop st) c)
-            {
-                var why = CrossingBlock(c.st, c.f);
-                if (why is null) return 0;
-                if (why.EndsWith(" on the runway") && Flights.FirstOrDefault(o => o.Callsign == why[..why.IndexOf(' ')] && o.Kind == "arrival") is { } lander)
-                    return TimeToClear(lander);
-                return double.PositiveInfinity;
-            }
-            var canGo = crossers.Select(c => (c, t: ReadyIn(c))).Where(x => !double.IsInfinity(x.t)).Select(x => x.c).FirstOrDefault();
-            var gapEnd = Time + eta;
-            var newGap = Time > f.CrossYieldGapEnd + 5;
-            if (canGo.f is not null && eta >= Math.Max(60, crossSec + 30) && (f.CrossYields == 0 || !newGap))
-            {
-                if (newGap) { f.CrossYields++; f.CrossYieldGapEnd = gapEnd; }
-                f.HoldWhy = $"letting {canGo.f.Callsign} cross"; return false;
-            }
-            if (eta < needed) { f.HoldWhy = $"an arrival {eta:0} s out (needs {needed:0} s)"; return false; }
+            var why = CrossingBlock(c.st, c.f);
+            if (why is null) return 0;
+            if (why.EndsWith(" on the runway") && Flights.FirstOrDefault(o => o.Callsign == why[..why.IndexOf(' ')] && o.Kind == "arrival" && o.Phase == "landing roll") is { } lander)
+                return TimeToClear(lander);
+            return double.PositiveInfinity;
         }
+        var canGo = crossers.Select(c => (c, t: ReadyIn(c))).Where(x => x.t + CrossSec(x.c.f, x.c.st) + 30 <= eta)
+            .OrderBy(x => double.IsNaN(x.c.st.WaitSince) ? Time : x.c.st.WaitSince).Select(x => x.c).FirstOrDefault();
+        if (canGo.f is not null && (eta < needed + crossSec || (!double.IsNaN(canGo.st.WaitSince) && canGo.st.WaitSince < f.PhaseTime)))
+        { f.HoldWhy = $"letting {canGo.f.Callsign} cross"; return false; }
+        if (eta < needed) { f.HoldWhy = $"an arrival {eta:0} s out (needs {needed:0} s)"; return false; }
         // Don't line up and wait on the runway while arrivals to a crossing runway keep the takeoff from happening:
         // only line up when the takeoff can follow the line-up (about 30 s later).
         if (!CrossingRunwayClearForTakeoff(f, extraSec: 30)) { f.HoldWhy = "arrivals to a crossing runway"; return false; }
