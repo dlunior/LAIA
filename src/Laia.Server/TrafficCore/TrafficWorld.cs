@@ -8163,6 +8163,11 @@ public sealed partial class TrafficWorld
         var mine = forDepartures && mixed && DeparturesFor(r => r == f.Rwy.Runway);
         var cross = forDepartures && !mine && crossing && DeparturesFor(r => deps.Any(d => d.Runway == r && Crossing(f.Rwy, d) is not null));
         var need = mine ? Math.Max(Math.Max(wake, occupancy) + 10, DepartureGap(occupancy)) : Math.Max(wake, occupancy) + 10 + (cross ? 30 : 0);
+        // Aircraft waiting to cross this runway for more than a minute and a half get a gap made for them, as controllers
+        // do (13 Dec: with landings every two minutes, a crosser could wait through four of them while each landing's
+        // roll-out took the room).
+        if (forDepartures && CrossersWaiting(f.Rwy.Runway).Where(c => !double.IsNaN(c.st.WaitSince) && Time - c.st.WaitSince > 90).ToList() is { Count: > 0 } cw)
+            need = Math.Max(need, occupancy + cw.Max(c => CrossSec(c.f, c.st)) + 60);
         // The gap real controllers leave behind this kind of leader when the queue is pressed (Release 4b) — more than
         // the minimums only, and at most a minute more.
         if (Atc is { } atc && leader != UserArr && f != UserArr)
