@@ -1140,6 +1140,8 @@ public sealed partial class TrafficWorld
                     (sq.AheadWhere is null ? "" : $" — {sq.AheadCallsign} is at your {sq.AheadWhere}") +
                     (sq.SpeedAdvice is null ? "" : $". {char.ToUpper(sq.SpeedAdvice[0])}{sq.SpeedAdvice[1..]}"), sq.Replanned));
             }
+            // Catching traffic on the same arrival, whatever its runway (user, 14 Dec, TIST–KATL).
+            if (StreamAdvice is { } adv && Time < adv.until) list.Add(new Notice("stream", adv.text, false));
             // Merging traffic close by that isn't the one the user follows: one traffic call, shown a minute, never repeated.
             foreach (var m in _closeMerging)
             {
