@@ -1023,14 +1023,14 @@ public sealed partial class TrafficWorld
     /// </summary>
     private string _pendSig = ""; private double _pendSince;
     private bool _userWasAirborne, _userLandedHere;
+    /// <summary>On the ground on the way out to depart: not landed here this flight (taxiing in is an arrival's).</summary>
+    internal bool UserDeparting => UserOnGround && !_userLandedHere;
 
     private void DepartureQueue(V2 u, List<Notice> list)
     {
         if (UserArr is { Done: false }) return;
         // Only where the user departs from (21 Nov, KATL: "Number 2 for departure, runway 08R" while taxiing in after
         // landing): the plan's origin, or with no plan an airport the user hasn't just landed at.
-        if (!UserOnGround) _userWasAirborne = true;
-        else if (_userWasAirborne && u.Length < 6000) _userLandedHere = true;
         if (_userLandedHere) return;
         if (UserOrigin is { Length: > 0 } org && !org.Equals(Apt.Icao, StringComparison.OrdinalIgnoreCase)) return;
         var deps = Flights.Where(o => o.Kind == "departure" && !o.Done && o.OnGround && o.Rwy is not null
@@ -1111,6 +1111,9 @@ public sealed partial class TrafficWorld
     {
         var list = new List<Notice>();
         if (UserPos is not { } u) { Notices = list; return; }
+        // Landed here this flight: from then on the user is an arrival taxiing in (crossing and exit notices, no take-off ones).
+        if (!UserOnGround) _userWasAirborne = true;
+        else if (_userWasAirborne && u.Length < 6000) _userLandedHere = true;
         // A runway change, for 10 minutes (plan, Phase 4: notes with lead time): which way the airport is turning and
         // where that leaves the user — after the change (their new runway and approach) or before it (keeping theirs).
         if (_changeNote is { } cn && Time - cn.at < 600 && (u.Length < 80 * Geo2.MPerNm || UserArr is not null))
@@ -1171,8 +1174,16 @@ public sealed partial class TrafficWorld
             {
                 if (o.Done || o.Rwy is null) continue;
                 var same = o.Rwy.Runway == r.Runway;
+                // Notices that fit what the user is doing (user, 14 Dec, KATL taxi-in: "don't line up or take off" on his
+                // rollout and at a crossing, "safe to line up and take off" at 27R — departure wording for an arrival).
                 if (o.Kind == "arrival" && !o.OnGround && same && o.Phase is "final" or "approach" or "flare" && (o.ThrS - o.S) / nm < 4)
-                    list.Add(new Notice("final-" + o.Id, $"Traffic on {(o.ThrS - o.S) / nm:0.0} nm final for {o.Rwy.Ident}: {o.Callsign} ({o.Type}) — don't line up or take off", true));
+                {
+                    if (!UserDeparting)
+                    {
+                        if (onIt) list.Add(new Notice("final-" + o.Id, $"{o.Callsign} ({o.Type}) on {(o.ThrS - o.S) / nm:0.0} nm final for {o.Rwy.Ident} behind you — vacate the runway when able", true));
+                    }
+                    else list.Add(new Notice("final-" + o.Id, $"Traffic on {(o.ThrS - o.S) / nm:0.0} nm final for {o.Rwy.Ident}: {o.Callsign} ({o.Type}) — don't line up or take off", true));
+                }
                 else if (o.OnGround && same && o.Phase is "landing roll" or "takeoff roll" or "lined up" && UserGs > 5)   // stopped at it: UserRunway says what to do
                     list.Add(new Notice("rwy-" + o.Id, $"Traffic {(o.Phase == "lined up" ? "lined up" : "rolling")} on {o.Rwy.Ident}: {o.Callsign} ({o.Type})", true));
             }
@@ -1203,7 +1214,9 @@ public sealed partial class TrafficWorld
                 if (UserGs <= 3 && !_userLandedHere && (along < r.LengthM / 3 || along > r.LengthM * 2 / 3)) continue;
                 var busy = Flights.FirstOrDefault(o => !o.Done && o.Rwy?.Runway == r.Runway && RunwayTrafficNotPast(o, u));
                 if (busy is not null)
-                    list.Add(new Notice("hs-" + r.Runway, $"Hold short of {r.Ident}{RunwayPair(r)}{(TaxiwayAt(u, UserTrack) is { } onTw ? $" on {onTw}" : "")}: {busy.Callsign} ({busy.Type}) {(busy.Kind == "arrival" && !busy.OnGround ? "landing" : busy.Phase == "lined up" ? "lined up to depart" : busy.Phase == "takeoff roll" ? "departing" : busy.Kind == "departure" && !busy.OnGround ? "taking off" : "on the runway")}", true));
+                    list.Add(new Notice("hs-" + r.Runway, $"Hold short of {r.Ident}{RunwayPair(r)}{(TaxiwayAt(u, UserTrack) is { } onTw ? $" on {onTw}" : "")}: {busy.Callsign} ({busy.Type}) {(busy.Kind == "arrival" && !busy.OnGround ? $"landing ({(busy.ThrS - busy.S) / nm:0.0} nm final)" : busy.Phase == "lined up" ? "lined up to depart" : busy.Phase == "takeoff roll" ? "departing" : busy.Kind == "departure" && !busy.OnGround ? "taking off" : "on the runway")}", true));
+                else if (!UserDeparting && UserGs <= 3)
+                    list.Add(new Notice("hs-" + r.Runway, $"{r.Ident}{RunwayPair(r)} clear — cross when ready", false, true));
             }
         }
         if (UserGs > 3) GiveWay(u, list);
@@ -1359,8 +1372,9 @@ public sealed partial class TrafficWorld
             _lastWarn = null;
         }
         if (Time < _clearUntil && warns.Count == 0) list.Add(new Notice("clear-taxi", _clearText, false, true));
-        // The runway: lined up on it, or stopped holding short near its end.
-        if (UserGs > 5) return;
+        // The runway: lined up on it, or stopped holding short near its end — only on the way out to depart (an arrival
+        // taxiing in gets the crossing notices instead).
+        if (UserGs > 5 || !UserDeparting) return;
         foreach (var r in Apt.Ends)
         {
             var along = r.Along(u); var off = Math.Abs(r.Offset(u));

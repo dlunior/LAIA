@@ -8670,7 +8670,7 @@ public sealed partial class TrafficWorld
     internal string StreamKey(Flight f)
     {
         if (f.StarPick?.p.Name is { Length: > 0 } st) return st;
-        var b = BearingTo(f.Other) ?? (f.Pos - Apt.Map.ToXY(Apt.Lat, Apt.Lon)).Bearing;
+        var b = BearingTo(f.Other) ?? f.Pos.Bearing;
         return $"from {(int)Math.Round(((b % 360) + 360) % 360 / 45) % 8 * 45:000}°";
     }
 
