@@ -11655,7 +11655,6 @@ public sealed partial class TrafficWorld
                     vsTarget = Math.Max(vsTarget, Math.Min(0, (f.TechLevelFt - f.AltFt) * 2));
                 // Not below 10,000 ft until slowed to 250 kt (14 CFR 91.117(a)): level off at 10,000 if need be.
                 if (f.Ias > 252 && f.AltFt > 9900 && f.AltFt < 12000) vsTarget = Math.Max(vsTarget, Math.Clamp((10000 - f.AltFt) * 1.5, -1500, 0));
-                vsTarget = OnTheGlideslope(f, rwy, dth, vsTarget);
                 f.Vs += Math.Clamp(vsTarget - f.Vs, -500 * dt, 500 * dt);
             }
             f.AltFt += f.Vs / 60 * dt;
