@@ -8704,10 +8704,10 @@ public sealed partial class TrafficWorld
         var arrs = Flights.Where(f => f.Kind == "arrival" && !f.OnGround && !f.Done && f.Rwy is not null && f.Path is not null
             && f.Phase != "go-around" && !double.IsNaN(f.EtaNominal)).ToList();
         if (arrs.Count == 0) return;
-        // A first plan isn't a change: any arrival not yet planned gets one (the crossing-runways test, 14 Dec: arrivals
-        // taken over inside 40 nm kept whatever runway they started with). Changes only outside the sequence zone.
-        bool Movable(Flight f) => f != UserArr && !f.Test && f.Phase == "arriving" && (!f.Planned
-            || (OutsideSequenceZone(f) && (f.ThrS - f.S) / nm >= 40 && !AheadOfUserOnItsRunway(f) && f.DetourSec <= 0));
+        // Planned while 40 nm or more to fly (one taken over closer keeps the runway it was given); after the first plan,
+        // changes only outside the sequence zone and never one ahead of the user on the user's runway.
+        bool Movable(Flight f) => f != UserArr && !f.Test && f.Phase == "arriving" && (f.ThrS - f.S) / nm >= 40 && (!f.Planned
+            || (OutsideSequenceZone(f) && !AheadOfUserOnItsRunway(f) && f.DetourSec <= 0));
         var book = ArrRwys.ToDictionary(r => r.Runway, _ => new List<(double slot, Flight f)>());
         double Earliest(int r, double eta, Flight f)
         {
