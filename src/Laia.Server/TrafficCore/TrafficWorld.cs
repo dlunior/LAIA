@@ -8599,7 +8599,7 @@ public sealed partial class TrafficWorld
     /// 28 right under him. Now, every 30 s:
     /// - an arrival's first runway is the one its stream (STAR, else direction) is furthest behind on against the real
     ///   split — counting the stream's landings in the last hour and the arrivals already on their way — unless another
-    ///   runway real traffic from there also uses has room two minutes or more sooner;
+    ///   runway real traffic from there also uses has room a minute or more sooner;
     /// - after that at most one change, only to save two minutes or more of delay, only on a runway real traffic from
     ///   there uses, only outside the sequence zone (40 nm straight and 8,000 ft above the field — not both inside), never
     ///   an arrival ahead of the user on the user's runway, and only when its new way in is clear of everyone (the user
@@ -8662,9 +8662,10 @@ public sealed partial class TrafficWorld
                     var n = counts.Values.Sum() + 1;
                     pick = opts.Where(r => Used(r) > 0).OrderByDescending(r => Used(r) * n - counts.GetValueOrDefault(r.Runway)).ThenByDescending(Used).FirstOrDefault() ?? cur;
                     why = $"real split for {key}: {string.Join(", ", opts.Select(o => $"{o.Ident} {100 * Used(o):0}%"))}; this hour {string.Join(", ", opts.Select(o => $"{o.Ident} {counts.GetValueOrDefault(o.Runway)}"))}";
-                    // LAIA's out: another runway real traffic from there uses, with room two minutes or more sooner.
+                    // LAIA's out ("if a runway has room"): another runway real traffic from there uses, with room a minute or more
+                    // sooner — the first plan isn't a change (changes need two minutes).
                     var dPick = Delay(pick, out _);
-                    var room = opts.Where(r => r.Runway != pick.Runway && Used(r) >= 0.05).Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dPick - 120).OrderBy(x => x.d).FirstOrDefault();
+                    var room = opts.Where(r => r.Runway != pick.Runway && Used(r) >= 0.05).Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dPick - 60).OrderBy(x => x.d).FirstOrDefault();
                     if (room.r is not null) { why += $"; {room.r.Ident} has room {dPick - room.d:0} s sooner"; pick = room.r; }
                 }
                 else
