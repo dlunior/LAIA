@@ -5892,7 +5892,7 @@ public sealed partial class TrafficWorld
                 var w = WindAt(hAlt);
                 tail = Math.Max(0, Math.Max(-w.Headwind((pts[i] - pts[i - 1]).Bearing), -w.Headwind((pts[i + 1] - pts[i]).Bearing)));
             }
-            var v = (tas + tail) * Kt;
+            var v = (tas + 0 * tail) * Kt;
             return Math.Max(600, v * v / (G * Math.Tan(25 * Math.PI / 180)));
         }, G * Math.Tan(25 * Math.PI / 180), startDir: startDir, startRadius: startR, flyBy: true);
     }
