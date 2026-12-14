@@ -53,11 +53,27 @@ public sealed class TaxiFlow
         {
             if (_use.TryGetValue((u, v), out var n)) { if (n >= _useMed) c -= len * 0.3; }
             else c += len * 0.3;
+            // Each line by how real aircraft use it that way (13 Dec): a connector or lane real traffic takes this way 20 or
+            // more times is preferred; one used only the other way, or never, costs more — so LAIA switches between
+            // parallels where real aircraft do, and not where they don't.
+            if (_edgeUse.Count > 0)
+            {
+                var w = _edgeUse.GetValueOrDefault((u, v)); var back = _edgeUse.GetValueOrDefault((v, u));
+                if (w >= 20) c -= len * 0.2;
+                else if (w + back == 0) c += len * 0.6;
+                else if (back >= 20 && w < back / 10) c += len * 0.6;
+            }
         }
         return c;
     }
 
     public bool Against(int u, int v) => _against.Contains((u, v));
+
+    private readonly Dictionary<(int, int), int> _edgeUse = new();
+    /// <summary>Real aircraft that taxied along this line u → v (each once), from the learned ground tracks.</summary>
+    public int RealUse(int u, int v) => _edgeUse.GetValueOrDefault((u, v));
+    /// <summary>Enough real ground tracks to judge a connector by (200 or more at this airport).</summary>
+    public bool KnowsLines => RealTracks >= 200 && _edgeUse.Count > 0;
 
     /// <summary>Only the parallel-taxiway preference (quick, for while the full flow is being worked out).</summary>
     public static TaxiFlow Sides(AirportModel apt, IReadOnlyList<RunwayEnd> rwys, string key)
@@ -194,6 +210,45 @@ public sealed class TaxiFlow
             }
         }
 
+        // ---- every taxi line, connectors and unnamed lanes included (user, 13 Dec: real aircraft switch between parallel
+        // taxiways and alley lanes in clear patterns — KSEA W/B, KMSP A/B and P/Q, KATL's ramps — and only the named
+        // stretches were counted): each real aircraft once per line and direction, a ground position within 15 m of it
+        // and moving along it (within 35°).
+        if (real is { Count: > 0 })
+        {
+            const double cell = 50;
+            var grid = new Dictionary<(int, int), List<(int u, int v, V2 a, V2 b)>>();
+            (int, int) Cell(V2 p) => ((int)Math.Floor(p.X / cell), (int)Math.Floor(p.Y / cell));
+            foreach (var e in apt.TaxiLines)
+            {
+                var a = apt.Nodes[e.A]; var b = apt.Nodes[e.B];
+                if ((b - a).Length < 1) continue;
+                var (x0, y0) = Cell(new V2(Math.Min(a.X, b.X) - 15, Math.Min(a.Y, b.Y) - 15));
+                var (x1, y1) = Cell(new V2(Math.Max(a.X, b.X) + 15, Math.Max(a.Y, b.Y) + 15));
+                for (var cx = x0; cx <= x1; cx++)
+                    for (var cy = y0; cy <= y1; cy++)
+                        (grid.TryGetValue((cx, cy), out var l) ? l : grid[(cx, cy)] = new()).Add((e.A, e.B, a, b));
+            }
+            foreach (var (_, pts) in real)
+            {
+                var seen = new HashSet<(int, int)>();
+                foreach (var (p, trk) in pts)
+                {
+                    if (!grid.TryGetValue(Cell(p), out var segs)) continue;
+                    var best = 15.0; (int, int)? pick = null;
+                    foreach (var (u, v, a, b) in segs)
+                    {
+                        var d = DistToSegment(p, a, b);
+                        if (d >= best) continue;
+                        var diff = Math.Abs(Geo2.Diff((b - a).Bearing, trk));
+                        if (diff < 35) { best = d; pick = (u, v); }
+                        else if (diff > 145) { best = d; pick = (v, u); }
+                    }
+                    if (pick is { } pk && seen.Add(pk)) f._edgeUse[pk] = f._edgeUse.GetValueOrDefault(pk) + 1;
+                }
+            }
+        }
+
         // Who uses a stretch: departures, arrivals, or both when the smaller share is 30% or more.
         static string Use(double dep, double arr) =>
             dep + arr <= 0 ? "both" : Math.Min(dep, arr) / (dep + arr) >= 0.3 ? "both" : dep > arr ? "departures" : "arrivals";
@@ -264,6 +319,8 @@ public sealed class TaxiFlow
         f.Summary = $"{f.OneWay} one-way stretches ({shown}{(groups.Count > 14 ? $", +{groups.Count - 14} more" : "")}); {f.TwoWay} stretches both ways; " +
                     (f.RealTracks > 0 ? $"{f.RealStretches} stretches decided by {f.RealTracks} real taxi tracks ({realSource}), {fromLayout} one-way from the layout; " : "no real taxi tracks for these runways, so all from the layout; ") +
                     $"parallel taxiways: {f.InnerEdges} inner (arrivals) and {f.OuterEdges} outer (departures) segments; from {routes} rehearsed taxi routes at {stands.Count} stands";
+        if (f._edgeUse.Count > 0)
+            f.Summary += $"; real use known for {f._edgeUse.Keys.Select(k => (Math.Min(k.Item1, k.Item2), Math.Max(k.Item1, k.Item2))).Distinct().Count()} taxi lines (connectors and unnamed lanes included; {f._edgeUse.Count(kv => kv.Value >= 20)} used 20+ times one way)";
         return f;
     }
 

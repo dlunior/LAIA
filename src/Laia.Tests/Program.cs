@@ -875,7 +875,9 @@ Console.WriteLine("== Crossings in the runway's sequence (6 Dec, KMSP: SCX1949 h
             if (f.Callsign.StartsWith("SCX") && f.OnGround)
             {
                 foreach (var st in f.Stops.Where(st => st.Runway >= 0 && !double.IsNaN(st.WaitSince) && !st.Cleared))
+                {
                     maxCross[f.Callsign] = Math.Max(maxCross.GetValueOrDefault(f.Callsign), world.Time - st.WaitSince);
+                }
                 if (f.Pos.Y < -100) crossed.Add(f.Callsign);
             }
             if (f.Kind == "departure" && f.Phase == "holding short" && world.Time - f.PhaseTime > maxHold) { maxHold = world.Time - f.PhaseTime; maxHoldWho = f.Callsign; }
@@ -1699,6 +1701,9 @@ Console.WriteLine("== Departures flown like the real ones to the same destinatio
     Console.WriteLine($"  AAL100 to KBOS: {f.DepRoute} ({f.DepConeNote}); 20 nm out at {p20.X / nm:0},{p20.Y / nm:0} nm, 60 nm out at {p60.X / nm:0},{p60.Y / nm:0} nm; {f.RealBandNote}");
     Check(f.DepConeNote.Contains("to KBOS") && p20.Y < -10 * nm && p60.X > 10 * nm, "flown like the real KBOS departures: south first, then east (not straight at Boston, not north)");
     Check(f.AltLimits.Count > 10 && f.RealBandNote.Contains("ceilings"), "their heights every nm as its band");
+    // 13 Dec, KSEA–KIAD: the real floors kept wherever the type can make them at its best climb (900 ft a nm here), not
+    // only at 300 ft a nm — departures had climbed 264 times below the real band, 12 above.
+    Check(f.AltLimits.Count(c => c.Min > 0) >= 5, $"the real floors kept where a 737 can climb to them ({f.AltLimits.Count(c => c.Min > 0)} floors)");
     // No real departures toward KMSP (north): LAIA's last resort turns toward it, not away (the sign bug: 270 → 010 is a
     // right turn; it had turned left, south).
     var w2 = new TrafficWorld(apt, new TestSource(), seed: 4) { Automatic = false, Wind = new Wind(270, 10), Locate = c => far.TryGetValue(c, out var p) ? p : null };
@@ -4443,6 +4448,19 @@ Console.WriteLine("== KORD–KSEA (13 Dec): taken-over arrivals get real height 
     Check(nmSeen.Count > 0 && Math.Abs(nmSeen[^1] - 26) < 4, $"about the real flying miles from there ({(nmSeen.Count > 0 ? nmSeen[^1] : 0):0.0} nm)");
     var jumps = nmSeen.Zip(nmSeen.Skip(1), (a, b) => Math.Abs(b - a)).DefaultIfEmpty(0).Max();
     Check(jumps < 2, $"no jumps in the user's miles to go (largest step {jumps:0.0} nm)");
+    // 13 Dec, KSEA–KIAD: once lined up on its final, an arrival never descends below the glideslope (half had sunk
+    // 150–370 ft under it and only met it 6.3 nm out).
+    w.UserPos = null; w.UserDestination = null;
+    var worst = double.MaxValue; var lined = 0;
+    for (var t = 0.0; t < 1200 && f is { Done: false } && f.Phase != "landing roll"; t += 0.5)
+    {
+        w.Step(0.5);
+        var dth = (f.ThrS - f.S) / nm;
+        if (dth is > 2 and < 12 && Math.Abs(r27.Offset(f.Pos)) < 0.3 * nm && Math.Abs(Geo2.Diff(f.Heading, r27.Heading)) < 15)
+        { lined++; worst = Math.Min(worst, f.AltFt - (r27.ElevationFt + 50 + dth * 318)); }
+    }
+    Console.WriteLine($"  {f?.Callsign} on its final: {lined} samples, at worst {worst:0} ft against the glideslope");
+    Check(lined > 20 && worst > -80, $"never below the glideslope once lined up (worst {worst:0} ft)");
 }
 
 Console.WriteLine("== KORD–KSEA (13 Dec): the order around the user is sticky — an AI ahead stays ahead as the user closes");
@@ -4463,6 +4481,23 @@ Console.WriteLine("== KORD–KSEA (13 Dec): the order around the user is sticky 
     var flips = log.Count(x => x.StartsWith(ai.Callsign + ": moved") || x.StartsWith(ai.Callsign + ": now behind") || x.StartsWith(ai.Callsign + ": re-sequenced behind"));
     foreach (var x in log.Where(x => x.Contains(ai.Callsign + ":") && x.Contains("(you)")).Take(6)) Console.WriteLine("  " + x);
     Check(!ai.BehindUser && flips == 0, $"the AI ahead stays ahead of the user ({flips} changes)");
+}
+
+Console.WriteLine("== KSEA–KIAD (13 Dec): an evening flight near midnight UTC isn't put in the timetable twice");
+{
+    // JZA620 Toronto–Dulles about 7 pm Eastern: some evenings it left just before midnight UTC, others just after —
+    // two UTC days, one local day. It was flown twice the same evening, 30–50 minutes apart.
+    double U(int y, int mo, int d, int h, int mi) => new DateTimeOffset(y, mo, d, h, mi, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+    var days = new List<List<TraceLegs.Leg>>
+    {
+        new() { new("JZA620", "CRJ9", "C-FJZA", "CYYZ", "KIAD", U(2026, 12, 6, 23, 50), U(2026, 12, 7, 1, 15)) },
+        new() { new("JZA620", "CRJ9", "C-FJZB", "CYYZ", "KIAD", U(2026, 11, 30, 0, 40), U(2026, 11, 30, 2, 5)) },
+    };
+    var loc = new Dictionary<string, (double lat, double lon)> { ["CYYZ"] = (43.68, -79.63), ["KIAD"] = (38.95, -77.46) };
+    var res = RealTimetable.Build(days, (_, _) => true, new Dictionary<string, RealTimetable.AigInfo>(), new Dictionary<string, (string, string)>(),
+        c => loc.TryGetValue(c, out var p) ? p : null);
+    Console.WriteLine($"  {res.Summary}; legs: {string.Join(", ", res.Legs.Select(l => $"{l.Callsign} dep {l.DepMin / 1440}d {l.DepMin % 1440 / 60:00}:{l.DepMin % 60:00}Z"))}");
+    Check(res.Legs.Count(l => l.Callsign == "JZA620") == 1, "one JZA620 a Sunday evening, not two");
 }
 
 Console.WriteLine("== The log's repeat guard: the same line again within 5 minutes left out, then counted");

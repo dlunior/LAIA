@@ -29,7 +29,7 @@ public sealed class AirportProfile
     public List<TaxiTrack> Taxi { get; set; } = new();
     /// <summary>What the profile holds: 2 = with taxi tracks; 3 = airline passenger jets only; 4 = three days. Older ones are learned again.</summary>
     public int Version { get; set; }
-    public const int CurrentVersion = 14;  // 14: real departures' first 100 nm with their destinations; 13: heights on the local altimeter (GPS height, else each flight's own altimeter offset from its final), not pressure altitude; 12: arrival flows (by the direction they come from); 11: close parallels told apart (nearest centreline); 10: arrivals counted by the direction they came from; 9: seen only well above the runway (KGPI)
+    public const int CurrentVersion = 15;  // 15: each real track's aircraft type (from the collector's flight records); 14: real departures' first 100 nm with their destinations; 13: heights on the local altimeter (GPS height, else each flight's own altimeter offset from its final), not pressure altitude; 12: arrival flows (by the direction they come from); 11: close parallels told apart (nearest centreline); 10: arrivals counted by the direction they came from; 9: seen only well above the runway (KGPI)
     // 8: thin flows;   // 7: more days when one flow wasn't seen (KATL);   // 5: landings seen only down to a few hundred feet count (KMCI); 6: arrival samples kept (KMCI)
 
     /// <summary>Where a point lies seen from a runway's threshold, measured from the extended final (degrees, -180…180;
@@ -131,7 +131,42 @@ public sealed class AirportProfile
         public List<double[]> Points { get; set; } = new();   // lat, lon, alt, seconds to the landing / since the take-off
         /// <summary>When it landed or took off (Unix seconds): real landing order, rates and gaps.</summary>
         public double T { get; set; }
+        /// <summary>The aircraft's ICAO type, from the collector's record of the flight that landed or took off then (13 Dec:
+        /// "different aircraft have different landing speeds"); "" when it couldn't be told.</summary>
+        public string Type { get; set; } = "";
     }
+
+    /// <summary>
+    /// Each real track's aircraft type (user, 13 Dec, KSEA–KIAD): the collector's flight records (callsign, type, take-off
+    /// and landing times) matched to the tracks by the landing or take-off time at this airport — the record within 90 s,
+    /// and only when no other record is within 90 s of it too.
+    /// </summary>
+    public static int TagTypes(AirportProfile prof, string icao, IEnumerable<TraceLegs.Leg> legs)
+    {
+        var arr = legs.Where(l => l.Arr.Equals(icao, StringComparison.OrdinalIgnoreCase) && !double.IsNaN(l.ArrT) && l.Type.Length > 0).Select(l => (t: l.ArrT, l.Type)).OrderBy(x => x.t).ToList();
+        var dep = legs.Where(l => l.Dep.Equals(icao, StringComparison.OrdinalIgnoreCase) && !double.IsNaN(l.DepT) && l.Type.Length > 0).Select(l => (t: l.DepT, l.Type)).OrderBy(x => x.t).ToList();
+        var n = 0;
+        foreach (var smp in prof.Samples)
+        {
+            var list = smp.Kind == "arrival" ? arr : dep;
+            if (list.Count == 0 || smp.T <= 0) continue;
+            var near = list.Where(x => Math.Abs(x.t - smp.T) < 90).ToList();
+            if (near.Count == 1) { smp.Type = near[0].Type; n++; }
+        }
+        return n;
+    }
+
+    /// <summary>Families of airliners that fly the approach alike (for matching the user with real flights).</summary>
+    public static string ApproachFamily(string t) => t switch
+    {
+        "" => "",
+        _ when t.StartsWith("CRJ") || t is "E135" or "E145" or "E35L" or "E170" or "E75L" or "E75S" or "E190" or "E195" or "E290" or "E295" or "BCS1" or "BCS3" or "A220" or "A221" or "A223" => "regional jet",
+        _ when t is "DH8A" or "DH8B" or "DH8C" or "DH8D" or "AT43" or "AT45" or "AT72" or "AT75" or "AT76" => "turboprop",
+        _ when t.StartsWith("B73") || t is "B37M" or "B38M" or "B39M" or "B3XM" || t.StartsWith("A31") || t.StartsWith("A32") || t is "A19N" or "A20N" or "A21N" or "B712" or "MD88" or "MD90" => "narrowbody",
+        _ when t is "B752" or "B753" => "757",
+        _ when t.StartsWith("B76") || t.StartsWith("B77") || t.StartsWith("B78") || t.StartsWith("A33") || t.StartsWith("A34") || t.StartsWith("A35") || t.StartsWith("B74") || t.StartsWith("A38") => "widebody",
+        _ => "other",
+    };
 
     public string Describe()
     {

@@ -302,6 +302,7 @@ internal sealed class TrafficRenderer : IAsyncDisposable
     private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
     private readonly Queue<double> _offsets = new();
     private double _offset = double.NaN; // local clock minus server clock, seconds
+    private double _lag, _newestServer = double.NaN;   // extra drawing delay while an update is late; the newest update's server time
     private uint _nextReq = 5000;
     private readonly Stats _stats = new();
 
@@ -410,6 +411,7 @@ internal sealed class TrafficRenderer : IAsyncDisposable
                 _offset += step;
             }
             _stats.Updates++;
+            _newestServer = double.IsNaN(_newestServer) ? serverTimeSec : Math.Max(_newestServer, serverTimeSec);
 
             foreach (var t in list)
             {
@@ -693,7 +695,7 @@ internal sealed class TrafficRenderer : IAsyncDisposable
         var nm = n.GroundSpeed * dt / 3600;
         var lat = n.Lat + nm * Math.Cos(bR) / 60.0;
         var lon = n.Lon + nm * Math.Sin(bR) / (60.0 * Math.Cos(n.Lat * Math.PI / 180));
-        var climb = n.VerticalSpeed / 60 * dt;
+        var climb = Math.Clamp(n.VerticalSpeed, -3000, 4000) / 60 * dt;   // never more than an airliner's real climb or descent
         return (lat, lon, n.AltFt + climb, Math.Max(0, n.AglFt + climb), n.Heading, n.Pitch, n.Bank, n.OnGround);
     }
 
@@ -757,7 +759,20 @@ internal sealed class TrafficRenderer : IAsyncDisposable
                     _stats.Since = now;
                 }
                 if (double.IsNaN(_offset)) continue;
-                var rt = now - _offset - RenderDelay; // server time we're showing
+                // A late update never makes it guess ahead and snap back (user, 13 Dec, KSEA: finals on 16L "slewed up and
+                // down" while he held short — 132–308 frames ran past the newest update when they came >1 s apart): as the
+                // drawing nears the newest update it slows (half speed), building up to 1.5 s of extra delay; once updates
+                // flow again it catches up gently (5% faster) until the extra delay is gone.
+                var newest = _newestServer;
+                var rt0 = now - _offset - RenderDelay;
+                if (!double.IsNaN(newest))
+                {
+                    var before = _lag;
+                    if (rt0 - _lag > newest - 0.1) _lag = Math.Min(1.5, _lag + frameDt * 0.5);
+                    else if (rt0 - _lag < newest - 0.6 && _lag > 0) _lag = Math.Max(0, _lag - frameDt * 0.05);
+                    _stats.OffsetAdjust += Math.Abs(_lag - before);
+                }
+                var rt = rt0 - _lag; // server time we're showing
                 List<Obj> objs;
                 lock (_gate) objs = _objs.Values.Where(o => o.Ready && !o.Removed && o.Samples.Count > 0).ToList();
                 var workStart = Now;
