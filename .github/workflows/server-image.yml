@@ -1,8 +1,8 @@
 name: Build LAIA Server image (NAS)
 
-# LAIA World: the Linux container image of LAIA Server for the NAS. Published as ghcr.io/dlunior/laia-server:world from
-# the world branch only; on other branches it is built and started to check it, not published. No installers and no
-# release: the Windows side is untouched until world is merged into main.
+# LAIA World: checks the Linux container image of LAIA Server for the NAS on branches (built, started, its control page
+# and performance line checked). Releases publish ghcr.io/dlunior/laia-server:latest from build.yml; the world branch
+# (multi-pilot work) publishes :world here for testing on the NAS without a release.
 on:
   push:
     branches: [world, "claude/**"]

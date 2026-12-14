@@ -1,0 +1,38 @@
+name: Keep world up to date with main
+
+# LAIA World never misses an improvement from LAIA (user, 14 Dec: "i dont want this version to miss the improvement
+# still being made to the original LAIA side"): every push to main is merged into the long-lived world branch. If the
+# two ever touch the same lines, this run fails and says so, and the merge is done by hand.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-world
+  cancel-in-progress: false
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Merge main into world
+        run: |
+          git config user.name "laia-ci"
+          git config user.email "laia-ci@users.noreply.github.com"
+          if ! git ls-remote --exit-code --heads origin world >/dev/null; then echo "No world branch; nothing to do"; exit 0; fi
+          git checkout -q -B world origin/world
+          if ! git merge --no-edit origin/main; then
+            git merge --abort
+            echo "::error::main and world change the same lines; world needs a hand merge"
+            exit 1
+          fi
+          git push -q origin world
+          echo "world is up to date with main ($(git rev-parse --short origin/main))"
