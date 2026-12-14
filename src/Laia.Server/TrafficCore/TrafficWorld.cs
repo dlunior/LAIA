@@ -9420,7 +9420,14 @@ public sealed partial class TrafficWorld
         // first build of the way in does (30 Nov: the end of the base moved out with the base turn until the base was
         // 0.9 nm long, and the aircraft flew a mile wide of it).
         var icptDeg = Math.Atan(tanI) * 180 / Math.PI;
-        var baseRoom = 1.45 * (1 + Math.Tan((90 - icptDeg) * Math.PI / 360)) * nm;
+        // The turns' size as the path will draw them: 200 kt at its height with any tailwind on the downwind, base or
+        // final added (14 Dec test, AAL505: a 2.4 nm base at 4,000 ft with a tailwind, two turns of 1.8 nm, flown a
+        // mile wide).
+        var bw = WindAt(f.AltFt);
+        var bTail = new[] { rwy.Heading + 180, rwy.Heading + 90, rwy.Heading - 90, rwy.Heading }.Max(h => Math.Max(0, -bw.Headwind(h)));
+        var bv = (Wind.Tas(200, f.AltFt) + bTail) * Kt;
+        var bR = Math.Max(1.45 * nm, bv * bv / (G * Math.Tan(25 * Math.PI / 180)));
+        var baseRoom = bR * (1 + Math.Tan((90 - icptDeg) * Math.PI / 360));
         (List<V2> pts, int newA) Build(double atNm)
         {
             var eOff = Math.Clamp(Math.Min((atNm - joinNm) * nm * tanI, dw - baseRoom), 0.8 * nm, 4 * nm);
