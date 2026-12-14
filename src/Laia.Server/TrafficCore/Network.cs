@@ -15,6 +15,21 @@ public sealed class NetLeg
     public double DepLat, DepLon, DepElev, ArrLat, ArrLon, ArrElev, DistNm;
     public bool Located;
     /// <summary>
+    /// Could this flight be within <paramref name="radiusNm"/> of a point anywhere along its way? A quick box around its two
+    /// airports, widened by a quarter of its length plus 50 nm for routes that bend — so a search near the user skips the
+    /// thousands of flights on the other side of the world before working out where they are (user, 14 Dec: the en-route
+    /// search took ~80 ms every 2 s on the NAS).
+    /// </summary>
+    public bool MaybeNear(double lat, double lon, double radiusNm)
+    {
+        var m = (DistNm * 0.25 + 50 + radiusNm) / 60.0;
+        if (lat < Math.Min(DepLat, ArrLat) - m || lat > Math.Max(DepLat, ArrLat) + m) return false;
+        var mLon = m / Math.Max(0.2, Math.Cos(lat * Math.PI / 180));
+        var lo1 = Math.Min(DepLon, ArrLon); var lo2 = Math.Max(DepLon, ArrLon);
+        if (lo2 - lo1 > 180) return true;   // across the date line: don't guess
+        return lon >= lo1 - mLon && lon <= lo2 + mLon;
+    }
+    /// <summary>
     /// Metering (user, 18 Nov: "maybe the issue isn't the amount of traffic but how they are spaced when injected into
     /// the planning"): minutes this flight runs late so it reaches a busy airport in an arrival slot — set straight away
     /// before it takes off (a departure clearance time), eased in at no more than 15% slower once airborne.

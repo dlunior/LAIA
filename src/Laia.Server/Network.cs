@@ -286,6 +286,7 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
             foreach (var l in _legs)
             {
                 if (!l.Located || (l.Reg.Length > 0 && excludeRegs.Contains(l.Reg)) || IsUsers(l)) continue;
+                if (radiusNm < 1500 && !l.MaybeNear(lat, lon, radiusNm)) continue;
                 var p = NetworkModel.At(l, weekMin);
                 if (p is null) continue;
                 var d = Geo2.DistanceNm(lat, lon, p.Lat, p.Lon);

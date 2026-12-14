@@ -883,15 +883,33 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     /// airports"): every 10 s, every airborne whole-sky flight not near the user nor an airport's, region by region
     /// (4° squares), by the same rules — 5 nm and 1,000 ft, one levelling off or moving 2,000 ft. Logged as a count.
     /// </summary>
+    private Task<List<NetPos>>? _farGather;
+
+    /// <summary>
+    /// The round's gathering — where every whole-sky flight is — worked out on another core, so the traffic update
+    /// doesn't wait for it (user, 14 Dec, NAS: "whole sky 105 ms" in one update every 10 s; agreed: the far sky about
+    /// every 10 s, off the main update). The round starts when it's ready.
+    /// </summary>
     private void StartFarSky(AircraftState sim)
     {
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        var worlds = Worlds().ToList();
-        var exclude = new HashSet<string>(worlds.SelectMany(x => x.Flights).Select(f => f.Reg).Where(r => r.Length > 0), StringComparer.OrdinalIgnoreCase);
+        if (_farGather is not null) return;
+        var worlds = Worlds().Select(w => (w.Apt.Data.Lat, w.Apt.Data.Lon)).ToList();
+        var exclude = new HashSet<string>(Worlds().SelectMany(x => x.Flights).Select(f => f.Reg).Where(r => r.Length > 0), StringComparer.OrdinalIgnoreCase);
         var near = _enroute.Select(l => l.Id).ToHashSet();
-        var all = network.Around(NetClock, sim.Lat, sim.Lon, 4000, exclude, 8000)
-            .Where(p => p.AltFt >= 3000 && !near.Contains(p.Leg.Id) && !worlds.Any(w => Geo2.DistanceNm(p.Lat, p.Lon, w.Apt.Data.Lat, w.Apt.Data.Lon) < 30))
-            .ToList();
+        var (clock, lat, lon) = (NetClock, sim.Lat, sim.Lon);
+        _farGather = Task.Run(() => network.Around(clock, lat, lon, 4000, exclude, 8000)
+            .Where(p => p.AltFt >= 3000 && !near.Contains(p.Leg.Id) && !worlds.Any(w => Geo2.DistanceNm(p.Lat, p.Lon, w.Lat, w.Lon) < 30))
+            .ToList());
+    }
+
+    /// <summary>The gathered round, once ready: its regions queued for <see cref="StepFarSky"/>.</summary>
+    private void FinishFarSky()
+    {
+        if (_farGather is not { IsCompleted: true } g) return;
+        _farGather = null;
+        if (g.IsFaulted) { log.LogInformation("Whole-sky gathering failed: {msg}", g.Exception?.GetBaseException().Message); return; }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var all = g.Result;
         foreach (var p in all) _sepFar.Adopt(p.Leg, _sep);
         foreach (var l in _enroute) _sep.Adopt(l, _sepFar);
         _farBefore = _sepFar.Limits;
@@ -2020,7 +2038,8 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     {
                         try
                         {
-                            if (_farQueue.Count == 0 && now - _farAt > 10) { _farAt = now; StartFarSky(sim!); }
+                            if (_farQueue.Count == 0 && _farGather is null && now - _farAt > 10) { _farAt = now; StartFarSky(sim!); }
+                            if (_farQueue.Count == 0) FinishFarSky();
                             if (_farQueue.Count > 0) StepFarSky(15);
                         }
                         catch (Exception ex) { log.LogWarning("Whole-sky separation failed: {msg}", ex.Message); _farQueue.Clear(); }

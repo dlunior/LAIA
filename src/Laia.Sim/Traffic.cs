@@ -302,6 +302,8 @@ internal sealed class TrafficRenderer : IAsyncDisposable
     private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
     private readonly Queue<double> _offsets = new();
     private double _offset = double.NaN; // local clock minus server clock, seconds
+    private double _lagFloor, _lastArrival = double.NaN;
+    private readonly Queue<(double at, double gap)> _gaps = new();
     private double _lag, _newestServer = double.NaN;   // extra drawing delay while an update is late; the newest update's server time
     private uint _nextReq = 5000;
     private readonly Stats _stats = new();
@@ -412,6 +414,17 @@ internal sealed class TrafficRenderer : IAsyncDisposable
             }
             _stats.Updates++;
             _newestServer = double.IsNaN(_newestServer) ? serverTimeSec : Math.Max(_newestServer, serverTimeSec);
+            // How far apart updates have been arriving lately: when they keep coming more than a second apart (a slower
+            // server — user, 14 Dec, the NAS at KATL: 76 reports with gaps over 1 s), the drawing stays far enough behind
+            // to cover the gap — up to 0.5 s more — instead of running past the newest update and snapping back.
+            {
+                var nowLocal = Now;
+                if (!double.IsNaN(_lastArrival)) _gaps.Enqueue((nowLocal, nowLocal - _lastArrival));
+                _lastArrival = nowLocal;
+                while (_gaps.Count > 0 && nowLocal - _gaps.Peek().at > 60) _gaps.Dequeue();
+                var worst = _gaps.Count > 0 ? _gaps.Max(g => g.gap) : 0;
+                _lagFloor = Math.Clamp(worst - RenderDelay + 0.15, 0, 0.5);
+            }
 
             foreach (var t in list)
             {
@@ -753,7 +766,7 @@ internal sealed class TrafficRenderer : IAsyncDisposable
                     if (count > 0)
                         Log.Write($"Traffic motion: {count} aircraft, {_stats.Frames / (now - _stats.Since):0} frames/s (longest gap {_stats.MaxFrameGap * 1000:0} ms), " +
                                   $"{_stats.Updates / (now - _stats.Since):0.0} updates/s (longest sample gap {_stats.MaxSampleGap * 1000:0} ms), " +
-                                  $"{_stats.LateSamples} frames ran past the newest sample, {_stats.Bunched} bunched frames, clock eased {_stats.OffsetAdjust * 1000:0} ms, " +
+                                  $"{_stats.LateSamples} frames ran past the newest sample, {_stats.Bunched} bunched frames, clock eased {_stats.OffsetAdjust * 1000:0} ms, drawn {(RenderDelay + _lag):0.00} s behind, " +
                                   $"LAIA work {_stats.Busy * 1000 / Math.Max(1, _stats.Frames):0.0} ms per frame (max {_stats.MaxBusy * 1000:0} ms)");
                     _stats.Frames = 0; _stats.Updates = 0; _stats.LateSamples = 0; _stats.Bunched = 0; _stats.Busy = 0; _stats.MaxBusy = 0; _stats.MaxFrameGap = 0; _stats.MaxSampleGap = 0; _stats.OffsetAdjust = 0;
                     _stats.Since = now;
@@ -769,7 +782,8 @@ internal sealed class TrafficRenderer : IAsyncDisposable
                 {
                     var before = _lag;
                     if (rt0 - _lag > newest - 0.1) _lag = Math.Min(1.5, _lag + frameDt * 0.5);
-                    else if (rt0 - _lag < newest - 0.6 && _lag > 0) _lag = Math.Max(0, _lag - frameDt * 0.05);
+                    else if (_lag < _lagFloor) _lag = Math.Min(_lagFloor, _lag + frameDt * 0.1);
+                    else if (rt0 - _lag < newest - 0.6 && _lag > _lagFloor) _lag = Math.Max(_lagFloor, _lag - frameDt * 0.05);
                     _stats.OffsetAdjust += Math.Abs(_lag - before);
                 }
                 var rt = rt0 - _lag; // server time we're showing

@@ -8296,7 +8296,10 @@ public sealed partial class TrafficWorld
     private bool OtherRunway(Flight f, double shortSec, string why)
     {
         // Not once it's in the landing sequence (user, 10 Dec, BGR–ORD: SKW6271 moved to 28C "128 s sooner" after being broken off 15 nm out).
+        // And the planner's limits (user, 14 Dec): its one change, outside the sequence zone, never one ahead of the user on
+        // the user's runway, and its new way checked against everyone first.
         if (f.Rwy is not { } cur || f.Path is null || f.Test || f == UserArr || f.InSeq || ArrRwys.Count < 2 || Time - f.RwySwitchAt < 300) return false;
+        if (f.RwySwitches >= 1 || !OutsideSequenceZone(f) || AheadOfUserOnItsRunway(f)) return false;
         var nm = Geo2.MPerNm;
         var (p, dir, _) = f.Path.At(f.S);
         var dth = (f.ThrS - f.S) / nm;
@@ -8316,6 +8319,7 @@ public sealed partial class TrafficWorld
             var at = Time + len / (kt * Kt);
             var slot = EarliestSlot(r.Runway, at, f);
             if (slot - at > 20 || slot >= bestAt) continue;
+            if (PlannedMeet(f, pts) is not null) continue;
             best = r; bestPts = pts; bestAt = slot;
         }
         if (best is null || bestPts is null) return false;
@@ -8331,7 +8335,7 @@ public sealed partial class TrafficWorld
         f.LandingChecked = false; f.StableChecked = false;
         if (f.Phase == "final") f.SetPhase("approach", Time);
         f.Frozen = false; f.Rejoin = true; f.SlowDv = 0; f.EtaAt = -99;
-        f.RwySwitchAt = Time; f.LastVector = Time; f.LastTrombone = Time;
+        f.RwySwitchAt = Time; f.LastVector = Time; f.LastTrombone = Time; f.RwySwitches++; f.LeftRunways.Add(cur.Runway);
         RefreshEta(f);
         f.Mgr = "vectored";
         _rwySwitches++;
@@ -8351,8 +8355,12 @@ public sealed partial class TrafficWorld
         // Never across another final in use (user, 14 Dec, KATL: DAL3195, DAL2026, SWA4717 broken off left onto 149–169°,
         // across 27L's and 28's finals): to the side with no parallel final; with finals on both sides (a middle runway),
         // a go-around — straight ahead, climbing, turning once clear.
+        // A final lies in the way when its centreline is between where it is now and 5 nm further out that side (one it
+        // is already beyond isn't crossed — CI, 14 Dec: DAL615, 3.2 nm out on the far side of 27R's final, was sent back
+        // across both finals).
+        var offP = rwy.Offset(p);
         bool FinalOn(double sd) => ArrRwys.Any(o => o.Runway != rwy.Runway && Math.Abs(Geo2.Diff(o.Heading, rwy.Heading)) < 10
-            && Math.Abs(rwy.Offset(o.Threshold)) < 4 * nm && Math.Sign(rwy.Offset(o.Threshold)) == Math.Sign(sd));
+            && rwy.Offset(o.Threshold) is var oo && (sd > 0 ? oo > offP && oo < offP + 5.5 * nm : oo < offP && oo > offP - 5.5 * nm));
         if (FinalOn(side))
         {
             if (!FinalOn(-side)) side = -side;
