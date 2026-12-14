@@ -9267,8 +9267,13 @@ public sealed partial class TrafficWorld
         if (j < 0) return false;
         var rj = path.Points[j];
         var L = (rj - p).Length;
-        var right = V2.Cross(V2.FromBearing(dir), f.Rwy!.Threshold - p) > 0;
         var axis = (rj - p).Unit;
+        // Away from the airport as seen along the dogleg's own line (where it goes from here to where it rejoins), not
+        // along the heading it has now: an arrival heading in toward the final had its dogleg thrown across the final's
+        // line (13 Dec test, DAL514: out to 0.8 nm the far side at 16.7 nm, then back across to 3.3 nm this side and a
+        // 90° turn in at 8.5 nm — turning off the final once established).
+        var right = V2.Cross(axis, f.Rwy!.Threshold - p) > 0;
+        var pSide = Math.Sign(f.Rwy.Offset(p));
         // A real vector: no more than 60° off the way it's flying now (user, 19 Nov: DAL1084 on WYNDE3 given headings
         // 175, 189, 232 and 010 in turn) — when the time wanted needs more than that, the most a 60° turn gives.
         V2 mid = default; var ok = false;
@@ -9278,6 +9283,8 @@ public sealed partial class TrafficWorld
             if (Math.Atan2(d, L / 2) * 180 / Math.PI > 70) continue;
             var m = p + (rj - p) * 0.5 + axis.Perp * (right ? 1 : -1) * d;
             if (Math.Abs(Geo2.Diff((m - p).Bearing, dir)) > maxOffDeg) continue;
+            // Never across the final's extended line from where it is (in front of the runway), off to the far side and back.
+            if (pSide != 0 && Math.Abs(f.Rwy.Offset(p)) > 0.3 * Geo2.MPerNm && f.Rwy.Along(m) < 0 && Math.Sign(f.Rwy.Offset(m)) != pSide) continue;
             // Flyable: the turn back at the dogleg's corner, and the turn onto its route again, each fit their legs at
             // the speed it flies (25° of bank) — not a turn squeezed tighter (28 Nov: DAL509 41° in 5 s at 210 kt).
             var vt = Wind.Tas(Math.Max(f.Ias, 230), f.AltFt) * Kt;
