@@ -8761,7 +8761,10 @@ public sealed partial class TrafficWorld
                 }
                 else
                 {
-                    pick = opts.OrderBy(r => Delay(r, out _)).First();
+                    // The runway it was given (by its STAR and the queue) unless another is clearly quicker.
+                    var dc = Delay(cur, out _);
+                    var alt = opts.Where(r => r.Runway != cur.Runway).Select(r => (r, d: Delay(r, out _))).OrderBy(x => x.d).FirstOrDefault();
+                    pick = alt.r is not null && alt.d < dc - 15 ? alt.r : cur;
                     why = "least delay (too few real arrivals from its direction to follow)";
                 }
             }
