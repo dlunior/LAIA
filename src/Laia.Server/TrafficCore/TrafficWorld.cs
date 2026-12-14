@@ -10931,7 +10931,11 @@ public sealed partial class TrafficWorld
                 if (a.Rwy!.Runway == b.Rwy!.Runway || !SameStream(a, b) || (a.Pos - b.Pos).Length > 25 * nm) continue;
                 var (lead, back) = V2.Dot(b.Pos - a.Pos, V2.FromBearing(a.Heading)) > 0 ? (b, a) : (a, b);
                 var target = Target(lead.AltFt, back.AltFt);
-                if (MinGap(lead, 1, back, 1) >= target) continue;
+                // Only when it's closing up (a stream already steady a few miles apart is left alone — CI, 14 Dec: a rush
+                // 3 nm apart was slowed to 210 kt all round, fighting the landing sequence's own speeds).
+                var gapNow = (lead.Pos - back.Pos).Length / nm;
+                var minGap = MinGap(lead, 1, back, 1);
+                if (minGap >= target || minGap > gapNow - 0.5) continue;
                 var limit = lead.AltFt < 11500 ? 250.0 : 300.0;
                 var faster = Math.Min(lead.Ias + 20, limit);
                 var clearAhead = !Flights.Any(o => o != lead && o != back && !o.OnGround && !o.Done && o.Kind == "arrival" && Math.Abs(o.AltFt - lead.AltFt) < 1500
@@ -10943,7 +10947,7 @@ public sealed partial class TrafficWorld
                     lead.BoostKt = faster; lead.BoostUntil = Time + 60;
                     continue;
                 }
-                var slower = Math.Max(back.P.Family == "turboprop" ? 180 : back.AltFt < 11500 ? 210 : 240, Math.Min(back.Ias, lead.Ias) - 20);
+                var slower = Math.Max(back.P.Family == "turboprop" ? 180 : back.AltFt < 11500 ? 220 : 250, Math.Min(back.Ias, lead.Ias) - 10);
                 if (slower < back.Ias - 3)
                 {
                     if (_streamLogged.Add(key + "-")) Log($"{back.Callsign}: reduce speed to {slower:0} knots, in trail behind {lead.Callsign} on {StreamKey(back)} ({back.Rwy.Ident} and {lead.Rwy.Ident}, {(lead.Pos - back.Pos).Length / nm:0.0} nm apart)");
@@ -10965,7 +10969,9 @@ public sealed partial class TrafficWorld
                 for (var t = 0.0; t <= 300; t += 20) m = Math.Min(m, (AtT(o, t, ko) - (up + V2.FromBearing(UserTrack) * (UserGs * ku * Kt * t))).Length);
                 return m / nm;
             }
-            if (Gap(1, 1) >= target) continue;
+            var nowGap = (o.Pos - up).Length / nm;
+            var g0 = Gap(1, 1);
+            if (g0 >= target || g0 > nowGap - 0.5) continue;   // not closing up
             if (ahead)
             {
                 // The one ahead sped up first, when nobody is close ahead of it.
@@ -10990,7 +10996,7 @@ public sealed partial class TrafficWorld
             }
             else
             {
-                var slower = Math.Max(o.P.Family == "turboprop" ? 180 : o.AltFt < 11500 ? 210 : 240, o.Ias - 20);
+                var slower = Math.Max(o.P.Family == "turboprop" ? 180 : o.AltFt < 11500 ? 220 : 250, Math.Min(o.Ias - 10, UserGs > 0 ? o.Ias - 20 : o.Ias));
                 if (slower < o.Ias - 3)
                 {
                     if (_streamLogged.Add("you>" + o.Callsign + "-")) Log($"{o.Callsign}: reduce speed to {slower:0} knots, in trail behind {UserCallsign} (you) on {uKey} ({(o.Pos - up).Length / nm:0.0} nm)");

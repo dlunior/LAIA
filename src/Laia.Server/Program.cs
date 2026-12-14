@@ -208,6 +208,7 @@ app.MapPost("/api/usergates", async (HttpContext ctx, TrafficEngine t) =>
     t.SetUserGates(body.GetValueOrDefault("dep"), body.GetValueOrDefault("arr"));
     return Results.Json(t.UserGates(), jsonOpts);
 });
+app.MapPost("/api/speedtest", (TrafficEngine t) => { var (ok, message) = t.StartSpeedTest(); return Results.Json(new { ok, message }, jsonOpts); });
 app.MapPost("/api/selftest", (TrafficEngine t) => { t.RestartSelfTest(); return Results.Ok(); });
 // Restart the server (user, 24 Nov: "Is there a way to remotely restart the service?"): a small detached command stops
 // the LAIA service and starts it again a few seconds after this answers, so the page and LAIA Sim get the reply first.

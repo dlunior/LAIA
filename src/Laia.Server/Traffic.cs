@@ -692,6 +692,83 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         return (false, "Not found (it may already be gone).");
     }
 
+    // ------------------------------------------------------------------ speed test (how many busy airports this machine carries)
+
+    private volatile bool _speedRunning;
+    public string SpeedTestStatus { get; private set; } = "";
+
+    /// <summary>
+    /// The speed test (user, 14 Dec: "if the NAS can't cut it, then we work on alternative solutions" — for the persistent
+    /// world: how many busy airports at once a machine keeps under the 100 ms update budget). Copies of the traffic
+    /// airport (its real data, at Peak) are filled for 15 minutes each, then stepped side by side — 1, 2, 3 … at once —
+    /// for two minutes of traffic each time, timing every update; it stops when an update averages over the budget. Only
+    /// while you're parked or traffic is off. The result goes to the log and the control page.
+    /// </summary>
+    public (bool ok, string message) StartSpeedTest()
+    {
+        TrafficWorld? src;
+        lock (_gate)
+        {
+            if (_speedRunning) return (false, "The speed test is already running: " + SpeedTestStatus);
+            var sim = state.Sim;
+            var parked = sim is not { Connected: true } || (sim.OnGround && sim.GroundSpeed < 1);
+            if (_active && !parked) return (false, "Run the speed test while parked at a gate or with traffic off — not during a flight.");
+            src = new[] { _world, _ahead }.Concat(_neighbours).FirstOrDefault(x => x is { Learned: not null, Schedule.Legs.Count: > 0 });
+            if (src is null) return (false, "Set up a busy airport first (park at a gate there with traffic on), then run the speed test.");
+            _speedRunning = true;
+        }
+        var w = src;
+        SpeedTestStatus = $"filling copies of {w.Apt.Icao}…";
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                const double budget = 100;
+                var copies = new List<TrafficWorld>();
+                TrafficWorld Copy(int k)
+                {
+                    TrafficWorld? c = null;
+                    c = new TrafficWorld(w.Apt, _syncSource, seed: 11 + k) { Automatic = true, GenericTraffic = false, HoldRunways = false, Log = _ => { } };
+                    c.Schedule = w.Schedule; c.Gates = w.Gates; c.Atis = w.Atis; c.Rules = w.Rules; c.SidTops = w.SidTops; c.StarExpects = w.StarExpects;
+                    c.Routes = w.Routes; c.NavData = w.NavData; c.Learned = w.Learned; c.Locate = w.Locate; c.Wind = w.Wind; c.Aloft = w.Aloft;
+                    c.LowWeather = w.LowWeather; c.SafetyLogic = w.SafetyLogic; c.LiveLanding = w.LiveLanding; c.LiveDeparting = w.LiveDeparting;
+                    c.WeekMinute = w.WeekMinute; c.LearnedRoutes = w.LearnedRoutes; c.Atc = w.Atc; c.AtcAirport = w.AtcAirport; c.Tech = w.Tech;
+                    c.Level = TrafficLevel.Peak;
+                    var start = w.WeekMinute;
+                    for (var t = 0; t < 1800; t++) { c.WeekMinute = start + c.Time / 60; c.Step(0.5); }   // 15 minutes of Peak
+                    return c;
+                }
+                var results = new List<string>();
+                var keeps = 0;
+                var max = Math.Clamp(Environment.ProcessorCount, 2, 6);
+                for (var n = 1; n <= max; n++)
+                {
+                    SpeedTestStatus = $"{w.Apt.Icao}: filling airport copy {n} of up to {max}…";
+                    copies.Add(Copy(n));
+                    SpeedTestStatus = $"{w.Apt.Icao}: timing {n} busy airport{(n == 1 ? "" : "s")} at once…";
+                    var times = new List<double>();
+                    for (var step = 0; step < 480; step++)   // two minutes of traffic, 4 updates a second
+                    {
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        Parallel.ForEach(copies, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 2) }, c => { c.WeekMinute += 0.25 / 60; c.Step(0.25); });
+                        times.Add(sw.Elapsed.TotalMilliseconds);
+                    }
+                    times.Sort();
+                    var avg = times.Average(); var p95 = times[(int)(times.Count * 0.95)];
+                    var flights = copies.Sum(c => c.Flights.Count(f => !f.Done));
+                    results.Add($"{n} at once: average {avg:0} ms, 95% under {p95:0} ms ({flights} aircraft)");
+                    log.LogInformation("Speed test {icao} at Peak, {n} at once: average {avg:0} ms an update, 95% under {p95:0} ms, longest {max:0} ms ({flights} aircraft in all)", w.Apt.Icao, n, avg, p95, times[^1], flights);
+                    if (avg <= budget && p95 <= budget * 2.5) keeps = n; else break;
+                }
+                SpeedTestStatus = $"Done: this machine keeps {(keeps == 0 ? "no" : keeps.ToString())} busy airport{(keeps == 1 ? "" : "s")} like {w.Apt.Icao} under the {budget:0} ms budget at once ({string.Join("; ", results)}; {Environment.ProcessorCount} processor threads).";
+                log.LogInformation("Speed test result: {r}", SpeedTestStatus);
+            }
+            catch (Exception ex) { SpeedTestStatus = "The speed test stopped: " + ex.Message; log.LogInformation("Speed test stopped: {m}", ex.Message); }
+            finally { _speedRunning = false; }
+        });
+        return (true, $"Speed test started with copies of {w.Apt.Icao} at Peak — it takes 10–30 minutes. The result goes to the log and shows here.");
+    }
+
     public void RestartSelfTest() { lock (_gate) { _shadowDoneFor = null; _shadow = null; _shadowDone.Clear(); _shadowSummary.Clear(); } }
 
     // Airports waiting for their self-test (the world as it was set up: its data is only read).
@@ -1568,6 +1645,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             return new
             {
                 level = (LevelName),
+                speedTest = SpeedTestStatus,
                 // No real gate data on this server (user, 14 Dec: the NAS had none at KATL — likely no AirLabs key there —
                 // and quietly parked everything by the scenery's assignments).
                 gateData = w is null ? null : w.Plan is null && w.AdsbGates is null
