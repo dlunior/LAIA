@@ -8963,7 +8963,7 @@ public sealed partial class TrafficWorld
             // Only a runway it has a real way into (user, 15 Dec, KLAX: ASA934 on SADDE8 was given 25L for the split — its
             // best way in was 27% inside the real cone against 65% for 24R; its roundabout way cut in ahead of UAL2368,
             // which was broken off and sent on a loop): under 70% inside, and the runway it had fits better, it stays.
-            if (!double.IsNaN(f.ConeInside) && !double.IsNaN(curInside) && f.ConeInside < 0.70 && curInside > f.ConeInside)
+            if (false && !double.IsNaN(f.ConeInside) && !double.IsNaN(curInside) && f.ConeInside < 0.70 && curInside > f.ConeInside)
             {
                 var pIn = f.ConeInside;
                 f.Rwy = cur; BuildArrivalPath(f, null, f.Pos); f.S = 0; RefreshEta(f);
