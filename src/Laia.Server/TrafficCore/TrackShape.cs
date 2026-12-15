@@ -142,7 +142,24 @@ public sealed class TrackReference
             // Outside the real-data cone for 1.5 nm or more (user, 6 Dec: the cone, not a fixed 3-nm tube, is the yardstick).
             var (inside, outNm, firstOut) = cone.Score(ins, TrackShape.RadiusNm);
             if (outNm >= 1.5)
-                res.Add($"outside the real cone for {outNm:0.0} nm (from {firstOut:0} nm out; {inside:0%} of its way {(arrival ? "in" : "out")} is in the lanes {who} fly)");
+            {
+                // Where it left the cone and how far off it went (user, 15 Dec: "log where cone exits happen", so the next
+                // fix starts from what the real data shows): the first point outside, as distance and bearing from the
+                // runway, and the furthest it strayed from where real traffic flies.
+                var where = "";
+                var rs2 = TrackShape.Resample(ins, 0.5);
+                for (var i = 1; i < rs2.Count; i++)
+                {
+                    var dir = (rs2[i] - rs2[i - 1]).Bearing;
+                    if (cone.Inside(rs2[i], dir)) continue;
+                    var worst = 0.0;
+                    for (var k = i; k < rs2.Count; k++) worst = Math.Max(worst, StrayNm(rs2[k]));
+                    var rel = rs2[i] - centre;
+                    where = $"; left it {rel.Length / Geo2.MPerNm:0} nm out, {Geo2.Norm(rel.Bearing):000}° from the runway, heading {Geo2.Norm(dir):000}, up to {worst:0.0} nm from where {who} fly";
+                    break;
+                }
+                res.Add($"outside the real cone for {outNm:0.0} nm (from {firstOut:0} nm out; {inside:0%} of its way {(arrival ? "in" : "out")} is in the lanes {who} fly{where})");
+            }
         }
         else if (N >= 30)
         {
