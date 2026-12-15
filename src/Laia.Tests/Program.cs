@@ -3441,7 +3441,7 @@ Console.WriteLine("== En-route separation of the whole-sky flights (RVSM: 1,000 
         double nextUpd = 600;
         for (var c = 600.0; c < 860; c += 0.25 / 60)
         {
-            if (c >= nextUpd) { sep.Update(c, 40, -95, legs, new()); nextUpd += 2.0 / 60; }
+            if (c >= nextUpd) { sep.Update(c, 40, -95, legs, new List<EnRouteSeparation.Obstacle>()); nextUpd += 2.0 / 60; }
             foreach (var l in legs)
             {
                 if (NetworkModel.At(l, c) is not { GsKt: > 60 } q) { last.Remove(l.Id); continue; }
