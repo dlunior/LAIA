@@ -11214,7 +11214,7 @@ public sealed partial class TrafficWorld
                 // steady at the gap or more is left alone (CI, 14 Dec: a rush 3 nm apart was slowed to 210 kt all round).
                 var gapNow = (lead.Pos - back.Pos).Length / nm;
                 var minGap = MinGap(lead, 1, back, 1);
-                if (minGap >= target || (minGap > gapNow - 0.5 && gapNow >= 3)) continue;
+                if (minGap >= target || (minGap > gapNow - 0.5 && (gapNow >= 3 || !forUser))) continue;
                 var limit = lead.AltFt < 11500 ? 250.0 : 300.0;
                 var faster = Math.Min(lead.Ias + 20, limit);
                 var clearAhead = !Flights.Any(o => o != lead && o != back && !o.OnGround && !o.Done && o.Kind == "arrival" && Math.Abs(o.AltFt - lead.AltFt) < 1500
