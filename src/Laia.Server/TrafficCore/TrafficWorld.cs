@@ -1610,7 +1610,7 @@ public sealed partial class TrafficWorld
                         && Math.Abs(Geo2.Diff(a.Heading, b.Heading)) < 30 && !b.OnGround && !a.OnGround;
                     if (!plain) { if (b.PlainAheadOf == a) b.PlainAheadOf = null; }
                     else if (b.PlainAheadOf != a) { b.PlainAheadOf = a; b.PlainSince = Time; }
-                    else if (Time - b.PlainSince >= 15)
+                    else if (Time - b.PlainSince >= 15 && (k == 0 || ordered[k - 1] is var bf && (bf.Path is null || (b.ThrS - b.S) - (bf.ThrS - bf.S) > 3 * Geo2.MPerNm)))
                     {
                         b.PlainAheadOf = null;
                         (a.OrderKey, b.OrderKey) = (b.OrderKey, a.OrderKey);
@@ -9029,31 +9029,50 @@ public sealed partial class TrafficWorld
                 && (o.Pos - f.Pos).Length < (OutsideSequenceZone(f) ? 10 : 7) * nm);
             if (isFirst)
             {
-                var delays = opts.ToDictionary(r => r, r => Delay(r, out _));
-                var key = StreamKey(f);
-                var counts = share is not null && share.Values.Sum() > 0 ? StreamCounts(key, f) : new Dictionary<int, int>();
-                var real = share is not null && share.Values.Sum() > 0 ? opts.Where(r => Used(r) > 0).ToList() : opts;
-                if (real.Count == 0) real = opts;
-                var roomy = real.Where(r => delays[r] <= absorb && (r.Runway == cur.Runway || !Crowded(r))).ToList();
-                string RoomText() => string.Join(", ", real.Select(o => $"{o.Ident} {(delays[o] > absorb ? $"no room ({delays[o]:0} s to lose)" : o.Runway != cur.Runway && Crowded(o) ? "no room (one of its stream beside it is going there)" : "room")}"));
-                if (roomy.Count == 0)
+                string RoomOf(RunwayEnd o, double d) => d > absorb ? $"no room ({d:0} s to lose)" : o.Runway != cur.Runway && Crowded(o) ? "no room (one of its stream beside it is going there)" : "room";
+                bool HasRoom(RunwayEnd o, double d) => d <= absorb && (o.Runway == cur.Runway || !Crowded(o));
+                if (share is not null && share.Values.Sum() > 0)
                 {
-                    pick = real.OrderBy(r => delays[r]).First();
-                    why = $"no runway has room now ({RoomText()}) — the least delay";
-                }
-                else if (roomy.Count == 1 || share is null || share.Values.Sum() <= 0)
-                {
-                    pick = roomy.Contains(cur) && (roomy.Count == 1 || share is null) ? cur : roomy.OrderBy(r => delays[r]).First();
-                    why = $"room now: {RoomText()}";
+                    // The stream's runway furthest behind its real share (this hour's landings and those on their way).
+                    var key = StreamKey(f);
+                    var counts = StreamCounts(key, f);
+                    var n = counts.Values.Sum() + 1;
+                    double Behind(RunwayEnd r) => Used(r) * n - counts.GetValueOrDefault(r.Runway);
+                    pick = opts.Where(r => Used(r) > 0).OrderByDescending(Behind).ThenByDescending(Used).FirstOrDefault() ?? cur;
+                    // The runway it was given stays when it's within one landing of the split (no swapping for the count).
+                    if (pick != cur && Used(cur) > 0 && Behind(cur) >= Behind(pick) - 1) pick = cur;
+                    why = $"real split for {key}: {string.Join(", ", opts.Select(o => $"{o.Ident} {100 * Used(o):0}%"))}; this hour {string.Join(", ", opts.Select(o => $"{o.Ident} {counts.GetValueOrDefault(o.Runway)}"))}";
+                    // LAIA's out ("if a runway has room"): another runway real traffic from there uses, with room two minutes or more
+                    // sooner — the first plan isn't a change (changes need two minutes).
+                    var dPick = Delay(pick, out _);
+                    // An out, not a new split: a runway already at twice its real share this hour isn't "room" (CI, 14 Dec: a
+                    // rush from the north, real split 90/10, went 8/8 through the out and two were broken off).
+                    bool NotOver(RunwayEnd r) => Used(r) >= 0.05 && counts.GetValueOrDefault(r.Runway) < Used(r) * n * 2 + 1;
+                    var room = opts.Where(r => r.Runway != pick.Runway && NotOver(r))
+                        .Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dPick - 120).OrderBy(x => x.d).FirstOrDefault();
+                    if (room.r is not null) { why += $"; {room.r.Ident} has room {dPick - room.d:0} s sooner"; pick = room.r; dPick = room.d; }
+                    // Room now before the split (user, 15 Dec, NAS Peak at KLAX: DAL2438 and UAL556, side by side on SEAVU2, were
+                    // both put on 24R for the split — no room to space them there; "shouldn't the assessment be what's actually
+                    // available in our environment weighted higher than the real split?"): when the split's runway has no room
+                    // (its delay more than speed on the way in can take — about 1.5 s a mile, 30 s at least — or one of its
+                    // stream beside it is going there) and another runway real traffic from there uses has, that one. When
+                    // none has room, the split stands (the sequence takes the delay as before).
+                    if (!HasRoom(pick, dPick))
+                    {
+                        var p0 = pick;
+                        var alt = opts.Where(r => r.Runway != p0.Runway && NotOver(r)).Select(r => (r, d: Delay(r, out _)))
+                            .Where(x => HasRoom(x.r, x.d)).OrderByDescending(x => Behind(x.r)).ThenBy(x => x.d).FirstOrDefault();
+                        if (alt.r is not null) { why += $"; room now: {p0.Ident} {RoomOf(p0, dPick)}, {alt.r.Ident} room"; pick = alt.r; }
+                        else why += $"; no runway has room now ({p0.Ident} {RoomOf(p0, dPick)}) — the split stands";
+                    }
                 }
                 else
                 {
-                    // Among those with room, the one furthest behind the stream's real share this hour.
-                    var n = counts.Values.Sum() + 1;
-                    double Behind(RunwayEnd r) => Used(r) * n - counts.GetValueOrDefault(r.Runway);
-                    pick = roomy.OrderByDescending(Behind).ThenByDescending(Used).First();
-                    if (pick != cur && roomy.Contains(cur) && Behind(cur) >= Behind(pick) - 1) pick = cur;
-                    why = $"room now: {RoomText()}; real split for {key}: {string.Join(", ", opts.Select(o => $"{o.Ident} {100 * Used(o):0}%"))}; this hour {string.Join(", ", opts.Select(o => $"{o.Ident} {counts.GetValueOrDefault(o.Runway)}"))}";
+                    // The quickest (the runway it was given on a tie) — LAIA's own rule, logged as such.
+                    var dc = Delay(cur, out _);
+                    var alt = opts.Where(r => r.Runway != cur.Runway).Select(r => (r, d: Delay(r, out _))).OrderBy(x => x.d).FirstOrDefault();
+                    pick = alt.r is not null && alt.d < dc ? alt.r : cur;
+                    why = "least delay (too few real arrivals from its direction to follow)";
                 }
             }
             else
