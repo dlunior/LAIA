@@ -1606,7 +1606,8 @@ public sealed partial class TrafficWorld
                     var side = Math.Abs(rel.X * ax.Y - rel.Y * ax.X) / Geo2.MPerNm;
                     // "The same way": b is on a's own path where a will be that far on, and the miles to go agree with it.
                     var onPath = a.Path is { } apth && (apth.At(Math.Min(a.S + along * Geo2.MPerNm, apth.Length)).p - b.Pos).Length < 1.5 * Geo2.MPerNm;
-                    var plain = along > 1 && side < 1.5 && onPath && Math.Abs((da - db) - along) < 2 && Math.Abs(Geo2.Diff(a.Heading, b.Heading)) < 30 && !b.OnGround && !a.OnGround;
+                    var plain = along > 1 && side < 1.5 && onPath && da - db > 1 && Math.Abs((da - db) - along) < 2 && db < 40
+                        && Math.Abs(Geo2.Diff(a.Heading, b.Heading)) < 30 && !b.OnGround && !a.OnGround;
                     if (!plain) { if (b.PlainAheadOf == a) b.PlainAheadOf = null; }
                     else if (b.PlainAheadOf != a) { b.PlainAheadOf = a; b.PlainSince = Time; }
                     else if (Time - b.PlainSince >= 15)
