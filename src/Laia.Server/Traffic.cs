@@ -21,6 +21,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     private void WorldLog(string s) { if (_repeat.Pass(s) is { } line) log.LogInformation("{msg}", line); }
     private readonly List<TrafficWorld> _neighbours = new();
     private List<string> _neighbourWant = new();
+    private string _neighbourKeptSaid = "";
     private TrafficWorld? _neighbourFor;
     private string _neighbourWhy = "";
     private string _neighbourHow = "";
@@ -1844,7 +1845,18 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             // The airports worked by the same approach control (the FAA's records: MCO's F11 also works SFB, ORL, MLB,
             // ISM, TIX, LEE) that have airline traffic in the schedules; a 40 nm circle where the FAA data has none.
             var family = Family(main.Apt);
-            _neighbourWant = NeighbourWant(main.Apt, family);
+            var want = NeighbourWant(main.Apt, family);
+            // A neighbour once running stays while this is the traffic airport (user, 15 Dec, KLAX: KSAN and KPSP were
+            // dropped and added again every 4 minutes as the real-traffic ranking and the FAA fallback took turns while
+            // neighbours re-learned — each flip handed their aircraft back to the whole sky and took them over again;
+            // SWA4605 went from 58 to 36 to 18 nm out and in with no place in the sequence, and AAL2051 went around).
+            var keep = _neighbours.Where(n => n.ClockOwner == main && !want.Contains(n.Apt.Icao, StringComparer.OrdinalIgnoreCase)).Select(n => n.Apt.Icao).ToList();
+            if (keep.Count > 0 && _neighbourKeptSaid != string.Join(",", keep))
+            {
+                _neighbourKeptSaid = string.Join(",", keep);
+                log.LogInformation("Neighbouring fields kept while {icao} is your airport: {kept} (no longer ranked, but dropping them now would hand their traffic back mid-approach)", main.Apt.Icao, _neighbourKeptSaid);
+            }
+            _neighbourWant = want.Concat(keep).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             _neighbourHow = (family.Count > 0 ? $"{nasrDb.ApproachFacility(main.Apt.Icao)} approach control" : "within 40 nm") + "; airline fields within 30 nm first";
             // Say which fields were considered and why each is or isn't a neighbour (user, 13 Nov: "I don't see SFB").
             if (family.Count > 0)
@@ -2233,6 +2245,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             {
                 var sim = state.Sim;
                 var live = sim is not null && sim.Connected && DateTime.UtcNow - state.SimUpdatedUtc < TimeSpan.FromSeconds(30);
+                if (live) LearningService.LastFlyingUtc = DateTime.UtcNow;   // the nightly learning waits while anyone flies
                 var lockSw = System.Diagnostics.Stopwatch.StartNew();
                 lock (_gate)
                 {

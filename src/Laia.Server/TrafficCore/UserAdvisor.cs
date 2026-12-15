@@ -7,7 +7,7 @@ public sealed record Notice(string Id, string Text, bool Warning, bool Clear = f
 
 /// <summary>The user's place in the arrival sequence as the traffic manager plans it.</summary>
 public sealed record UserSequence(string Runway, int Number, string? AheadCallsign, string? AheadType, string? AheadWhere,
-    string? BehindCallsign, string? BehindType, bool Replanned, double EtaSec, string? SpeedAdvice = null, bool InSeq = true);
+    string? BehindCallsign, string? BehindType, bool Replanned, double EtaSec, string? SpeedAdvice = null, bool InSeq = true, string? AheadWake = null);
 
 /// <summary>
 /// M8 — Smart traffic mode for the user (user, 12 Nov): no directives, only notices that matter. On the ground: traffic on
@@ -89,14 +89,28 @@ public sealed partial class TrafficWorld
         // path LAIA's arrivals fly — and, beyond 40 nm, straight to where those lanes begin on their side of the field.
         // (Since 13 Dec these are fallbacks behind the real average: the filed STAR into the real way off it first, as
         // agreed — "your SimBrief route and STAR into the real arrival routes" — then the real lanes.)
+        // Worked out every 3 s, not every quarter second (user, 15 Dec, KLAX: "your arrival" took 49 ms of every update —
+        // the STAR and lane fallbacks walked every update); in between, the miles flown since are taken off.
+        if (_userTrackNm is { } c && c.r == r && Time - c.at < 3)
+        { UserNmHow = c.how; return Math.Max(0, c.nm - Math.Max(0, UserGs) * (Time - c.at) / 3600); }
+        double res;
         var routed = UserRouteNm(r, u);
-        if (!double.IsNaN(routed)) { UserNmHow = "fallback: your filed STAR into the real way off it (too few real flights near you)"; return routed; }
-        var lane = UserLaneNm(r, u);
-        if (!double.IsNaN(lane)) { UserNmHow = "fallback: the real lanes from where you are (too few real flights near you, no STAR)"; return lane; }
-        UserNmHow = "last resort: straight to an 11-nm final (no real flights, lanes or STAR)";
-        var join = r.Threshold - r.Dir * (11 * Geo2.MPerNm);
-        return (u - join).Length / Geo2.MPerNm + 11;
+        if (!double.IsNaN(routed)) { UserNmHow = "fallback: your filed STAR into the real way off it (too few real flights near you)"; res = routed; }
+        else
+        {
+            var lane = UserLaneNm(r, u);
+            if (!double.IsNaN(lane)) { UserNmHow = "fallback: the real lanes from where you are (too few real flights near you, no STAR)"; res = lane; }
+            else
+            {
+                UserNmHow = "last resort: straight to an 11-nm final (no real flights, lanes or STAR)";
+                var join = r.Threshold - r.Dir * (11 * Geo2.MPerNm);
+                res = (u - join).Length / Geo2.MPerNm + 11;
+            }
+        }
+        _userTrackNm = (r, Time, res, UserNmHow);
+        return res;
     }
+    private (RunwayEnd r, double at, double nm, string how)? _userTrackNm;
 
     /// <summary>
     /// The user's miles and minutes to go from the real average (user, 13 Dec, KORD–KSEA: "wouldn't ADS-B data give an
@@ -916,7 +930,7 @@ public sealed partial class TrafficWorld
                 var mNow = tasNow / a; var mNew = Math.Max(Math.Round(mNow * scale, 2), Math.Min(Math.Round(mNow, 2), 0.74));
                 var desc = StdSpeedAtOrBelow(Math.Max(250, 280 * scale));
                 if (mNow - mNew >= 0.015 && Track(mNew, true, ahead.Callsign))
-                    advice = Escalate(ahead, gapNow, $"slowing to Mach {mNew:.00} now, then {desc:0} kt in the descent, would keep your spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA spaces the rest"),
+                    advice = Escalate(ahead, gapNow, $"reduce to Mach {mNew:.00}, then {desc:0} knots in the descent, for spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA spaces the rest"),
                         $"Mach {mNew:.00}");
                 else advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed";
             }
@@ -952,7 +966,7 @@ public sealed partial class TrafficWorld
                     if (Gain(kt) >= err) { enough = true; break; }
                 }
                 if (pick is { } k2 && Track(k2, false, ahead.Callsign))
-                    advice = Escalate(ahead, gapNow, $"slowing to {k2:0} kt now would keep your spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going here; LAIA spaces the rest"),
+                    advice = Escalate(ahead, gapNow, $"reduce speed to {k2:0} knots{(k2 <= 170 && toGoNm < 16 ? " until a 5-mile final" : "")} for spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going here; LAIA spaces the rest"),
                         $"{k2:0} kt");
                 else if (pick is null && iasNow - floor < 8)
                     advice = Escalate(ahead, gapNow, $"you're as slow as is realistic here — {gapNow / 60:0.#} min behind {ahead.Callsign} at the runway, {need / 60:0.#} needed; LAIA spaces the rest", $"{floor:0} kt");
@@ -972,8 +986,34 @@ public sealed partial class TrafficWorld
         else _tightWas = double.NaN;
         WatchAdvice(me);
         Sequence = new UserSequence(me.Rwy!.Ident, me.Seq, ahead?.Callsign, ahead?.Type, ahead is null || !onArrival ? null : Where(ahead),
-            behind?.Callsign, behind?.Type, changed && onArrival, me.EtaSec, advice, onArrival);
+            behind?.Callsign, behind?.Type, changed && onArrival, me.EtaSec, advice, onArrival, ahead is null ? null : WakeNote(ahead, me));
         if (logNow && onArrival) Log($"{me.Callsign} (you): new sequence — number {me.Seq} for {me.Rwy.Ident}, between {ahead?.Callsign ?? "nobody"} and {behind?.Callsign ?? "nobody"}");
+    }
+
+    /// <summary>
+    /// Behind a heavy or a super (CWT A–D), what a controller says (user, 15 Dec: "I didn't realize it was a heavy, all I
+    /// see is the blinking white lights ahead of me"): "a heavy Boeing 787 — caution wake turbulence, keep about 5 nm
+    /// behind it" (the distance for your aircraft behind that one, 7110.65 TBL 5-5-3).
+    /// </summary>
+    private static string? WakeNote(Flight ahead, Flight me)
+    {
+        if (ahead.Wake is not ('A' or 'B' or 'C' or 'D')) return null;
+        var miles = Cwt.MilesBehind(ahead.Wake, me.Wake);
+        return $"{(ahead.Wake == 'A' ? "a super" : "a heavy")} {TypeWords(ahead.Type)} — caution wake turbulence, keep about {miles:0.#} nm behind it";
+    }
+
+    /// <summary>A type code in words for the notices (B788 → Boeing 787); the code itself when not known.</summary>
+    internal static string TypeWords(string? t)
+    {
+        t = (t ?? "").ToUpperInvariant();
+        string? w = t switch
+        {
+            _ when t.StartsWith("B78") => "Boeing 787", _ when t.StartsWith("B77") => "Boeing 777", _ when t.StartsWith("B74") => "Boeing 747",
+            _ when t.StartsWith("B76") => "Boeing 767", _ when t.StartsWith("B75") => "Boeing 757", _ when t.StartsWith("A38") => "Airbus A380",
+            _ when t.StartsWith("A35") => "Airbus A350", _ when t.StartsWith("A34") => "Airbus A340", _ when t.StartsWith("A33") => "Airbus A330",
+            _ when t.StartsWith("A30") || t == "A310" => "Airbus A300", "MD11" => "MD-11", "DC10" => "DC-10", _ => null,
+        };
+        return w ?? (t.Length > 0 ? t : "aircraft");
     }
 
     private double _tightWas = double.NaN;
@@ -986,7 +1026,7 @@ public sealed partial class TrafficWorld
     {
         if (_escFor != ahead.Callsign) { _escFor = ahead.Callsign; _escAt = Time; _escGap = gapNow; return first; }
         if (Time - _escAt >= 60 && gapNow < _escGap - 5)
-            return $"still closing on {ahead.Callsign} ({gapNow / 60:0.#} min ahead at the runway) — slow to {speed} now";
+            return $"still closing on {ahead.Callsign} ({gapNow / 60:0.#} min ahead at the runway) — reduce to {speed} now";
         if (Time - _escAt >= 60) { _escAt = Time; _escGap = gapNow; }
         return first;
     }
@@ -1269,7 +1309,7 @@ public sealed partial class TrafficWorld
                 var between = sq.AheadCallsign is null && sq.BehindCallsign is null ? "nobody behind you either"
                     : $"between {sq.AheadCallsign ?? "—"}{(sq.AheadType is null ? "" : " (" + sq.AheadType + ")")} and {sq.BehindCallsign ?? "—"}{(sq.BehindType is null ? "" : " (" + sq.BehindType + ")")}";
                 var why = !sq.Replanned ? "" : sq.AheadCallsign is null ? " (nobody ahead of you now)" : $" ({sq.AheadCallsign} reaches the runway before you)";
-                list.Add(new Notice("seq", $"{(sq.Replanned ? "New sequence" + why + ": " : "")}Number {sq.Number} for {sq.Runway}, {(sq.AheadCallsign is null ? "nobody ahead of you" : $"follow {sq.AheadCallsign}")}; {between}" +
+                list.Add(new Notice("seq", $"{(sq.Replanned ? "New sequence" + why + ": " : "")}Number {sq.Number} for {sq.Runway}, {(sq.AheadCallsign is null ? "nobody ahead of you" : $"follow {sq.AheadCallsign}{(sq.AheadWake is null ? "" : ", " + sq.AheadWake)}")}; {between}" +
                     (sq.AheadWhere is null ? "" : $" — {sq.AheadCallsign} is at your {sq.AheadWhere}") +
                     (sq.SpeedAdvice is null ? "" : $". {char.ToUpper(sq.SpeedAdvice[0])}{sq.SpeedAdvice[1..]}"), sq.Replanned));
             }

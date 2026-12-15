@@ -252,7 +252,7 @@ public sealed class Flight
     /// <summary>Its place against the user decided (13 Dec): from then on it only changes by the sticky rules.</summary>
     public bool UserSideKnown;
     /// <summary>Since when the flying miles have said the other side (NaN: they don't), and how many times it changed side.</summary>
-    public double UserSwapSince = double.NaN; public int UserSwaps;
+    public double UserSwapSince = double.NaN, UserPlainSince = double.NaN; public int UserSwaps;
     /// <summary>The real tracks off its STAR (shortest to longest), which one it flies, and where that one leaves the STAR.</summary>
     public List<(int cut, List<V2> pts, double lenNm)>? Fan;
     public int FanIdx = -1;
@@ -328,6 +328,8 @@ public sealed class Flight
 public sealed partial class TrafficWorld
 {
     public const int Nav = 1, Beacon = 2, Strobes = 4, Landing = 8, Taxi = 16, Logo = 32, Wing = 64, Cabin = 128;
+    /// <summary>Spread routine re-checks over updates by time (live); off in the tests, which must repeat exactly.</summary>
+    public static bool SpreadWork = true;
     private const double G = 9.81;
     private const double Kt = Geo2.MpsPerKt;
 
@@ -657,8 +659,7 @@ public sealed partial class TrafficWorld
         if (usable.Count == 0) return;
         // The real ATIS always decides when it names the runways; the wind is only the fallback.
         // Every runway it names is used: several landing runways (Orlando lands 35L and 36L) and several departure runways.
-        List<RunwayEnd> Ends(IEnumerable<string> ids) => ids.Where(id => !_atis.Closed.Contains(id))
-            .Select(id => Apt.Ends.FirstOrDefault(e => e.Ident == id)).Where(e => e is not null).Select(e => e!).Distinct().OrderByDescending(e => e.LengthM).ToList();
+        List<RunwayEnd> Ends(IEnumerable<string> ids, bool dep = false) => AtisEnds(ids, dep);
         if (peak && PeakConfig(usable, Ends) is { } pc)
         {
             // Peak (user, 22 Nov: "for Peak I would not change ops unless the tailwind component is greater than five
@@ -678,8 +679,8 @@ public sealed partial class TrafficWorld
         var atisArrs = peak ? new List<RunwayEnd>() : Ends(AtisLanding);
         if (atisArrs.Count > 0)
         {
-            var atisDeps = Ends(AtisDeparting);
-            if (atisDeps.Count == 0) atisDeps = new() { atisArrs[0] };
+            var atisDeps = Ends(AtisDeparting, true);
+            if (atisDeps.Count == 0) atisDeps = DepsWhenAtisUnmatched(usable, atisArrs);
             // The main departure runway is one not also used for landing, when there is one.
             atisDeps = atisDeps.OrderBy(e => atisArrs.Any(a => a.Runway == e.Runway) ? 1 : 0).ThenByDescending(e => e.LengthM).ToList();
             if (!ArrRwys.SequenceEqual(atisArrs) || !DepRwys.SequenceEqual(atisDeps))
@@ -760,13 +761,13 @@ public sealed partial class TrafficWorld
     /// names fewer (a night configuration: KORD, 18 Nov, one landing runway and six closed under a daytime rush). Without
     /// an ATIS, the learned days in this wind. rank: 2 ATIS, 1 learned days; null when neither (the wind decides).
     /// </summary>
-    private (List<RunwayEnd> arr, List<RunwayEnd> dep, string why, int rank)? PeakConfig(List<RunwayEnd> usable, Func<IEnumerable<string>, List<RunwayEnd>> ends)
+    private (List<RunwayEnd> arr, List<RunwayEnd> dep, string why, int rank)? PeakConfig(List<RunwayEnd> usable, Func<IEnumerable<string>, bool, List<RunwayEnd>> ends)
     {
         var learned = RealConfig(usable);
-        var aA = ends(AtisLanding);
+        var aA = ends(AtisLanding, false);
         if (aA.Count == 0) return learned is { } l0 ? (l0.arr, l0.dep, l0.why + ", Peak test", 1) : null;
-        var aD = ends(AtisDeparting);
-        if (aD.Count == 0) aD = new() { aA[0] };
+        var aD = ends(AtisDeparting, true);
+        if (aD.Count == 0) aD = DepsWhenAtisUnmatched(usable, aA);
         aD = aD.OrderBy(e => aA.Any(a => a.Runway == e.Runway) ? 1 : 0).ThenByDescending(e => e.LengthM).ToList();
         var why = $"from the real ATIS{(!string.IsNullOrEmpty(_atis.CodeArr) ? " info " + _atis.CodeArr : "")}";
         if (learned is { } l)
@@ -786,6 +787,62 @@ public sealed partial class TrafficWorld
             }
         }
         return (aA, aD, why + ", Peak test", 2);
+    }
+
+    private readonly HashSet<string> _atisNoted = new();
+
+    /// <summary>
+    /// The runway ends an ATIS names. A number without its L/C/R ("departing 24, 25" at KLAX, 14 Dec) is one of that
+    /// number's runways, and the real data picks which: those real departures (arrivals) used within a fifth of the most
+    /// used of them (KLAX 25: 25R 6,286, 25L 240 → 25R); with no real data, for departures those not landing, else all.
+    /// A name with no such runway is logged, never quietly dropped (0.1.376 departed every KLAX flight off 25L, the
+    /// landing runway, because "24" and "25" matched nothing).
+    /// </summary>
+    private List<RunwayEnd> AtisEnds(IEnumerable<string> ids, bool dep)
+    {
+        var res = new List<RunwayEnd>();
+        foreach (var id in ids)
+        {
+            if (_atis.Closed.Contains(id)) continue;
+            if (Apt.Ends.FirstOrDefault(e => e.Ident == id) is { } exact) { res.Add(exact); continue; }
+            var num = id.TrimEnd('L', 'C', 'R');
+            var cands = id.Length == num.Length && int.TryParse(num, out var n)
+                ? Apt.Ends.Where(e => int.TryParse(e.Ident.TrimEnd('L', 'C', 'R'), out var en) && en == n && !_atis.Closed.Contains(e.Ident)).ToList()
+                : new List<RunwayEnd>();
+            if (cands.Count == 0)
+            {
+                if (_atisNoted.Add("none " + id)) Log($"{Apt.Icao}: the ATIS names runway {id} {(dep ? "for departures" : "for landing")} — there's no such runway here; left out");
+                continue;
+            }
+            int Count(RunwayEnd e) => dep ? (Learned?.Departures.TryGetValue(e.Ident, out var d) == true ? d!.Count : 0)
+                                          : (Learned?.Arrivals.TryGetValue(e.Ident, out var a) == true ? a!.Count : 0);
+            var max = cands.Max(Count);
+            List<RunwayEnd> pick;
+            string why;
+            if (max > 0) { pick = cands.Where(e => Count(e) * 5 >= max).ToList(); why = "real " + (dep ? "departures" : "arrivals") + ": " + string.Join(", ", cands.OrderByDescending(Count).Select(e => $"{e.Ident} {Count(e):N0}")); }
+            else if (dep && cands.Where(e => !AtisLanding.Contains(e.Ident)).ToList() is { Count: > 0 } notLanding) { pick = notLanding; why = "no real data; the one not landing"; }
+            else { pick = cands; why = "no real data"; }
+            res.AddRange(pick);
+            var key = $"{id}>{string.Join("/", pick.Select(e => e.Ident))}";
+            if (_atisNoted.Add(key)) Log($"{Apt.Icao}: the ATIS says runway {id} {(dep ? "for departures" : "for landing")} without L/C/R — {string.Join(", ", pick.Select(e => e.Ident))} ({why})");
+        }
+        return res.Distinct().OrderByDescending(e => e.LengthM).ToList();
+    }
+
+    /// <summary>
+    /// The ATIS named departure runways but none matched: the runways real traffic departs in this direction (the learned
+    /// days), never quietly the landing runway; only with no real data the main landing runway, logged.
+    /// </summary>
+    private List<RunwayEnd> DepsWhenAtisUnmatched(List<RunwayEnd> usable, List<RunwayEnd> arrs)
+    {
+        if (AtisDeparting.Count > 0 && RealConfig(usable) is { } rc && rc.dep.Where(e => Math.Abs(Geo2.Diff(e.Heading, arrs[0].Heading)) < 60).ToList() is { Count: > 0 } rd)
+        {
+            if (_atisNoted.Add("unmatched " + string.Join(",", rd.Select(e => e.Ident))))
+                Log($"{Apt.Icao}: the ATIS's departure runways ({string.Join(", ", AtisDeparting)}) match none here — departing {string.Join(", ", rd.Select(e => e.Ident))} as real traffic does this way round");
+            return rd;
+        }
+        if (AtisDeparting.Count > 0 && _atisNoted.Add("fallback")) Log($"{Apt.Icao}: the ATIS's departure runways ({string.Join(", ", AtisDeparting)}) match none here and there's no real data — departing {arrs[0].Ident}, the main landing runway");
+        return new() { arrs[0] };
     }
 
     private string _livePendingSig = "";
@@ -1440,6 +1497,12 @@ public sealed partial class TrafficWorld
         Mark("runway planning");
         var sequenced = Flights.Where(f => f.Kind == "arrival" && !f.OnGround && !f.Done && !double.IsNaN(f.EtaSec) && f.Rwy is not null && f.Phase != "go-around").ToList();
         if (UserArr is { } ua) sequenced.Add(ua);
+        // The routine re-checks (another runway every 30 s, speeds every 5 s) are spread over the updates (user, 15 Dec,
+        // KLAX: the landing sequence took 100–250 ms every 10 s or so as the timers of many arrivals came due together):
+        // once this update's sequence work passes 30 ms, the rest wait for the next update — the order and slots are
+        // still worked out for everyone every time.
+        var seqSw = System.Diagnostics.Stopwatch.StartNew();
+        long SeqMs() => SpreadWork ? seqSw.ElapsedMilliseconds : 0;
         // Runways that depend on each other — two that cross (7110.65 3-10-4), or close parallels less than 2,500 ft
         // apart (one runway for wake, 5-5-4) — are sequenced together (user, 27 Nov, KPIT: AAL814 landing 32 crossed its
         // threshold 4 s after the user passed over the 28L/32 intersection: each runway had been planned on its own; "crossing
@@ -1602,8 +1665,8 @@ public sealed partial class TrafficWorld
                 }
                 f.Frozen = true; f.FrozenSlot = slot;
                 TrackSlot(f, slot);
-                if (Time - f.RwyCheckAt >= 30 && !(Planner && ArrRwys.Count >= 2)) { f.RwyCheckAt = Time; try { BalanceRunway(f); } catch { } }
-                if (Time - f.SlowAt >= 5) { f.SlowAt = Time; try { AssignSequenceSpeed(f); } catch (Exception ex) { Log($"{f.Callsign}: speed planning failed: {ex.Message}"); } }
+                if (Time - f.RwyCheckAt >= 30 && !(Planner && ArrRwys.Count >= 2) && SeqMs() < 30) { f.RwyCheckAt = Time; try { BalanceRunway(f); } catch { } }
+                if (Time - f.SlowAt >= 5 && (SeqMs() < 30 || Time - f.SlowAt >= 10)) { f.SlowAt = Time; try { AssignSequenceSpeed(f); } catch (Exception ex) { Log($"{f.Callsign}: speed planning failed: {ex.Message}"); } }
                 f.Slowed = f.SlowDv > 0;
                 prev = f; prevSlot = slot;
             }
@@ -1957,6 +2020,17 @@ public sealed partial class TrafficWorld
                 return Flights.Any(o => o != g && !o.Done && o.Kind == "arrival" && !o.OnGround && o.Rwy?.Runway == plan.rwy.Runway
                     && (o.Phase == "go-around" ? 12.0 : (o.ThrS - o.S) / Geo2.MPerNm) is var od && Math.Abs(od - gd) < need(Math.Max(od, gd)));
             }
+            // On the same STAR or stream, whatever its runway (user, 14 Dec, KLAX: JBU2501 for 24R and AAL2902 for 25L were
+            // taken over in the same second at the same spot on SEAVU2 — each checked only against its own runway — and
+            // flew side by side for 15 minutes in front of him): the 19 Nov gaps (10 nm before the STAR, 7 on it, 5 on the
+            // approach) as a straight line from every arrival on the same stream, the ones taken over this moment included.
+            bool SameStream(Flight g)
+            {
+                var key = StreamKey(g);
+                var gd = (g.ThrS - g.S) / Geo2.MPerNm;
+                return Flights.Any(o => o != g && !o.Done && o.Kind == "arrival" && !o.OnGround && o.Rwy is { } orr && orr.Runway != plan.rwy.Runway
+                    && StreamKey(o) == key && (o.Pos - g.Pos).Length < need(Math.Max(gd, (o.ThrS - o.S) / Geo2.MPerNm)) * Geo2.MPerNm);
+            }
             Foreign? OtherField(Flight g)
             {
                 var gd = (g.ThrS - g.S) / Geo2.MPerNm;
@@ -1978,12 +2052,12 @@ public sealed partial class TrafficWorld
             // looping"): where it starts, its predicted landing must fit between the others' with the gap needed, or
             // be late by no more than speed can still take before 20 nm — no delay vectors or loops to fix the start.
             var shortSec = SlotShort(f);
-            if (SameRunway(f) || near is not null || shortSec > 0)
+            if (SameRunway(f) || SameStream(f) || near is not null || shortSec > 0)
             {
                 Flights.Remove(f);
                 var before = mine > starNm + 0.5;
                 var d = mine;
-                var why = SameRunway(f) || near is not null ? "" : $"its landing would be {shortSec:0} s more than speed can take behind the traffic for {plan.rwy.Ident}";
+                var why = SameRunway(f) || SameStream(f) || near is not null ? "" : $"its landing would be {shortSec:0} s more than speed can take behind the traffic for {plan.rwy.Ident}";
                 var stepNm = why.Length > 0 ? shortSec / 12 + 1 : 0;   // about 300 kt behind: 12 s a mile
                 for (var tries = 0; tries < 8; tries++)
                 {
@@ -1999,8 +2073,8 @@ public sealed partial class TrafficWorld
                     else g = SpawnArrival(d, false, l, plan);
                     if (g is null) return null;
                     var near2 = OtherField(g);
-                    var short2 = near2 is null && !SameRunway(g) ? SlotShort(g) : 0;
-                    if (near2 is null && !SameRunway(g) && short2 <= 0)
+                    var short2 = near2 is null && !SameRunway(g) && !SameStream(g) ? SlotShort(g) : 0;
+                    if (near2 is null && !SameRunway(g) && !SameStream(g) && short2 <= 0)
                     {
                         Log($"{g.Callsign}: taken over from the whole sky, sequenced: starts {(g.ThrS - g.S) / Geo2.MPerNm:0} track nm out (it was {mine:0}, {(why.Length > 0 ? why : $"too close to {(near is not null ? $"{near.Callsign} ({near.Airport})" : "the traffic ahead")}")}), {g.Route} for runway {g.Rwy?.Ident}");
                         RoomToDescend(g);
@@ -4786,6 +4860,13 @@ public sealed partial class TrafficWorld
         // No more turning in the first 25 nm than real departures off this runway do (98 in 100 of them), plus a little.
         var maxTurn = (ShapeReference("departure", rwy)?.TurnP98 ?? 200) + 20;
         bool TooTurny(List<AirPoint> c) => TotalTurn(head.Concat(c.Select(q => q.P)).ToList(), 25 * nm) > maxTurn;
+        // Every candidate is judged and flown as the aircraft really turns (user, 15 Dec, KIAH: "heading 292 for 3 nm"
+        // off 15R, a 140° turn from runway heading with only 1 nm before it, was drawn so tight it came out as a left turn
+        // the long way round — about 350° of turning, crossing its own track 2 nm from the runway; real departures there
+        // turn 150–180° in all, to the right): each corner is the arc the aircraft flies at the speed real departures fly
+        // here (plus some wind), the shorter way round, re-aiming as it turns; what falls outside the cone that way loses.
+        var turnR = DepTurnRadiusM(rwy);
+        List<AirPoint> Fly(List<AirPoint> c) => Flyable(start, dir0, c, turnR);
         var best = (List<AirPoint>?)null; var bestKey = double.MinValue; var bestNote = ""; var bestIn = 0.0;
         var pubIn = double.NaN;
         if (published is { Count: > 0 })
@@ -4831,9 +4912,9 @@ public sealed partial class TrafficWorld
                         simple = Simplify(new[] { start }.Concat(trail).ToList(), tol * nm).Skip(1).ToList();
                     }
                     var vec = simple.Select(q => new AirPoint(q, "")).ToList();
-                    var c = vec.Concat(tail).ToList();
+                    var c = Fly(vec.Concat(tail).ToList());
                     var (ins, outNm) = Fit(c);
-                    var k = ins - skipPen - 0.004 * vec.Count - 0.0008 * Len(c, vec.Count + 1) - 0.001 * outNm - (TooTurny(c) ? 0.5 : 0);
+                    var k = ins - skipPen - 0.004 * vec.Count - 0.0008 * Len(c, c.Count - tail.Count + 1) - 0.001 * outNm - (TooTurny(c) ? 0.5 : 0);
                     if (k > bestKey)
                     {
                         bestKey = k; best = c; bestIn = ins;
@@ -4849,9 +4930,9 @@ public sealed partial class TrafficWorld
                 var lead = a > 0 ? new List<AirPoint> { new(p1, "") } : new List<AirPoint>();
                 void Try(List<AirPoint> vec, int segs, string what)
                 {
-                    var c = lead.Concat(vec).Concat(tail).ToList();
+                    var c = Fly(lead.Concat(vec).Concat(tail).ToList());
                     var (ins, outNm) = Fit(c);
-                    var k = ins - skipPen - 0.004 * segs - 0.0008 * Len(c, lead.Count + vec.Count + 1) - 0.001 * outNm - (TooTurny(c) ? 0.5 : 0);
+                    var k = ins - skipPen - 0.004 * segs - 0.0008 * Len(c, c.Count - tail.Count + 1) - 0.001 * outNm - (TooTurny(c) ? 0.5 : 0);
                     if (k > bestKey) { bestKey = k; best = c; bestIn = ins; bestNote = (a > 0 ? $"on {a:0} nm, " : "") + what; }
                 }
                 if ((to - p1).Length > nm) Try(new List<AirPoint>(), 0, $"direct {tailName}");
@@ -4874,6 +4955,73 @@ public sealed partial class TrafficWorld
         lock (_coneVec) _coneVec[key] = res;
         return res;
     }
+    /// <summary>
+    /// The points as an aircraft at this turn radius flies them from here on this heading: at each corner of more than
+    /// 15° it turns the shorter way round, 5° at a time, re-aiming at the next point as it goes, then straight on. A
+    /// point inside its turn is given up on after the turn it needed plus 45° (straight there from where it is).
+    /// </summary>
+    internal static List<AirPoint> Flyable(V2 start, double dir, List<AirPoint> pts, double r)
+    {
+        var res = new List<AirPoint>(pts.Count + 16);
+        var p = start; var h = dir;
+        var step = r * 5 * Math.PI / 180;
+        foreach (var q in pts)
+        {
+            var to = q.P - p;
+            if (to.Length < 30) { res.Add(q); continue; }
+            var d0 = Geo2.Diff(h, to.Bearing);
+            if (Math.Abs(d0) > 15)
+            {
+                var sign = Math.Sign(d0); var turned = 0.0;
+                while (turned < Math.Abs(d0) + 45)
+                {
+                    var dd = Geo2.Diff(h, (q.P - p).Bearing);
+                    if (Math.Abs(dd) <= 5 || Math.Sign(dd) != sign) break;
+                    h = Geo2.Norm(h + 5 * sign); turned += 5;
+                    p += V2.FromBearing(h, step);
+                    res.Add(new AirPoint(p, ""));
+                }
+            }
+            res.Add(q);
+            if ((q.P - p).Length > 30) h = (q.P - p).Bearing;
+            p = q.P;
+        }
+        return res;
+    }
+
+    /// <summary>
+    /// A departure's turn radius off this runway: at the median ground speed real departures fly 2–8 nm out (their
+    /// tracks' times; at least 200 kt, at most 280), plus 20 kt for the wind, at 25° of bank (user, 14 Dec, KK2: KIAH
+    /// 33L departures turned about 3°/s at 219 kt because the corners were drawn for the type table's 190 kt).
+    /// </summary>
+    private double DepTurnRadiusM(RunwayEnd rwy)
+    {
+        lock (_depSpeed)
+        {
+            if (!ReferenceEquals(_depSpeedFor, Learned)) { _depSpeed.Clear(); _depSpeedFor = Learned; }
+            if (_depSpeed.TryGetValue(rwy.Ident, out var hit)) return hit;
+        }
+        var speeds = new List<double>();
+        if (Learned is { } lp)
+            foreach (var smp in lp.Samples.Where(x => x.Kind == "departure" && x.Runway == rwy.Ident && x.Points.Count >= 4).Take(300))
+                for (var i = 1; i < smp.Points.Count; i++)
+                {
+                    var a = smp.Points[i - 1]; var b = smp.Points[i];
+                    if (a.Length < 4 || b.Length < 4 || b[3] - a[3] < 5) continue;
+                    var dn = Apt.Map.ToXY(b[0], b[1]).Length / Geo2.MPerNm;
+                    if (dn < 2 || dn > 8) continue;
+                    speeds.Add(Geo2.DistanceNm(a[0], a[1], b[0], b[1]) / ((b[3] - a[3]) / 3600));
+                }
+        speeds.Sort();
+        var kt = Math.Clamp(speeds.Count >= 20 ? speeds[speeds.Count / 2] : 220, 200, 280) + 20;
+        var v = kt * Kt;
+        var r = v * v / (G * Math.Tan(25 * Math.PI / 180));
+        lock (_depSpeed) _depSpeed[rwy.Ident] = r;
+        return r;
+    }
+    private readonly Dictionary<string, double> _depSpeed = new();
+    private object? _depSpeedFor;
+
     private readonly Dictionary<string, (List<AirPoint> pts, string note)?> _coneVec = new();
     private object? _coneVecFor;
 
@@ -5099,7 +5247,7 @@ public sealed partial class TrafficWorld
         // Keep going 30 nm past the last point so the path never runs out before the aircraft is removed.
         var last = pts[^1].P; var prev = pts[^2].P;
         pts.Add(new AirPoint(last + (last - prev).Unit * (30 * Geo2.MPerNm), ""));
-        f.Path = DeparturePath(pts.Select(p => p.P).ToList(), out var depMap);
+        f.Path = DeparturePath(pts.Select(p => p.P).ToList(), out var depMap, rwy);
         CheckLoops(f, "departure route");
         SetSpeedLimits(f, pts, depMap);
         if (f.DepRef is { } dr2) RealClimbBand(f, rwy, dr2); else RealClimbCeilings(f, rwy);
@@ -6044,10 +6192,13 @@ public sealed partial class TrafficWorld
     /// about 190 kt in the first 3 nm, 230 to 8 nm, 250 below 10,000 ft and 290 above, the height from a normal climb
     /// (about 800 ft per nm), each at 25° of bank.
     /// </summary>
-    private PathGeom DeparturePath(List<V2> pts, out List<int> map)
+    private PathGeom DeparturePath(List<V2> pts, out List<int> map, RunwayEnd? rwy = null)
     {
         var cum = new double[pts.Count];
         for (var i = 1; i < pts.Count; i++) cum[i] = cum[i - 1] + (pts[i] - pts[i - 1]).Length / Geo2.MPerNm;
+        // Within 10 nm, corners never tighter than real departures off this runway fly them (their real speed there,
+        // plus wind — KK2, 14 Dec: KIAH 33L departures turned ~3°/s at 219 kt on corners drawn for 190 kt).
+        var realR = rwy is not null ? DepTurnRadiusM(rwy) : 0;
         double R(int i)
         {
             if (i <= 1) return 30;
@@ -6055,7 +6206,8 @@ public sealed partial class TrafficWorld
             var alt = Math.Min(Apt.ElevationFt + 800 * dNm, 18000);
             var ias = dNm < 3 ? 190 : dNm < 8 ? 230 : alt < 10000 ? 250 : 290;
             var v = Wind.Tas(ias, alt) * Kt;
-            return Math.Max(600, v * v / (G * Math.Tan(25 * Math.PI / 180)));
+            var r = Math.Max(600, v * v / (G * Math.Tan(25 * Math.PI / 180)));
+            return dNm >= 1.5 && dNm < 10 ? Math.Max(r, realR) : r;
         }
         var radii = Enumerable.Range(0, pts.Count).Select(R).ToList();
         var (p2, r2) = TurnBacks(pts, radii, out map);
@@ -7802,7 +7954,12 @@ public sealed partial class TrafficWorld
         // STAR), until it's lined up on the final as they are.
         var builtBest = cands.Count == 0 ? 0 : cands.Max(c => c.Inside);
         if (f.ConeFollow) cands.Clear();
-        if (f.ConeFollow || builtBest < 0.70)
+        // Tried every time now, not only when nothing built reaches 70% (user, 15 Dec, KLAX: SADDE8 arrivals to 24R left
+        // VTU where real traffic does, then flew LAIA's own downwind shape 15–20° south of the real lane and 2,000–5,000 ft
+        // low — 73% inside, so the real-data path was never looked at; every one left the cone about 30 nm out): the way
+        // real arrivals fly from where it leaves its STAR wins whenever it's more inside; LAIA's own vectors are left
+        // for the sequencing (a longer or shorter way when time has to be made up or lost).
+        if (f.ConeFollow || builtBest < 0.70 || cone is not null)
         {
             var froms = new List<(List<AirPoint> star, V2 from, double hdg)>();
             if (f.ConeFollow && f.Pos.Length > 1) froms.Add((new List<AirPoint>(), f.Pos, f.Heading));
@@ -7812,6 +7969,7 @@ public sealed partial class TrafficWorld
                 {
                     var r = (starPts[k].P - rwy.Threshold).Length / nm;
                     if (r is > 45 or < 12) continue;
+                    if (builtBest >= 0.70 && froms.Count >= 3) break;   // a built way already fits: a few starting points are enough
                     var h = k > 0 ? (starPts[k].P - starPts[k - 1].P).Bearing : (rwy.Threshold - starPts[k].P).Bearing;
                     froms.Add((starPts.Take(k + 1).ToList(), starPts[k].P, h));
                 }
@@ -7824,6 +7982,9 @@ public sealed partial class TrafficWorld
                 Add(st, stOff.Count, $" (the real-data path: where real arrivals to {rwy.Ident} fly{(builtBest < 0.70 && !f.ConeFollow ? $"; the built ways were only {builtBest:0%} inside" : "")})", lbl, inside, "vectors", double.NaN);
             }
         }
+        // A built way that fits as well keeps priority (the STAR turn-off where real traffic turns off, the charted way):
+        // the real-data path replaces it only when it's clearly more inside (more than 2%).
+        if (!f.ConeFollow && builtBest >= 0.70) cands.RemoveAll(c => c.Note.Contains("real-data path") && c.Inside <= builtBest + 0.02);
         if (awayRefused > 0 && cands.Count == 0) Log($"{f.Callsign}: {awayRefused} way(s) in to {rwy.Ident} refused — they'd take it more than 5 nm further from the runway than it is");
         if (cands.Count == 0) return null;
         var best = cands.Max(c => c.Inside);
@@ -8795,9 +8956,21 @@ public sealed partial class TrafficWorld
             }
             if (pick.Runway == cur.Runway) { Book(f, cur.Runway, f.EtaNominal); continue; }
             var oldMeet = isFirst ? null : PlannedMeet(f);
+            var curInside = f.ConeInside;
             f.Rwy = pick;
             BuildArrivalPath(f, null, f.Pos);
             f.S = 0;
+            // Only a runway it has a real way into (user, 15 Dec, KLAX: ASA934 on SADDE8 was given 25L for the split — its
+            // best way in was 27% inside the real cone against 65% for 24R; its roundabout way cut in ahead of UAL2368,
+            // which was broken off and sent on a loop): under 70% inside, and the runway it had fits better, it stays.
+            if (!double.IsNaN(f.ConeInside) && !double.IsNaN(curInside) && f.ConeInside < 0.70 && curInside > f.ConeInside)
+            {
+                var pIn = f.ConeInside;
+                f.Rwy = cur; BuildArrivalPath(f, null, f.Pos); f.S = 0; RefreshEta(f);
+                Log($"{f.Callsign}: stays on {cur.Ident} — its way in to {pick.Ident} would be only {pIn:0%} inside where real arrivals fly ({cur.Ident}: {curInside:0%})");
+                Book(f, cur.Runway, f.EtaNominal);
+                continue;
+            }
             // Checked before it's moved: its new way in clear of everyone, the user included, for four minutes (user, 14 Dec:
             // the planner put DAL1757 onto 28 1.3 nm under him and only the separation alarm noticed).
             // Only someone it wouldn't have met anyway (aircraft in a stream are already a few miles apart).
@@ -9277,6 +9450,31 @@ public sealed partial class TrafficWorld
                     Log($"{o.Callsign}: ahead of {me.Callsign} (you) for {me.Rwy?.Ident} — {(d < du - TieNm ? $"it's {du - d:0} flying nm closer to the runway" : oFinal ? "already on its final" : "a tie within 5 flying nm — it was already ahead of you")} ({d:0} against {du:0} flying nm)");
                 }
                 continue;
+            }
+            // Plainly behind you on the same path (user, 15 Dec, KLAX: UAL2368 was turned in 2–2.6 nm behind the user on
+            // the same final, 2,000 ft below — "it was given a good turn behind me... all it had to do was slow down" — but
+            // stayed "ahead" for 3 minutes under the 10 nm / 20 nm rule: "follow UAL2368 … don't speed up", then a 2.0 nm
+            // loss, a go-around and two break-offs): behind you along your way, within 1.5 nm of your line, going your way
+            // and further from the runway by flying miles, for 15 s — it's put behind you at once, whatever the distance.
+            if (!behind && !oFinal && me.Rwy is { } mr && o.Rwy is { } orr && mr.Runway == orr.Runway)
+            {
+                var ax = V2.FromBearing(me.Heading);
+                var rel = o.Pos - me.Pos;
+                var along = V2.Dot(rel, ax) / Geo2.MPerNm;
+                var side = Math.Abs(rel.X * ax.Y - rel.Y * ax.X) / Geo2.MPerNm;
+                var plain = along < -1 && side < 1.5 && Math.Abs(Geo2.Diff(o.Heading, me.Heading)) < 30 && d > du + 1 && du < 45;
+                if (plain)
+                {
+                    if (double.IsNaN(o.UserPlainSince)) o.UserPlainSince = Time;
+                    else if (Time - o.UserPlainSince >= 15)
+                    {
+                        o.UserPlainSince = double.NaN; o.UserSwapSince = double.NaN; o.UserSwaps++;
+                        o.BehindUser = true; o.BehindUserAt = Time; o.KeepSpeedTo5 = false; o.OrderKey = me.OrderKey + 1;
+                        Log($"{o.Callsign}: moved behind {me.Callsign} (you) — it's {-along:0.0} nm behind you on your way ({d:0} against {du:0} flying nm); change {o.UserSwaps} for it");
+                        continue;
+                    }
+                }
+                else o.UserPlainSince = double.NaN;
             }
             var frozen = d < FrozenNm || du < FrozenNm;
             var other = behind ? d < du - SwapNm : d > du + SwapNm;
@@ -10905,6 +11103,56 @@ public sealed partial class TrafficWorld
         return seen >= 5;
     }
 
+    /// <summary>
+    /// An arrival joining its own final beside the user joining theirs (user, 15 Dec, KLAX: DAL1131 for 24R was stopped
+    /// at 6,000 ft and then held level 400 ft above the user, who was joining 25L 3 nm away — it reached the runway 940 ft
+    /// high and went around; of 3,102 pairs of real 24R/25L arrivals in the air together, 285 came within 3 nm and
+    /// 1,000 ft, mostly 6–10 nm out at about 3,000 ft while joining): both within 16 nm of their own runways, heading
+    /// within 60° of them, parallel runways 2,500 ft or more apart, and real arrivals to the two seen that close while
+    /// joining five times or more. Then it isn't a conflict; elsewhere the 3 nm / 1,000 ft rule stands.
+    /// </summary>
+    internal bool JoiningBesideUser(Flight o)
+    {
+        if (o.Kind != "arrival" || o.Rwy is not { } r1 || UserPos is not { } u || UserOnGround || UserArr is not { Rwy: { } r2 }) return false;
+        if (!string.Equals(UserDestination, Apt.Icao, StringComparison.OrdinalIgnoreCase) || r1.Runway == r2.Runway) return false;
+        if (Math.Abs(Geo2.Diff(r1.Heading, r2.Heading)) >= 10 || Math.Abs(r2.Offset(r1.Threshold)) < 762) return false;
+        bool Joining(V2 p, double trk, RunwayEnd r) => (p - r.Threshold).Length < 16 * Geo2.MPerNm && r.Along(p) < 0 && Math.Abs(Geo2.Diff(trk, r.Heading)) < 60;
+        if (!Joining(o.Pos, o.Heading, r1) || !Joining(u, UserTrack, r2)) return false;
+        return JoinSeen(r1, r2);
+    }
+
+    /// <summary>Real arrivals to these two runways within 3 nm and 1,000 ft of each other while both within 16 nm of their runways, five times or more.</summary>
+    private bool JoinSeen(RunwayEnd a, RunwayEnd b)
+    {
+        var key = (Math.Min(a.Runway, b.Runway), Math.Max(a.Runway, b.Runway));
+        lock (_joinSeen) if (_joinSeen.TryGetValue(key, out var known)) return known;
+        var seen = 0;
+        if (Learned is { Samples.Count: > 0 } lp)
+        {
+            List<(double t, V2 p, double alt)> Near(RunwayEnd r) => lp.Samples.Where(x => x.Kind == "arrival" && x.Runway == r.Ident)
+                .SelectMany(x => x.Points.Where(q => q.Length >= 4).Select(q => (t: x.T - q[3], p: Apt.Map.ToXY(q[0], q[1]), alt: q[2])))
+                .Where(z => (z.p - r.Threshold).Length < 16 * Geo2.MPerNm).OrderBy(z => z.t).ToList();
+            var la = Near(a); var lb = Near(b);
+            var j = 0;
+            foreach (var x in la)
+            {
+                while (j < lb.Count && lb[j].t < x.t - 10) j++;
+                for (var k = j; k < lb.Count && lb[k].t <= x.t + 10; k++)
+                    if ((lb[k].p - x.p).Length < 3 * Geo2.MPerNm && Math.Abs(lb[k].alt - x.alt) < 1000) { seen++; break; }
+                if (seen >= 5) break;
+            }
+        }
+        lock (_joinSeen) _joinSeen[key] = seen >= 5;
+        Log($"{a.Ident} and {b.Ident}: aircraft joining their own finals side by side {(seen >= 5 ? "allowed (real arrivals seen within 3 nm and 1,000 ft while joining)" : "not allowed (not seen in real traffic): 3 nm / 1,000 ft")}");
+        return seen >= 5;
+    }
+    private readonly Dictionary<(int, int), bool> _joinSeen = new();
+
+    /// <summary>The runway the user took off from: past its threshold, near its line and going its way (null if none fits).</summary>
+    internal RunwayEnd? UserDepartedFrom(V2 u) => Apt.Ends
+        .Where(r => r.Along(u) > 0 && Math.Abs(Geo2.Diff(r.Heading, UserTrack)) < 45 && Math.Abs(r.Offset(u)) < 2 * Geo2.MPerNm)
+        .OrderBy(r => Math.Abs(r.Offset(u))).FirstOrDefault();
+
     /// <summary>Lined up on its own final: behind its runway, within 0.4 nm of the centreline, heading along it, 25 nm or closer.</summary>
     internal bool LinedUp(Flight f) => f.Rwy is { } r && r.Along(f.Pos) < 0 && Math.Abs(r.Offset(f.Pos)) < 0.4 * Geo2.MPerNm
         && Math.Abs(Geo2.Diff(f.Heading, r.Heading)) < 20 && -r.Along(f.Pos) < 25 * Geo2.MPerNm;
@@ -10953,12 +11201,20 @@ public sealed partial class TrafficWorld
                 // Runways sequenced together already (close parallels, crossing runways) are the landing sequence's.
                 if (a.Rwy!.Runway == b.Rwy!.Runway || CloseParallel(a.Rwy, b.Rwy!) || Crossing(a.Rwy, b.Rwy!) is not null || !SameStream(a, b) || (a.Pos - b.Pos).Length > 25 * nm) continue;
                 var (lead, back) = V2.Dot(b.Pos - a.Pos, V2.FromBearing(a.Heading)) > 0 ? (b, a) : (a, b);
-                var target = Target(lead.AltFt, back.AltFt);
-                // Only when it's closing up (a stream already steady a few miles apart is left alone — CI, 14 Dec: a rush
-                // 3 nm apart was slowed to 210 kt all round, fighting the landing sequence's own speeds).
+                // The 19 Nov gaps by where they are (user, 14 Dec: "aircraft need to be spaced properly ... 10 nm before the
+                // STAR, 7 on it, 5 on the approach"); 7 above 18,000 ft at the least.
+                // Within reach of the user (in or near their drawing range, or going where they're going) the 19 Nov gaps;
+                // elsewhere 6 nm (7 above 18,000 ft), above the FAA minimum (user, 14 Dec: "aircraft far away still need
+                // standard FAA spacing at a minimum").
+                var forUser = NearUser(lead) || NearUser(back) || UserArr is not null;
+                var target = !forUser ? Target(lead.AltFt, back.AltFt) : Math.Max(Math.Max(lead.AltFt, back.AltFt) > 18000 ? 7 : 0,
+                    Math.Max(InjectGap(back.AppNm, back.StarNm)((back.ThrS - back.S) / nm), InjectGap(lead.AppNm, lead.StarNm)((lead.ThrS - lead.S) / nm)));
+                // Acts when it's closing up, and also when it's already inside the gap even if opening (KLAX, 14 Dec: JBU2501
+                // and AAL2902 side by side on SEAVU2 were left alone because the faster one was pulling ahead); a stream
+                // steady at the gap or more is left alone (CI, 14 Dec: a rush 3 nm apart was slowed to 210 kt all round).
                 var gapNow = (lead.Pos - back.Pos).Length / nm;
                 var minGap = MinGap(lead, 1, back, 1);
-                if (minGap >= target || minGap > gapNow - 0.5) continue;
+                if (minGap >= target || (minGap > gapNow - 0.5 && (gapNow >= 3 || !forUser))) continue;
                 var limit = lead.AltFt < 11500 ? 250.0 : 300.0;
                 var faster = Math.Min(lead.Ias + 20, limit);
                 var clearAhead = !Flights.Any(o => o != lead && o != back && !o.OnGround && !o.Done && o.Kind == "arrival" && Math.Abs(o.AltFt - lead.AltFt) < 1500
@@ -11068,6 +11324,8 @@ public sealed partial class TrafficWorld
             // 15 Nov: DAL2266, behind the user for 08L, "descent stopped at 5,000 ft for DAL1196 (you) below" — it would
             // end up high on the approach).
             if (o.Phase == "user" && UserArr is { Rwy: { } ur } && f.Rwy?.Runway == ur.Runway && string.Equals(UserDestination, Apt.Icao, StringComparison.OrdinalIgnoreCase)) continue;
+            // Nor one joining its own parallel final beside the user joining theirs, where real traffic does (KL5).
+            if (o.Phase == "user" && JoiningBesideUser(f)) continue;
             double highest = double.MinValue; var conflict = false;
             for (var t = 0.0; t <= 120; t += 10)
             {
@@ -11838,6 +12096,19 @@ public sealed partial class TrafficWorld
                 // side there (an approved procedure, e.g. SFO's paired approaches; LAIA can't read waivers).
                 if (o.Kind == "arrival" && o.Rwy is { } pr2 && LinedUp(o) && UserLinedUpOn() is { } ur2 && ur2.Runway != pr2.Runway
                     && Math.Abs(Geo2.Diff(ur2.Heading, pr2.Heading)) < 10 && ParallelFinalsAllowed(ur2, pr2)) continue;
+                if (JoiningBesideUser(o)) continue;
+                // Departing side by side (KK1, user, 14 Dec, KATL: DAL1348 off 27R and the user off 26L 2.8 nm apart; of real
+                // 26L/27R departures, 324 pairs came within 3 nm and 1,000 ft, half within 1.2 nm of the field): each off its
+                // own runway, parallel and 2,500 ft or more apart, within about 5 nm of the field and not converging — as
+                // LAIA's own departures already are (6 nm). Beyond that, or closing in on each other, the normal minimum.
+                if (o.Kind == "departure" && o.Rwy is { } odr && up0.Length < 5 * Geo2.MPerNm && o.Pos.Length < 5 * Geo2.MPerNm
+                    && UserDepartedFrom(up0) is { } udr && udr.Runway != odr.Runway && Math.Abs(Geo2.Diff(udr.Heading, odr.Heading)) < 10
+                    && Math.Abs(udr.Offset(odr.Threshold)) >= 762)
+                {
+                    var now = (o.Pos - up0).Length;
+                    var later = (o.Pos + V2.FromBearing(o.Heading, Math.Max(100, o.Gs) * Kt * 30) - (up0 + V2.FromBearing(UserTrack, Math.Max(100, UserGs) * Kt * 30))).Length;
+                    if (later >= now - 0.15 * Geo2.MPerNm) continue;
+                }
                 ActOnUserLoss(o, up0);
                 var key = (o.Callsign, "you");
                 if (_losSeen.TryGetValue(key, out var at0) && Time - at0 < 120) continue;

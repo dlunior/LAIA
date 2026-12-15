@@ -5,6 +5,7 @@
 using Laia.Common.Airports;
 using Laia.Server.TrafficCore;
 
+Laia.Server.TrafficCore.TrafficWorld.SpreadWork = false;
 var failures = new List<string>();
 // Which test section each loop or unrealistic turn was flown in.
 var sectionOut = new SectionWriter(Console.Out);

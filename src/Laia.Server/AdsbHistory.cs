@@ -23,6 +23,10 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
     private readonly Dictionary<string, AirportProfile> _profiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
     private Task? _running;
+    /// <summary>Learning an airport right now (the nightly refresh waits for one before asking for the next).</summary>
+    public bool Busy { get { lock (_gate) return _running is { IsCompleted: false }; } }
+    /// <summary>The airports with a saved profile.</summary>
+    public List<string> Known() => Directory.Exists(Dir) ? Directory.GetFiles(Dir, "*.json").Select(f => Path.GetFileNameWithoutExtension(f).ToUpperInvariant()).ToList() : new();
     public string Status { get; private set; } = "nothing learned yet";
     private static string Dir => Path.Combine(Paths.DataDir, "data", "learned");
 
@@ -70,7 +74,8 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
             if (_lastTry.TryGetValue(key, out var at) && DateTime.UtcNow - at < TimeSpan.FromHours(6)) return;
             _lastTry[key] = DateTime.UtcNow;
             _learning = need.Select(a => a.Icao).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            _running = Task.Run(() => LearnAsync(need, refreshOnly, CancellationToken.None));
+            // Below the traffic's priority (user, 15 Dec: learning during a flight made the traffic stutter).
+            _running = Task.Run(() => { try { Thread.CurrentThread.Priority = ThreadPriority.BelowNormal; } catch { } return LearnAsync(need, refreshOnly, CancellationToken.None); });
         }
     }
     private readonly Dictionary<string, DateTime> _lastTry = new();

@@ -289,7 +289,12 @@ public static class NetworkModel
                 var k = l.AdoptBlendMin > 0 ? Math.Max(0, 1 - da / l.AdoptBlendMin) : 0;
                 lat += l.AdoptDLat * k; lon += l.AdoptDLon * k;
                 var alt0 = alt;
-                alt = Math.Clamp(alt, l.AdoptAlt - 1500 * da, l.AdoptAlt + 2500 * da);
+                // Never down while it's still climbing out (user, 15 Dec, KIAH: UAL2341 handed over at 14,000 ft descended
+                // 1,300 ft to meet its schedule): level until the schedule's climb reaches it; at its cruise, down to a
+                // lower cruise level only gently (500 ft/min), as a level change.
+                var lo = phase == "climbing" ? (l.AdoptAlt <= cruise ? l.AdoptAlt : Math.Max(cruise, l.AdoptAlt - 500 * da))
+                       : phase == "cruising" ? l.AdoptAlt - 500 * da : l.AdoptAlt - 1500 * da;
+                alt = Math.Clamp(alt, Math.Min(lo, l.AdoptAlt + 2500 * da), l.AdoptAlt + 2500 * da);
                 if (alt < alt0 - 50 && phase == "cruising") phase = "climbing";
             }
         }
