@@ -7,6 +7,10 @@ using Laia.Server;
 
 Directory.CreateDirectory(Paths.LogsDir);
 
+// Memory tidying never stops the traffic for long (user, 15 Dec, KLAX: .NET pauses of 1.5–2 s a minute while the
+// destination was learned in the background — every drawn aircraft jumped at once): the collector avoids full blocking
+// collections while the server runs, doing that work alongside instead.
+System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
 var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 {
     Args = args,

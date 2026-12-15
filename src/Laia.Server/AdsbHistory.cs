@@ -70,7 +70,8 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
             if (_lastTry.TryGetValue(key, out var at) && DateTime.UtcNow - at < TimeSpan.FromHours(6)) return;
             _lastTry[key] = DateTime.UtcNow;
             _learning = need.Select(a => a.Icao).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            _running = Task.Run(() => LearnAsync(need, refreshOnly, CancellationToken.None));
+            // Below the traffic's priority (user, 15 Dec: learning during a flight made the traffic stutter).
+            _running = Task.Run(() => { try { Thread.CurrentThread.Priority = ThreadPriority.BelowNormal; } catch { } return LearnAsync(need, refreshOnly, CancellationToken.None); });
         }
     }
     private readonly Dictionary<string, DateTime> _lastTry = new();

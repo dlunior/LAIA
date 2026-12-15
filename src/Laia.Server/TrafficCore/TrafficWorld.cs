@@ -328,6 +328,8 @@ public sealed class Flight
 public sealed partial class TrafficWorld
 {
     public const int Nav = 1, Beacon = 2, Strobes = 4, Landing = 8, Taxi = 16, Logo = 32, Wing = 64, Cabin = 128;
+    /// <summary>Spread routine re-checks over updates by time (live); off in the tests, which must repeat exactly.</summary>
+    public static bool SpreadWork = true;
     private const double G = 9.81;
     private const double Kt = Geo2.MpsPerKt;
 
@@ -1495,6 +1497,12 @@ public sealed partial class TrafficWorld
         Mark("runway planning");
         var sequenced = Flights.Where(f => f.Kind == "arrival" && !f.OnGround && !f.Done && !double.IsNaN(f.EtaSec) && f.Rwy is not null && f.Phase != "go-around").ToList();
         if (UserArr is { } ua) sequenced.Add(ua);
+        // The routine re-checks (another runway every 30 s, speeds every 5 s) are spread over the updates (user, 15 Dec,
+        // KLAX: the landing sequence took 100–250 ms every 10 s or so as the timers of many arrivals came due together):
+        // once this update's sequence work passes 30 ms, the rest wait for the next update — the order and slots are
+        // still worked out for everyone every time.
+        var seqSw = System.Diagnostics.Stopwatch.StartNew();
+        long SeqMs() => SpreadWork ? seqSw.ElapsedMilliseconds : 0;
         // Runways that depend on each other — two that cross (7110.65 3-10-4), or close parallels less than 2,500 ft
         // apart (one runway for wake, 5-5-4) — are sequenced together (user, 27 Nov, KPIT: AAL814 landing 32 crossed its
         // threshold 4 s after the user passed over the 28L/32 intersection: each runway had been planned on its own; "crossing
@@ -1657,8 +1665,8 @@ public sealed partial class TrafficWorld
                 }
                 f.Frozen = true; f.FrozenSlot = slot;
                 TrackSlot(f, slot);
-                if (Time - f.RwyCheckAt >= 30 && !(Planner && ArrRwys.Count >= 2)) { f.RwyCheckAt = Time; try { BalanceRunway(f); } catch { } }
-                if (Time - f.SlowAt >= 5) { f.SlowAt = Time; try { AssignSequenceSpeed(f); } catch (Exception ex) { Log($"{f.Callsign}: speed planning failed: {ex.Message}"); } }
+                if (Time - f.RwyCheckAt >= 30 && !(Planner && ArrRwys.Count >= 2) && SeqMs() < 30) { f.RwyCheckAt = Time; try { BalanceRunway(f); } catch { } }
+                if (Time - f.SlowAt >= 5 && (SeqMs() < 30 || Time - f.SlowAt >= 10)) { f.SlowAt = Time; try { AssignSequenceSpeed(f); } catch (Exception ex) { Log($"{f.Callsign}: speed planning failed: {ex.Message}"); } }
                 f.Slowed = f.SlowDv > 0;
                 prev = f; prevSlot = slot;
             }

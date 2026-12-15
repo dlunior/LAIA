@@ -89,14 +89,28 @@ public sealed partial class TrafficWorld
         // path LAIA's arrivals fly — and, beyond 40 nm, straight to where those lanes begin on their side of the field.
         // (Since 13 Dec these are fallbacks behind the real average: the filed STAR into the real way off it first, as
         // agreed — "your SimBrief route and STAR into the real arrival routes" — then the real lanes.)
+        // Worked out every 3 s, not every quarter second (user, 15 Dec, KLAX: "your arrival" took 49 ms of every update —
+        // the STAR and lane fallbacks walked every update); in between, the miles flown since are taken off.
+        if (_userTrackNm is { } c && c.r == r && Time - c.at < 3)
+        { UserNmHow = c.how; return Math.Max(0, c.nm - Math.Max(0, UserGs) * (Time - c.at) / 3600); }
+        double res;
         var routed = UserRouteNm(r, u);
-        if (!double.IsNaN(routed)) { UserNmHow = "fallback: your filed STAR into the real way off it (too few real flights near you)"; return routed; }
-        var lane = UserLaneNm(r, u);
-        if (!double.IsNaN(lane)) { UserNmHow = "fallback: the real lanes from where you are (too few real flights near you, no STAR)"; return lane; }
-        UserNmHow = "last resort: straight to an 11-nm final (no real flights, lanes or STAR)";
-        var join = r.Threshold - r.Dir * (11 * Geo2.MPerNm);
-        return (u - join).Length / Geo2.MPerNm + 11;
+        if (!double.IsNaN(routed)) { UserNmHow = "fallback: your filed STAR into the real way off it (too few real flights near you)"; res = routed; }
+        else
+        {
+            var lane = UserLaneNm(r, u);
+            if (!double.IsNaN(lane)) { UserNmHow = "fallback: the real lanes from where you are (too few real flights near you, no STAR)"; res = lane; }
+            else
+            {
+                UserNmHow = "last resort: straight to an 11-nm final (no real flights, lanes or STAR)";
+                var join = r.Threshold - r.Dir * (11 * Geo2.MPerNm);
+                res = (u - join).Length / Geo2.MPerNm + 11;
+            }
+        }
+        _userTrackNm = (r, Time, res, UserNmHow);
+        return res;
     }
+    private (RunwayEnd r, double at, double nm, string how)? _userTrackNm;
 
     /// <summary>
     /// The user's miles and minutes to go from the real average (user, 13 Dec, KORD–KSEA: "wouldn't ADS-B data give an
