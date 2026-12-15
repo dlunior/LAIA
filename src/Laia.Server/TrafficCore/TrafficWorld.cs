@@ -3160,7 +3160,8 @@ public sealed partial class TrafficWorld
         if (!vectored || AssignedIntercept(f, r) is not { } ai) return;
         var limit = ai.joinNm < 7 ? 20 : 30;
         if (ai.deg <= limit + 2 || ai.deg >= 135 || (f.ThrS - f.S) / Geo2.MPerNm < ai.joinNm + 2) return;
-        if (Time - f.InterceptReplanAt < 120 || _coneReplan.Contains(f)) return;
+        bool queued; lock (_par) queued = _coneReplan.Contains(f);
+        if (Time - f.InterceptReplanAt < 120 || queued) return;
         f.InterceptReplanAt = Time;
         Log($"{f.Callsign}: planned a {ai.deg:0}° intercept to {r.Ident} ({ai.joinNm:0.0} nm out; {limit}° at most there) — refused, re-planned onto the real-data path to join where real arrivals join");
         lock (_par) { _coneReplan.Add(f); _coneReplanAt[f] = Time; }
@@ -5580,8 +5581,7 @@ public sealed partial class TrafficWorld
             var fx = f.Fixes[0].Fix; f.Fixes.RemoveAt(0);
             if (f.FixPred10.TryGetValue(fx, out var pred))
             {
-                _errFix.Add(Time - pred);
-                if (_errFix.Count > 200) _errFix.RemoveAt(0);
+                lock (_par) { _errFix.Add(Time - pred); if (_errFix.Count > 200) _errFix.RemoveAt(0); }
             }
         }
     }
