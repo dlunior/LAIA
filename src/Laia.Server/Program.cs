@@ -150,9 +150,22 @@ app.MapPost("/api/sim/state", async (HttpContext ctx, ServerState s, SimBriefSer
 });
 
 app.MapGet("/map", () => Results.Bytes(mapHtml, "text/html; charset=utf-8"));
-app.MapGet("/api/map", (HttpContext ctx, TrafficEngine t) => Results.Json(t.MapData(ctx.Request.Query["sky"] == "1"), jsonOpts));
+app.MapGet("/api/map", (HttpContext ctx, TrafficEngine t, PerfMonitor pm) =>
+{
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    var sky = ctx.Request.Query["sky"] == "1";
+    var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(t.MapData(sky), jsonOpts);
+    pm.Fetch(sky ? "map with whole sky" : "map", sw.Elapsed.TotalMilliseconds, bytes.Length);
+    return Results.Bytes(bytes, "application/json; charset=utf-8");
+});
 app.MapGet("/api/map/path/{id}", (string id, TrafficEngine t) => t.MapPath(id) is { } p ? Results.Json(p, jsonOpts) : Results.NotFound());
-app.MapGet("/api/traffic", (TrafficEngine t, RunwayDb r, PerfMonitor pm) => Results.Json(new { runways = r.Status, motion = t.Motion, status = t.Status(), traffic = t.Snapshot(), perf = pm.Latest }, jsonOpts));
+app.MapGet("/api/traffic", (TrafficEngine t, RunwayDb r, PerfMonitor pm) =>
+{
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { runways = r.Status, motion = t.Motion, status = t.Status(), traffic = t.Snapshot(), perf = pm.Latest }, jsonOpts);
+    pm.Fetch("LAIA Sim", sw.Elapsed.TotalMilliseconds, bytes.Length);
+    return Results.Bytes(bytes, "application/json; charset=utf-8");
+});
 app.MapPost("/api/traffic/level/{level}", (string level, TrafficEngine t) =>
 {
     t.SetLevel(level);
@@ -187,6 +200,15 @@ app.MapGet("/api/map/flow", (TrafficEngine t) => t.TaxiFlowMap() is { } r ? Resu
 // replay real airports from them).
 app.MapGet("/api/learned", (TrafficEngine t, AdsbHistory h) => Results.Json(t.AirportsInUse().Select(i => new { icao = i, file = h.ProfileFile(i) })
     .Where(x => x.file is not null).Select(x => new { x.icao, modified = File.GetLastWriteTimeUtc(x.file!) }), jsonOpts));
+// The user's gates (user, 14 Dec): shown beside "Reload SimBrief plan".
+app.MapGet("/api/usergates", (TrafficEngine t) => Results.Json(t.UserGates(), jsonOpts));
+app.MapPost("/api/usergates", async (HttpContext ctx, TrafficEngine t) =>
+{
+    var body = await System.Text.Json.JsonSerializer.DeserializeAsync<Dictionary<string, string?>>(ctx.Request.Body) ?? new();
+    t.SetUserGates(body.GetValueOrDefault("dep"), body.GetValueOrDefault("arr"));
+    return Results.Json(t.UserGates(), jsonOpts);
+});
+app.MapPost("/api/speedtest", (TrafficEngine t) => { var (ok, message) = t.StartSpeedTest(); return Results.Json(new { ok, message }, jsonOpts); });
 app.MapPost("/api/selftest", (TrafficEngine t) => { t.RestartSelfTest(); return Results.Ok(); });
 // Restart the server (user, 24 Nov: "Is there a way to remotely restart the service?"): a small detached command stops
 // the LAIA service and starts it again a few seconds after this answers, so the page and LAIA Sim get the reply first.

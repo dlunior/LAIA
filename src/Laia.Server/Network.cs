@@ -269,6 +269,13 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
     }
     private readonly Dictionary<string, (List<NetLeg> legs, List<NetLeg> list)> _arrCache = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The user's own flight (SimBrief callsign, origin, destination): the whole sky never flies its copy (user,
+    /// 14 Dec: "if a human user flies an identical callsign and city pairing to one of LAIA's AI aircraft, the user
+    /// aircraft stays, the AI one is removed").</summary>
+    public (string cs, string dep, string arr)? UserFlight { get; set; }
+    private bool IsUsers(NetLeg l) => UserFlight is { } u && l.Flight.Equals(u.cs, StringComparison.OrdinalIgnoreCase)
+        && l.Dep.Equals(u.dep, StringComparison.OrdinalIgnoreCase) && l.Arr.Equals(u.arr, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Flights in the air now within a radius, nearest first, leaving out the airports run in detail.</summary>
     public List<NetPos> Around(double weekMin, double lat, double lon, double radiusNm, ICollection<string> excludeRegs, int max = 1500)
     {
@@ -278,7 +285,8 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
             var list = new List<(NetPos p, double d)>();
             foreach (var l in _legs)
             {
-                if (!l.Located || (l.Reg.Length > 0 && excludeRegs.Contains(l.Reg))) continue;
+                if (!l.Located || (l.Reg.Length > 0 && excludeRegs.Contains(l.Reg)) || IsUsers(l)) continue;
+                if (radiusNm < 1500 && !l.MaybeNear(lat, lon, radiusNm)) continue;
                 var p = NetworkModel.At(l, weekMin);
                 if (p is null) continue;
                 var d = Geo2.DistanceNm(lat, lon, p.Lat, p.Lon);

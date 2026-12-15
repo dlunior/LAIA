@@ -602,6 +602,8 @@ Console.WriteLine("== Landing on two crossing runways (27 Nov, KPIT: AAL814 on 3
     Console.WriteLine($"  {on27} landed on 27, {on36} on 36; conflicts {conflicts.Count}; go-arounds for a crossing arrival {gaX}; routes refused {refused}");
     foreach (var l in log.Where(l => l.Contains("route refused")).Take(5)) Console.WriteLine("    " + l);
     foreach (var c in conflicts.Take(4)) Console.WriteLine("    " + c);
+    if (on27 < 6 || on36 < 4)
+        foreach (var l in log.Where(l => l.Contains(": runway ") || l.Contains("instead of") || l.Contains("stays on") || l.Contains("in trail behind") || l.Contains("staying ahead")).Take(30)) Console.WriteLine("    " + l);
     Check(on27 >= 6 && on36 >= 4, $"both runways take landings ({on27} on 27, {on36} on 36)");
     Check(conflicts.Count == 0, "no arrival crosses its threshold before one landing the crossing runway ahead of it is through the intersection");
     Check(gaX <= 1, $"the approach sequencing staggers the two streams: go-arounds for a crossing arrival stay rare ({gaX})");

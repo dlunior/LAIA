@@ -51,7 +51,7 @@ internal sealed class TrayApp : ApplicationContext
         _statusItem = new ToolStripMenuItem("Looking for LAIA Server…") { Enabled = false };
         _pttItem = new ToolStripMenuItem("Settings…", null, async (_, _) => await OpenSettingsAsync()) { Font = new Font("Segoe UI", 10f, FontStyle.Bold) };
         _logItem = new ToolStripMenuItem("Show radio transcript", null, (_, _) => ToggleLog()) { Checked = _settings.ShowTranscript };
-        _updates = new Updater(() => _server);
+        _updates = new Updater(() => _server) { IsCloud = () => _settings.UseCloud };
         _updateItem = new ToolStripMenuItem("Check for updates", null, async (_, _) => await UpdateClickedAsync());
         var menu = new ContextMenuStrip { ShowImageMargin = false, Font = new Font("Segoe UI", 10f) };
         menu.Items.Add(_statusItem);

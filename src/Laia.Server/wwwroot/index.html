@@ -69,6 +69,13 @@
     <div class="muted" id="fdetail">Start MSFS on your sim PC and load a flight. LAIA Sim connects on its own.</div>
     <dl id="finfo"></dl>
     <div style="margin-top:12px"><button id="reload" class="ghost">Reload SimBrief plan</button> <span class="muted" id="planStatus"></span></div>
+    <div id="gates" style="margin-top:12px" hidden>
+      <div class="muted" style="margin-bottom:6px">Your gates — LAIA keeps your arrival gate free and tells you the taxi route to expect.</div>
+      <label class="muted">Departure gate <span id="gDepApt"></span><br><select id="gDep"></select></label>
+      <span class="muted" id="gDepWhy"></span><br>
+      <label class="muted">Arrival gate <span id="gArrApt"></span><br><select id="gArr"></select></label>
+      <span class="muted" id="gArrWhy"></span>
+    </div>
   </section>
   <section class="card">
     <h2>Test the controller voice</h2>
@@ -77,7 +84,7 @@
   </section>
   <section class="card wide">
     <h2>AI traffic</h2>
-    <div class="muted">Traffic level: <span class="lvl"><button data-l="off" class="ghost">Off</button> <button data-l="light" class="ghost" title="A quarter of the real schedule">Light</button> <button data-l="medium" class="ghost" title="Half of the real schedule">Medium</button> <button data-l="busy" class="ghost" title="Three quarters of the real schedule">Busy</button> <button data-l="real" class="ghost" title="The whole real schedule">Real world</button> <button data-l="peak" class="ghost" title="Stress test: this airport's busiest 3 hours from its real schedule, replayed now in full with no limits">Peak (stress test)</button></span> <div class="muted" id="tOnOff" title="Traffic turns on by itself at a gate of your SimBrief origin and off after 5 minutes at the gate after your flight. Pick a level to turn it on by hand; Off turns it off for this flight."></div></div>
+    <div class="muted">Traffic level: <span class="lvl"><button data-l="off" class="ghost">Off</button> <button data-l="light" class="ghost" title="A quarter of the real schedule">Light</button> <button data-l="medium" class="ghost" title="Half of the real schedule">Medium</button> <button data-l="busy" class="ghost" title="Three quarters of the real schedule">Busy</button> <button data-l="real" class="ghost" title="The whole real schedule">Real world</button> <button data-l="peak" class="ghost" title="Stress test: this airport's busiest 3 hours from its real schedule, replayed now in full with no limits">Peak (stress test)</button></span> <div class="muted" id="gateWarn" style="color:#fbbf24" hidden></div><div class="muted" style="margin-top:6px"><button id="speedBtn" class="ghost" title="How many busy airports at once this machine keeps under the update budget (for LAIA World). Run while parked or with traffic off; it takes 10–30 minutes.">Speed test</button> <span id="speedMsg"></span></div><div class="muted" id="tOnOff" title="Traffic turns on by itself at a gate of your SimBrief origin and off after 5 minutes at the gate after your flight. Pick a level to turn it on by hand; Off turns it off for this flight."></div></div>
     <div id="tPrep" style="margin-top:8px;display:none"></div>
     <div id="prepBox" role="dialog" aria-modal="true" aria-labelledby="prepTitle"><div class="panel">
       <div class="row"><h3 id="prepTitle">Getting the traffic ready</h3><button id="prepClose" class="ghost" type="button" aria-label="Hide">Hide</button></div>
@@ -154,6 +161,8 @@ document.querySelectorAll(".lvl button").forEach(b=>b.addEventListener("click",(
 $("prepClose").addEventListener("click",()=>{prepHidden=true;prepShown=false;$("prepBox").style.display="none";});
 async function pollTraffic(){try{const r=await fetch("/api/traffic");const t=await r.json();const st=t.status||{};
   document.querySelectorAll(".lvl button").forEach(b=>{const on=b.dataset.l===st.level;b.classList.toggle("ghost",!on);});
+  if($("speedMsg")&&st.speedTest)$("speedMsg").textContent=st.speedTest;
+  if($("gateWarn")){$("gateWarn").textContent=st.gateData||"";$("gateWarn").hidden=!st.gateData;}
   if($("tOnOff"))$("tOnOff").textContent=st.onOff?("Traffic "+st.onOff+(st.level==="off"&&st.chosenLevel?` (level when on: ${st.chosenLevel==="real"?"Real world":st.chosenLevel})`:"")):"";
   let a="";
   if(st.airport){a=`At ${esc(st.airport)}${st.airportName?" ("+esc(st.airportName)+")":""}: landing ${esc(st.landing||"?")}${st.approach?" ("+esc(st.approach)+")":""}${st.atis?" · "+esc(st.atis):""}, departing ${esc(st.departing||"?")}. ${esc(st.layout||"")}. ${st.parked} parked.`;}
@@ -201,6 +210,35 @@ async function pollTraffic(){try{const r=await fetch("/api/traffic");const t=awa
   } else if(!pr) prepWanted=false;
   $("tList").innerHTML=(st.flights||[]).map(f=>`<dt>${esc(f.callsign)} · ${esc(f.type)} · ${f.kind==="departure"?"to":"from"} ${esc(f.other||"?")}</dt><dd>${esc(f.phase)}${f.runway?" · runway "+esc(f.runway):""}${f.gate?" · "+esc(f.gate):""}${f.route?" · "+esc(f.route):""} · ${f.gs} kt${f.ground?"":" · "+f.alt.toLocaleString()+" ft"}</dd>`).join("");}catch(e){}}
 setInterval(pollTraffic,1000);
+// The user's gates (user, 14 Dec): filled with LAIA's suggestion, changeable from the airport's stands.
+function fillGate(sel, g, apt, whyEl, aptEl){
+  aptEl.textContent = apt ? "(" + apt + ")" : "";
+  const cur = sel.value;
+  sel.innerHTML = "";
+  const o0 = document.createElement("option"); o0.value = ""; o0.textContent = g.suggested ? "LAIA's suggestion: " + g.suggested : "No suggestion"; sel.appendChild(o0);
+  for (const label of g.options) { const o = document.createElement("option"); o.value = label; o.textContent = label; sel.appendChild(o); }
+  sel.value = g.mine ? g.chosen : "";
+  whyEl.textContent = g.mine ? " your choice" : (g.suggested ? " — " + g.why : " — " + g.why);
+}
+async function loadGates(){
+  try {
+    const r = await fetch("/api/usergates", { cache: "no-store" }); const d = await r.json();
+    if (!d.ok) { $("gates").hidden = true; return; }
+    $("gates").hidden = false;
+    if (document.activeElement !== $("gDep") && document.activeElement !== $("gArr")) {
+      fillGate($("gDep"), d.dep, d.origin, $("gDepWhy"), $("gDepApt"));
+      fillGate($("gArr"), d.arr, d.destination, $("gArrWhy"), $("gArrApt"));
+    }
+  } catch {}
+}
+async function saveGates(){
+  try { await fetch("/api/usergates", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dep: $("gDep").value, arr: $("gArr").value }) }); } catch {}
+  loadGates();
+}
+$("gDep").addEventListener("change", saveGates);
+$("gArr").addEventListener("change", saveGates);
+loadGates(); setInterval(loadGates, 30000);
+$("speedBtn").addEventListener("click",async()=>{try{const r=await fetch("/api/speedtest",{method:"POST"});$("speedMsg").textContent=(await r.json()).message;}catch{$("speedMsg").textContent="Failed";}});
 $("reload").addEventListener("click",async()=>{$("planStatus").textContent="Loading…";try{const r=await fetch("/api/simbrief/reload",{method:"POST"});$("planStatus").textContent=(await r.json()).status;}catch(e){$("planStatus").textContent="Failed";}});
 poll();setInterval(poll,2000);
 </script>

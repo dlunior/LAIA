@@ -1023,14 +1023,14 @@ public sealed partial class TrafficWorld
     /// </summary>
     private string _pendSig = ""; private double _pendSince;
     private bool _userWasAirborne, _userLandedHere;
+    /// <summary>On the ground on the way out to depart: not landed here this flight (taxiing in is an arrival's).</summary>
+    internal bool UserDeparting => UserOnGround && !_userLandedHere;
 
     private void DepartureQueue(V2 u, List<Notice> list)
     {
         if (UserArr is { Done: false }) return;
         // Only where the user departs from (21 Nov, KATL: "Number 2 for departure, runway 08R" while taxiing in after
         // landing): the plan's origin, or with no plan an airport the user hasn't just landed at.
-        if (!UserOnGround) _userWasAirborne = true;
-        else if (_userWasAirborne && u.Length < 6000) _userLandedHere = true;
         if (_userLandedHere) return;
         if (UserOrigin is { Length: > 0 } org && !org.Equals(Apt.Icao, StringComparison.OrdinalIgnoreCase)) return;
         var deps = Flights.Where(o => o.Kind == "departure" && !o.Done && o.OnGround && o.Rwy is not null
@@ -1106,11 +1106,144 @@ public sealed partial class TrafficWorld
         return pick;
     }
 
+    // ------------------------------------------------------------------ the user's gates and expected taxi routes
+
+    /// <summary>The user's gates (control page, user, 14 Dec: "put it near the import SimBrief area, departing and arriving
+    /// gate"): the stand labels at the origin and destination.</summary>
+    public string? UserDepGate { get; set; }
+    public string? UserArrGate { get; set; }
+    internal AirportModel.ParkingSpot? SpotLabelled(string? label) =>
+        string.IsNullOrWhiteSpace(label) ? null : Apt.Spots.FirstOrDefault(x => string.Equals(x.Label, label.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The user's arrival gate here, kept free of LAIA's aircraft (null when this isn't the destination).</summary>
+    internal AirportModel.ParkingSpot? ProtectedSpot =>
+        _userGateReleased || UserDestination is not { Length: > 0 } d || !d.Equals(Apt.Icao, StringComparison.OrdinalIgnoreCase) ? null : SpotLabelled(UserArrGate);
+    private bool _userGateReleased;
+    private readonly HashSet<string> _gateClearedLogged = new();
+
+    /// <summary>
+    /// The protected gate kept clear: an aircraft of LAIA's parked there that won't have pushed back before the user gets
+    /// here goes — while the user is still beyond drawing range (60 nm), so nothing vanishes in view. Released once the
+    /// user has stopped at it (or another gate is chosen).
+    /// </summary>
+    private void KeepUserGateClear()
+    {
+        if (ProtectedSpot is not { } ps) return;
+        if (UserOnGround && UserPos is { } up && (up - ps.P).Length < ps.RadiusM + 15 && UserGs < 1) { _userGateReleased = true; Log($"{UserCallsign} (you): at your gate {ps.Label} — released"); return; }
+        var far = UserPos is not { } u || u.Length > 60 * Geo2.MPerNm;
+        var eta = UserArr is { } ua && !double.IsNaN(ua.EtaSec) ? ua.EtaSec : double.PositiveInfinity;
+        foreach (var f in Flights)
+        {
+            if (f.Done || f.Spot is not { } sp || (sp != ps && !sp.Overlaps.Contains(ps) && !ps.Overlaps.Contains(sp))) continue;
+            if (f.Kind == "arrival")
+            {
+                // Still to come: another stand.
+                if (FindGate(f.P, f.Airline, f.Brand, f.Callsign) is { } other) { if (_gateClearedLogged.Add(f.Callsign + sp.Label)) Log($"{f.Callsign}: gate {other.Label} instead of {sp.Label} — {sp.Label} is your arrival gate"); f.Spot = other; }
+                continue;
+            }
+            var leavesInTime = f.Kind == "departure" && (f.Phase is not ("boarding" or "parked") || (!double.IsNaN(f.PushAt) && f.PushAt - Time < eta - 300));
+            if (leavesInTime || !far) continue;
+            f.Done = true;
+            if (_gateClearedLogged.Add(f.Callsign + sp.Label)) Log($"{f.Callsign}: taken off {sp.Label} — it's your arrival gate (it wouldn't have left before you get here)");
+        }
+    }
+
+    /// <summary>For the map: the user's expected taxi route (points) and its words.</summary>
+    public (List<double[]> pts, string text)? UserTaxi { get; private set; }
+    private double _userTaxiAt = -99;
+    private string _userTaxiFor = "";
+
+    /// <summary>The taxiways and runway crossings along a ground route, as said: "SC, M, cross 27L at SC, A".</summary>
+    private string RouteWords(List<int> route)
+    {
+        var words = new List<string>();
+        string? last = null;
+        var crossed = new HashSet<int>();
+        for (var i = 0; i + 1 < route.Count; i++)
+        {
+            var a = route[i]; var b = route[i + 1];
+            var e = Apt.Adj[a].FirstOrDefault(x => x.B == b);
+            var mid = (Apt.Nodes[a] + Apt.Nodes[b]) * 0.5;
+            var rw = Apt.Ends.FirstOrDefault(x => x.Contains(mid, 3));
+            if (rw is not null && e?.Type != 2)
+            {
+                if (crossed.Add(rw.Runway)) words.Add($"cross {Apt.Ends.Where(x => x.Runway == rw.Runway).Select(x => x.Ident).OrderBy(x => x).First()}{(last is { Length: > 0 } ? " at " + last : "")}");
+                continue;
+            }
+            var name = e?.Name ?? "";
+            if (name.Length == 0 || name == last) continue;
+            words.Add(name); last = name;
+        }
+        return string.Join(", ", words);
+    }
+
+    /// <summary>
+    /// Expected taxi routes (user, 14 Dec: "since we have ADS-B data, would it make it easier if LAIA gave the user taxi
+    /// instructions so it knows what to expect?"): the way LAIA's own aircraft would go — over the stretches and in the
+    /// directions real traffic uses — worded "expect" (notices only in smart traffic mode). Arriving: drawn on the map
+    /// from landing, said once as the user slows on the rollout ("Expect gate E12 via SC, M, cross 27L at SC"); departing:
+    /// to the departure runway from the gate, said once when ready to push. Worked out again from where the user is if
+    /// they go another way.
+    /// </summary>
+    private void ExpectedTaxi(V2 u, List<Notice> list)
+    {
+        if (!UserOnGround) { UserTaxi = null; return; }
+        var arriving = _userLandedHere;
+        int to; string head, key;
+        if (arriving)
+        {
+            if (ProtectedSpot is not { } g && SpotLabelled(UserArrGate) is not { } g2) { UserTaxi = null; return; }
+            var gate = ProtectedSpot ?? SpotLabelled(UserArrGate)!;
+            if ((u - gate.P).Length < gate.RadiusM + 20) { UserTaxi = null; return; }
+            to = gate.Access; head = $"Expect gate {gate.Label}"; key = "arr" + gate.Label;
+        }
+        else
+        {
+            if (UserOrigin is { Length: > 0 } org && !org.Equals(Apt.Icao, StringComparison.OrdinalIgnoreCase)) { UserTaxi = null; return; }
+            if (UserDepartureRunway(u) is not { } dr) { UserTaxi = null; return; }
+            to = PickRunwayEntry(dr, out _, u); head = $"Expect runway {dr.Ident}"; key = "dep" + dr.Ident;
+        }
+        if (to < 0) { UserTaxi = null; return; }
+        // Off the route by more than 60 m (another way), or every 30 s: worked out again from where the user is.
+        var off = UserTaxi is { } ut && ut.pts.Count > 1 ? ut.pts.Select(q => (Apt.Map.ToXY(q[0], q[1]) - u).Length).Min() : double.MaxValue;
+        if (key == _userTaxiFor && Time - _userTaxiAt < 30 && off < 60) { AddTaxiNotice(arriving, list); return; }
+        _userTaxiAt = Time;
+        var fwd = V2.FromBearing(UserTrack);
+        var from = Apt.NearestNode(UserGs > 5 ? u + fwd * Math.Min(250, UserGs * 0.5144 * 15) : u, offRunway: true);
+        if (from < 0) return;
+        var me = new Flight { Id = "user", Callsign = UserCallsign, Airline = "", Type = UserType.Length > 0 ? UserType : "A320", Kind = arriving ? "arrival" : "departure", P = Perf.For(UserType.Length > 0 ? UserType : "A320"), Pos = u };
+        var route = Apt.Route(from, to, arriving ? ActiveRunways() : null, null, TaxiCost(me));
+        if (route is null || route.Count < 2) { UserTaxi = null; return; }
+        var words = RouteWords(route);
+        var text = $"{head}{(words.Length > 0 ? " via " + words : "")}{(_flow?.KnowsLines == true ? " (the way real traffic goes)" : "")}";
+        var pts = new List<double[]> { Apt.Map.ToLatLon(u) is var p0 ? new[] { p0.lat, p0.lon } : new double[2] };
+        pts.AddRange(route.Select(n => Apt.Map.ToLatLon(Apt.Nodes[n])).Select(q => new[] { Math.Round(q.lat, 6), Math.Round(q.lon, 6) }));
+        var changed = key != _userTaxiFor || UserTaxi?.text != text;
+        UserTaxi = (pts, text);
+        if (changed) { Log($"{UserCallsign} (you): {text}"); _taxiSaidAt = -999; }
+        _userTaxiFor = key;
+        AddTaxiNotice(arriving, list);
+    }
+    private double _taxiSaidAt = -999;
+
+    /// <summary>Said once: arriving, as the user slows on the rollout (below 60 kt); departing, while still at the gate.</summary>
+    private void AddTaxiNotice(bool arriving, List<Notice> list)
+    {
+        if (UserTaxi is not { } t) return;
+        var due = arriving ? UserGs < 60 : UserGs <= 3;
+        if (!due) return;
+        if (_taxiSaidAt < 0) _taxiSaidAt = Time;
+        if (Time - _taxiSaidAt < 60) list.Add(new Notice("taxi-expect", t.text, false));
+    }
+
     /// <summary>The notices that matter now (rebuilt every step, shown while true).</summary>
     private void UpdateNotices()
     {
         var list = new List<Notice>();
         if (UserPos is not { } u) { Notices = list; return; }
+        // Landed here this flight: from then on the user is an arrival taxiing in (crossing and exit notices, no take-off ones).
+        if (!UserOnGround) _userWasAirborne = true;
+        else if (_userWasAirborne && u.Length < 6000) _userLandedHere = true;
         // A runway change, for 10 minutes (plan, Phase 4: notes with lead time): which way the airport is turning and
         // where that leaves the user — after the change (their new runway and approach) or before it (keeping theirs).
         if (_changeNote is { } cn && Time - cn.at < 600 && (u.Length < 80 * Geo2.MPerNm || UserArr is not null))
@@ -1140,6 +1273,8 @@ public sealed partial class TrafficWorld
                     (sq.AheadWhere is null ? "" : $" — {sq.AheadCallsign} is at your {sq.AheadWhere}") +
                     (sq.SpeedAdvice is null ? "" : $". {char.ToUpper(sq.SpeedAdvice[0])}{sq.SpeedAdvice[1..]}"), sq.Replanned));
             }
+            // Catching traffic on the same arrival, whatever its runway (user, 14 Dec, TIST–KATL).
+            if (StreamAdvice is { } adv && Time < adv.until) list.Add(new Notice("stream", adv.text, false));
             // Merging traffic close by that isn't the one the user follows: one traffic call, shown a minute, never repeated.
             foreach (var m in _closeMerging)
             {
@@ -1169,8 +1304,16 @@ public sealed partial class TrafficWorld
             {
                 if (o.Done || o.Rwy is null) continue;
                 var same = o.Rwy.Runway == r.Runway;
+                // Notices that fit what the user is doing (user, 14 Dec, KATL taxi-in: "don't line up or take off" on his
+                // rollout and at a crossing, "safe to line up and take off" at 27R — departure wording for an arrival).
                 if (o.Kind == "arrival" && !o.OnGround && same && o.Phase is "final" or "approach" or "flare" && (o.ThrS - o.S) / nm < 4)
-                    list.Add(new Notice("final-" + o.Id, $"Traffic on {(o.ThrS - o.S) / nm:0.0} nm final for {o.Rwy.Ident}: {o.Callsign} ({o.Type}) — don't line up or take off", true));
+                {
+                    if (!UserDeparting)
+                    {
+                        if (onIt) list.Add(new Notice("final-" + o.Id, $"{o.Callsign} ({o.Type}) on {(o.ThrS - o.S) / nm:0.0} nm final for {o.Rwy.Ident} behind you — vacate the runway when able", true));
+                    }
+                    else list.Add(new Notice("final-" + o.Id, $"Traffic on {(o.ThrS - o.S) / nm:0.0} nm final for {o.Rwy.Ident}: {o.Callsign} ({o.Type}) — don't line up or take off", true));
+                }
                 else if (o.OnGround && same && o.Phase is "landing roll" or "takeoff roll" or "lined up" && UserGs > 5)   // stopped at it: UserRunway says what to do
                     list.Add(new Notice("rwy-" + o.Id, $"Traffic {(o.Phase == "lined up" ? "lined up" : "rolling")} on {o.Rwy.Ident}: {o.Callsign} ({o.Type})", true));
             }
@@ -1201,9 +1344,12 @@ public sealed partial class TrafficWorld
                 if (UserGs <= 3 && !_userLandedHere && (along < r.LengthM / 3 || along > r.LengthM * 2 / 3)) continue;
                 var busy = Flights.FirstOrDefault(o => !o.Done && o.Rwy?.Runway == r.Runway && RunwayTrafficNotPast(o, u));
                 if (busy is not null)
-                    list.Add(new Notice("hs-" + r.Runway, $"Hold short of {r.Ident}{RunwayPair(r)}{(TaxiwayAt(u, UserTrack) is { } onTw ? $" on {onTw}" : "")}: {busy.Callsign} ({busy.Type}) {(busy.Kind == "arrival" && !busy.OnGround ? "landing" : busy.Phase == "lined up" ? "lined up to depart" : busy.Phase == "takeoff roll" ? "departing" : busy.Kind == "departure" && !busy.OnGround ? "taking off" : "on the runway")}", true));
+                    list.Add(new Notice("hs-" + r.Runway, $"Hold short of {r.Ident}{RunwayPair(r)}{(TaxiwayAt(u, UserTrack) is { } onTw ? $" on {onTw}" : "")}: {busy.Callsign} ({busy.Type}) {(busy.Kind == "arrival" && !busy.OnGround ? $"landing ({(busy.ThrS - busy.S) / nm:0.0} nm final)" : busy.Phase == "lined up" ? "lined up to depart" : busy.Phase == "takeoff roll" ? "departing" : busy.Kind == "departure" && !busy.OnGround ? "taking off" : "on the runway")}", true));
+                else if (!UserDeparting && UserGs <= 3)
+                    list.Add(new Notice("hs-" + r.Runway, $"{r.Ident}{RunwayPair(r)} clear — cross when ready", false, true));
             }
         }
+        try { ExpectedTaxi(u, list); } catch (Exception ex) { Log($"Expected taxi route failed: {ex.Message}"); UserTaxi = null; }
         if (UserGs > 3) GiveWay(u, list);
         else PushNearby(u, list);
         DepartureQueue(u, list);
@@ -1357,8 +1503,9 @@ public sealed partial class TrafficWorld
             _lastWarn = null;
         }
         if (Time < _clearUntil && warns.Count == 0) list.Add(new Notice("clear-taxi", _clearText, false, true));
-        // The runway: lined up on it, or stopped holding short near its end.
-        if (UserGs > 5) return;
+        // The runway: lined up on it, or stopped holding short near its end — only on the way out to depart (an arrival
+        // taxiing in gets the crossing notices instead).
+        if (UserGs > 5 || !UserDeparting) return;
         foreach (var r in Apt.Ends)
         {
             var along = r.Along(u); var off = Math.Abs(r.Offset(u));

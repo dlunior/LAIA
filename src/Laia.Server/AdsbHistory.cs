@@ -325,6 +325,8 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
                     }
                     var tagged = AirportProfile.TagTypes(prof, a.Icao, legs);
                     log.LogInformation("{icao}: aircraft type known for {n} of {m} learned tracks", a.Icao, tagged, prof.Samples.Count);
+                    var taggedTaxi = AirportProfile.TagTaxi(prof, a.Icao, legs);
+                    log.LogInformation("{icao}: callsign known for {n} of {m} learned ground tracks (real gate use)", a.Icao, taggedTaxi, prof.Taxi.Count);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException) { log.LogInformation("{icao}: aircraft types not added ({msg})", a.Icao, ex.Message); }
                 Directory.CreateDirectory(Dir);
