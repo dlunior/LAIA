@@ -2297,6 +2297,23 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>The traffic level thins the real schedule (the same flights each time).</summary>
+    private List<ScheduleLeg> _deps = new(), _arrs = new();
+    private object? _legsFor; private TrafficLevel _legsLevel;
+    private readonly Dictionary<ScheduleLeg, (double at, NetPos? np)> _npCache = new();
+    private Dictionary<string, List<ScheduleLeg>>? _depsByReg, _depsByCall; private object? _depsIndexFor;
+    /// <summary>This airport's departures of an airframe (by registration) or a flight (by callsign), indexed once.</summary>
+    private List<ScheduleLeg> DepsOf(string key, bool byReg)
+    {
+        if (!ReferenceEquals(_depsIndexFor, _deps))
+        {
+            _depsIndexFor = _deps;
+            _depsByReg = _deps.Where(l => l.Reg.Length > 0).GroupBy(l => l.Reg).ToDictionary(g => g.Key, g => g.ToList());
+            _depsByCall = _deps.GroupBy(l => l.Callsign).ToDictionary(g => g.Key, g => g.ToList());
+        }
+        var d = byReg ? _depsByReg! : _depsByCall!;
+        return d.TryGetValue(key, out var v) ? v : new List<ScheduleLeg>();
+    }
+
     private bool Keep(ScheduleLeg l) => KeepAirframe(l.Reg.Length > 0 ? l.Reg : l.Callsign);
 
     private bool KeepAirframe(string key) => KeepAtLevel(Level, key);
@@ -2601,8 +2618,18 @@ public sealed partial class TrafficWorld
                 Log($"{me}: traffic level now {Level}: {gone} aircraft the new level leaves out removed; the gates and arrivals refilled for it");
             }
         }
-        var deps = legs.Where(l => l.Dep == me && Keep(l)).ToList();
-        var arrs = legs.Where(l => l.Arr == me && Keep(l)).ToList();
+        // This airport's flights picked out of the schedule once per schedule and level, not four times a second (user,
+        // 15 Dec, NAS Peak at KLAX: "schedule" took 97 ms of the slow updates — the whole week re-read every update).
+        if (!ReferenceEquals(_legsFor, legs) || _legsLevel != Level)
+        {
+            _legsFor = legs; _legsLevel = Level;
+            _deps = legs.Where(l => l.Dep == me && Keep(l)).ToList();
+            _arrs = legs.Where(l => l.Arr == me && Keep(l)).ToList();
+        }
+        var deps = _deps; var arrs = _arrs;
+        // The airframes here now, once per update (was a search of every aircraft for each scheduled flight).
+        var regsHere = new HashSet<string>(Flights.Where(f => !f.Done && f.Reg.Length > 0).Select(f => f.Reg));
+        var parkedCalls = new HashSet<string>(Flights.Where(f => !f.Done && f.Kind == "parked").Select(f => f.Callsign));
         if (!_schedStarted)
         {
             _schedStarted = true;
@@ -2666,11 +2693,11 @@ public sealed partial class TrafficWorld
             var u = Until(l.DepMin);
             if (u <= 3 || u > GateBeforeMin) continue;
             if (_done.Contains(Key(l, 'D')) || CallsignBusy(l.Callsign) || FlownHere(l.Callsign, 'D') || IsUsersFlight(l.Callsign, l.Dep, l.Arr)) continue;
-            if (l.Reg.Length > 0 && Flights.Any(f => !f.Done && f.Reg == l.Reg)) continue;   // still flying in, or already there
-            if (l.Reg.Length == 0 && Flights.Any(f => !f.Done && f.Kind == "parked" && f.Callsign == l.Callsign)) continue;
+            if (l.Reg.Length > 0 && regsHere.Contains(l.Reg)) continue;   // still flying in, or already there
+            if (l.Reg.Length == 0 && parkedCalls.Contains(l.Callsign)) continue;
             var gate = FindGate(Perf.For(l.Type), l.Operator, l.Airline, l.Callsign);
             if (gate is null) continue;
-            try { var pf = SpawnParked(gate, l); pf.Callsign = l.Callsign; } catch (Exception ex) { Log($"Couldn't park {l.Callsign}: {ex.Message}"); }
+            try { var pf = SpawnParked(gate, l); pf.Callsign = l.Callsign; if (pf.Reg.Length > 0) regsHere.Add(pf.Reg); parkedCalls.Add(pf.Callsign); } catch (Exception ex) { Log($"Couldn't park {l.Callsign}: {ex.Message}"); }
         }
         foreach (var f in Flights)
         {
@@ -2679,8 +2706,7 @@ public sealed partial class TrafficWorld
             // Parked for the night (landed after 23:00 local, user 24 Nov: "after 11PM local time of the airport change
             // arriving aircraft to not despawn"): it stays for its next flight; with none in the next 12 hours, until 06:00.
             var within = f.Overnight ? 720 : GateBeforeMin;
-            var next = deps.Any(l => !_done.Contains(Key(l, 'D')) && Until(l.DepMin) is var ud && ud > -15 && ud <= within
-                && (f.Reg.Length > 0 ? l.Reg == f.Reg : l.Callsign == f.Callsign));
+            var next = (f.Reg.Length > 0 ? DepsOf(f.Reg, true) : DepsOf(f.Callsign, false)).Any(l => !_done.Contains(Key(l, 'D')) && Until(l.DepMin) is var ud && ud > -15 && ud <= within);
             if (next || (f.Overnight && NightNow)) continue;
             f.Done = true; _gateGone++;
         }
@@ -2717,8 +2743,17 @@ public sealed partial class TrafficWorld
         var npAt = new Dictionary<ScheduleLeg, NetPos?>();
         _takeOverSw.Restart();
         double UntilArr(ScheduleLeg l) => Until(l.ArrMin) + (MeterOf?.Invoke(l) ?? 0);   // later by its metering
+        // Where each is on its way, worked out every 5 s, not every update (it moves less than half a mile in that).
+        if (_npCache.Count > 3000) _npCache.Clear();
         var arrOrder = arrs.Where(l => UntilArr(l) is var u0 && u0 <= 100 && u0 >= 1)
-            .Select(l => { var np0 = NetworkPosition(l); npAt[l] = np0; return (l, d: np0 is null ? double.MaxValue : Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np0.Lat, np0.Lon)); })
+            .Select(l =>
+            {
+                NetPos? np0;
+                if (_npCache.TryGetValue(l, out var c) && Time - c.at < 5) np0 = c.np;
+                else { np0 = NetworkPosition(l); _npCache[l] = (Time, np0); }
+                npAt[l] = np0;
+                return (l, d: np0 is null ? double.MaxValue : Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np0.Lat, np0.Lon));
+            })
             .OrderBy(x => x.d).Select(x => x.l).ToList();
         NetPos? NetPosOf(ScheduleLeg l) => npAt.TryGetValue(l, out var v) ? v : NetworkPosition(l);
         foreach (var l in arrOrder)
