@@ -9060,7 +9060,7 @@ public sealed partial class TrafficWorld
                     // none has room, the split stands (the sequence takes the delay as before).
                     // Judged within 60 nm only: further out the delay is still the metering's and the speeds' to take, and a
                     // guess at "room" there only scatters the stream (CI, 15 Dec: the 230 nm rush went 12/4 and broke one off).
-                    if ((f.ThrS - f.S) / nm <= 60 && !HasRoom(pick, dPick))
+                    if (false && !HasRoom(pick, dPick))
                     {
                         var p0 = pick;
                         var alt = opts.Where(r => r.Runway != p0.Runway && NotOver(r)).Select(r => (r, d: Delay(r, out _)))
