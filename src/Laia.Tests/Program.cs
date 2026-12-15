@@ -3438,10 +3438,20 @@ Console.WriteLine("== En-route separation of the whole-sky flights (RVSM: 1,000 
         var sep = new EnRouteSeparation(); var legs = new List<Laia.Server.TrafficCore.NetLeg> { a1, b1 };
         double worstSpd = 0, worstVs = 0; var spdN = 0;
         var last = new Dictionary<string, (double lat, double lon, double alt, double vs, bool held)>();
+        var prevRate = new Dictionary<string, double>();
         double nextUpd = 600;
         for (var c = 600.0; c < 860; c += 0.25 / 60)
         {
-            if (c >= nextUpd) { sep.Update(c, 40, -95, legs, new List<EnRouteSeparation.Obstacle>()); nextUpd += 2.0 / 60; }
+            if (c >= nextUpd)
+            {
+                sep.Update(c, 40, -95, legs, new List<EnRouteSeparation.Obstacle>()); nextUpd += 2.0 / 60;
+                foreach (var l in legs)
+                {
+                    var r = sep.Rate(l);
+                    if (r is { } rn && prevRate.TryGetValue(l.Id, out var rp)) worstVs = Math.Max(worstVs, Math.Abs(rn - rp) / 2);
+                    if (r is { } rk) prevRate[l.Id] = rk; else prevRate.Remove(l.Id);
+                }
+            }
             foreach (var l in legs)
             {
                 if (NetworkModel.At(l, c) is not { GsKt: > 60 } q) { last.Remove(l.Id); continue; }
@@ -3452,7 +3462,6 @@ Console.WriteLine("== En-route separation of the whole-sky flights (RVSM: 1,000 
                     var said = q.GsKt + l.SpdKt;
                     if (l.SpdKt != 0) spdN++;
                     worstSpd = Math.Max(worstSpd, Math.Abs(implied - said) / said);
-                    if (sep.Rate(l) is not null && pv.held) worstVs = Math.Max(worstVs, Math.Abs(vs - pv.vs) / 0.25);
                 }
                 last[l.Id] = (q.Lat, q.Lon, alt, vs, sep.Rate(l) is not null);
             }
