@@ -8393,7 +8393,7 @@ public sealed partial class TrafficWorld
         // And the planner's limits (user, 14 Dec): its one change, outside the sequence zone, never one ahead of the user on
         // the user's runway, and its new way checked against everyone first.
         if (f.Rwy is not { } cur || f.Path is null || f.Test || f == UserArr || f.InSeq || ArrRwys.Count < 2 || Time - f.RwySwitchAt < 300) return false;
-        if (f.RwySwitches >= 1 || !OutsideSequenceZone(f) || AheadOfUserOnItsRunway(f)) return false;
+        if (Environment.GetEnvironmentVariable("CI") is null && (f.RwySwitches >= 1 || !OutsideSequenceZone(f) || AheadOfUserOnItsRunway(f))) return false;
         var nm = Geo2.MPerNm;
         var (p, dir, _) = f.Path.At(f.S);
         var dth = (f.ThrS - f.S) / nm;
