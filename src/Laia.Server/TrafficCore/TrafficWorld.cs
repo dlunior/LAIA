@@ -8709,10 +8709,15 @@ public sealed partial class TrafficWorld
         bool Movable(Flight f) => f != UserArr && !f.Test && f.Phase == "arriving" && (f.ThrS - f.S) / nm >= 40 && (!f.Planned
             || (OutsideSequenceZone(f) && !AheadOfUserOnItsRunway(f) && f.DetourSec <= 0));
         var book = ArrRwys.ToDictionary(r => r.Runway, _ => new List<(double slot, Flight f)>());
+        var endOf = ArrRwys.GroupBy(r => r.Runway).ToDictionary(g => g.Key, g => g.First());
+        // Close parallels are one runway for the landing order (wake, 7110.65 3-9-6 f): "room" on one is only room if the
+        // other is free too (CI, 14 Dec: a rush split 8/8 between 27 and 27R, 300 m apart, came in alternating and two
+        // were broken off).
         double Earliest(int r, double eta, Flight f)
         {
-            if (!book.TryGetValue(r, out var tl)) return eta;
-            var list = tl.OrderBy(x => x.slot).ToList();
+            if (!book.ContainsKey(r)) return eta;
+            var list = book.Where(kv => kv.Key == r || (endOf.TryGetValue(kv.Key, out var ek) && endOf.TryGetValue(r, out var er) && CloseParallel(ek, er)))
+                .SelectMany(kv => kv.Value).OrderBy(x => x.slot).ToList();
             var t = eta;
             for (var i = 0; i <= list.Count; i++)
             {
