@@ -401,6 +401,57 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         }
     }
 
+    // ------------------------------------------------------------------ smoothness of what's drawn
+
+    private readonly Dictionary<string, (long t, double lat, double lon, double alt, double vs, double gs)> _smLast = new();
+    private readonly Dictionary<string, int> _smBad = new();
+    private int _smChecked;
+    private double _smAt = Environment.TickCount64 / 1000.0;
+
+    /// <summary>
+    /// Every airborne aircraft drawn for the user, update to update: where it moved against the speed it says it flies,
+    /// and how its climb or descent changed. A jump (moving 25% and 60 kt off its speed, its vertical speed changing more
+    /// than 1,500 ft/min in a second, or its height moving 2,500 ft/min off its own vertical speed) is counted; once a
+    /// minute the count is logged, with the aircraft that jumped most (user, 14 Dec: "anything near the user has to be
+    /// smooth" — measured on every flight).
+    /// </summary>
+    private void CheckSmooth(List<TrafficAircraft> list)
+    {
+        var seen = new HashSet<string>();
+        foreach (var a in list)
+        {
+            if (a.OnGround) continue;
+            seen.Add(a.Id);
+            if (_smLast.TryGetValue(a.Id, out var p))
+            {
+                var dt = (a.TimeMs - p.t) / 1000.0;
+                if (dt > 0.1 && dt < 2)
+                {
+                    _smChecked++;
+                    var implied = Geo2.DistanceNm(p.lat, p.lon, a.Lat, a.Lon) / (dt / 3600);
+                    var expect = (p.gs + a.GroundSpeed) / 2;
+                    var vsChange = Math.Abs(a.VerticalSpeed - p.vs) / dt;
+                    var altRate = (a.AltFt - p.alt) / (dt / 60);
+                    if (Math.Abs(implied - expect) > Math.Max(60, 0.25 * expect) || vsChange > 1500 || Math.Abs(altRate - (p.vs + a.VerticalSpeed) / 2) > 2500)
+                        _smBad[a.Callsign] = _smBad.GetValueOrDefault(a.Callsign) + 1;
+                }
+            }
+            _smLast[a.Id] = (a.TimeMs, a.Lat, a.Lon, a.AltFt, a.VerticalSpeed, a.GroundSpeed);
+        }
+        foreach (var k in _smLast.Keys.Where(k => !seen.Contains(k)).ToList()) _smLast.Remove(k);
+        var now = Environment.TickCount64 / 1000.0;
+        if (now - _smAt < 60) return;
+        _smAt = now;
+        if (_smChecked > 0)
+        {
+            var bad = _smBad.Values.Sum();
+            var worst = string.Join(", ", _smBad.OrderByDescending(x => x.Value).Take(5).Select(x => $"{x.Key} {x.Value}"));
+            log.LogInformation("Smoothness of the aircraft drawn for you, last minute: {n:N0} moves checked, {bad} jumps in speed or height{w}",
+                _smChecked, bad, bad > 0 ? $" — most: {worst}" : "");
+        }
+        _smChecked = 0; _smBad.Clear();
+    }
+
     /// <summary>Most aircraft drawn in the sim at once (MSFS slows down with many AI objects).</summary>
     /// <summary>Real world and Peak allow more, as there's more traffic close by worth seeing.</summary>
     private int MaxDrawn => Level >= TrafficLevel.RealWorld ? 80 : 50;
@@ -1452,8 +1503,11 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             {
                 // The contiguous part below FL200 next to the runway: the end of an arrival, the start of a departure.
                 var res = new List<double[]>();
-                if (arrival) { for (var i = pts.Count - 1; i >= 0 && (pts[i].Length < 3 || pts[i][2] < 20000); i--) res.Add(pts[i]); res.Reverse(); }
-                else for (var i = 0; i < pts.Count && (pts[i].Length < 3 || pts[i][2] < 20000); i++) res.Add(pts[i]);
+                // Never across a jump of more than 3 nm between two points (user, 14 Dec: long straight lines on the map —
+                // another visit of the same aircraft joined on; profiles learned before version 17 still hold them).
+                static bool Jump(double[] a, double[] b) => Geo2.DistanceNm(a[0], a[1], b[0], b[1]) > 3;
+                if (arrival) { for (var i = pts.Count - 1; i >= 0 && (pts[i].Length < 3 || pts[i][2] < 20000) && (i == pts.Count - 1 || !Jump(pts[i], pts[i + 1])); i--) res.Add(pts[i]); res.Reverse(); }
+                else for (var i = 0; i < pts.Count && (pts[i].Length < 3 || pts[i][2] < 20000) && (i == 0 || !Jump(pts[i - 1], pts[i])); i++) res.Add(pts[i]);
                 return res;
             }
             foreach (var t in p.Samples)
@@ -2148,7 +2202,9 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     {
         w.Automatic = false;
         var nm = Geo2.MPerNm;
-        var gone = w.Flights.RemoveAll(f => !f.OnGround && f != w.UserArr
+        // Except those in your drawing range: they finish here, flown smoothly, and go to the whole sky once out of it
+        // (user, 14 Dec: "anything near the user has to be smooth").
+        var gone = w.Flights.RemoveAll(f => !f.OnGround && f != w.UserArr && !w.NearUser(f)
             && (f.Kind == "arrival" && f.Pos.Length > 40 * nm || f.Kind == "departure" && f.Pos.Length > 20 * nm));
         if (gone > 0) log.LogInformation("{icao}: {n} aircraft far from it handed back to the whole sky (you've left)", w.Apt.Icao, gone);
         if (!_retiring.Contains(w)) _retiring.Add(w);
@@ -2336,6 +2392,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     }
                     try { SelfTestStep(); } catch (Exception ex) { log.LogInformation("Self-test stopped: {msg}", ex.Message); _shadow = null; _shadowDoneFor = _shadowKey; }
                     try { _snap = BuildSnapshot(); _snapAt = DateTime.UtcNow; } catch { _snap = null; }
+                    try { if (_snap is { } sn && live) CheckSmooth(sn); } catch { }
                     Part("positions for LAIA Sim");
                     _stampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 }

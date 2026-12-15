@@ -104,12 +104,14 @@ public sealed class EnRouteSeparation
         // Speed changes given last time: minutes gained or lost against the schedule since then.
         foreach (var l in legs)
         {
-            if (!_spdAt.ContainsKey(l.Id) && !_st.ContainsKey(l.Id)) l.SpdKt = 0;   // new to this set: no speed change carried in
-            var last = _spdAt.TryGetValue(l.Id, out var la) ? la : clock;
+            if (!_spdAt.ContainsKey(l.Id) && !_st.ContainsKey(l.Id)) { l.SepLagMin += NetworkModel.SepExtra(l, clock); l.SepLagAt = clock; l.SpdKt = 0; }   // new to this set: no speed change carried in (what it gained or lost kept, so it doesn't jump)
             _spdAt[l.Id] = clock;
-            var dt = clock - last;
-            if (l.SpdKt != 0 && dt > 0 && dt < 5 && NetworkModel.At(l, clock) is { GsKt: > 60 } q)
-                l.SepLagMin += -l.SpdKt / q.GsKt * dt;
+            // The time gained or lost since last counted, exactly as it was drawn in between (NetworkModel.SepExtra), so
+            // nothing moves when it's counted in.
+            var ex = NetworkModel.SepExtra(l, clock);
+            l.SepLagMin += ex;
+            l.SepLagAt = clock;
+            if (NetworkModel.At(l, clock) is { GsKt: > 60 } q) l.SepGsKt = q.GsKt;
         }
         if (prune) foreach (var k in _spdAt.Keys.Where(k => !live.Contains(k)).ToList()) _spdAt.Remove(k);
         var map = new LocalMap(lat0, lon0);
@@ -376,8 +378,12 @@ public sealed class EnRouteSeparation
             }
             var shown = s.AltAt(clock);
             var maxR = Math.Max(2000, Math.Abs(baseRate[i]) + 500);
-            // Toward the target within the next 2 s (×30 per minute), following its own climb or descent when not held.
-            var rate = Math.Clamp((target2 - shown) * 30 + (heldAtLimit ? 0 : baseRate[i]), -maxR, maxR);
+            // Toward the target, easing into a level-off over about half a minute and changing its climb or descent by at
+            // most 500 ft/min each second, as an airliner does (user, 14 Dec, KIAH: levelling off and climbing again in
+            // a snap every 2 s looked "extremely jittery"); following its own climb or descent when not held.
+            var wantRate = Math.Clamp((target2 - shown) * 2 + (heldAtLimit ? 0 : baseRate[i]), -maxR, maxR);
+            var dtS = Math.Clamp((clock - s.At) * 60, 0, 10);
+            var rate = s.Rate + Math.Clamp(wantRate - s.Rate, -500 * dtS, 500 * dtS);
             if (limited && s.Why is null && why is not null)
             {
                 Limits++;

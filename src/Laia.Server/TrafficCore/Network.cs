@@ -43,6 +43,10 @@ public sealed class NetLeg
     /// clock minute, turned VecAngle degrees (+ right) for VecOutMin, then back the same way onto its route.
     /// </summary>
     public double SepLagMin, SpdKt, VecStart = double.NaN, VecOutMin, VecAngle;
+    /// <summary>When the speed change was last counted into SepLagMin (week minute), and the ground speed it was counted
+    /// at: between the separation's updates the change is flown continuously, not caught up in a jump every 2 s (user,
+    /// 14 Dec, KIAH: departures "pausing in the air then slewing ahead").</summary>
+    public double SepLagAt = double.NaN, SepGsKt;
     /// <summary>Minutes its timing is moved to carry on from where an airport's departure really left (NetworkStore.Adopt).</summary>
     public double AdoptMin;
     /// <summary>
@@ -120,7 +124,7 @@ public static class NetworkModel
         if (!double.IsNaN(l.WindKt) && now - l.WindAt <= l.BlockMin + 30) return l.WindKt;
         l.WindAt = now;
         // A new flight on this leg (next week's): no speed change, lag or vector carried over from the last one.
-        l.SepLagMin = 0; l.SpdKt = 0; l.VecStart = double.NaN;
+        l.SepLagMin = 0; l.SpdKt = 0; l.VecStart = double.NaN; l.SepLagAt = double.NaN;
         if (WindAloft is not { } w) { l.WindKt = 0; return 0; }
         var cruise = CruiseFt(l);
         double sum = 0; var n = 0;
@@ -164,6 +168,14 @@ public static class NetworkModel
         "turboprop" => 290, "regional jet" => 420, "large regional" => 440, "757" => 460, "widebody" => 480, "heavy" => 490, _ => 450,
     };
 
+    /// <summary>Minutes of lag from the current speed change since it was last counted (flown smoothly between updates).</summary>
+    public static double SepExtra(NetLeg l, double clock)
+    {
+        if (l.SpdKt == 0 || double.IsNaN(l.SepLagAt) || l.SepGsKt < 60) return 0;
+        var el = clock - l.SepLagAt;
+        return el <= 0 || el > 10080 / 2.0 ? 0 : -l.SpdKt / l.SepGsKt * Math.Min(el, 5);   // at most 5 minutes' worth if nobody counts it in
+    }
+
     /// <summary>The flight's position at this minute of the week, or null if it isn't flying (or taxiing) now.</summary>
     /// <summary>When the flight lands (week minute), without metering.</summary>
     public static double LandingMin(NetLeg l) => l.DepMin + l.BlockMin - Math.Min(6, l.BlockMin * 0.1);
@@ -172,7 +184,7 @@ public static class NetworkModel
     {
         if (!l.Located || l.DistNm < 15) return null;
         var clock = weekMin;
-        weekMin -= l.MeterMin + l.SepLagMin + l.AdoptMin;
+        weekMin -= l.MeterMin + l.SepLagMin + l.AdoptMin + SepExtra(l, clock);
         var block = l.BlockMin;
         if (block < 10) return null;
         var e = ((weekMin - l.DepMin) % 10080 + 10080) % 10080;

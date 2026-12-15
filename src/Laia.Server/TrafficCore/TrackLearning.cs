@@ -29,7 +29,7 @@ public sealed class AirportProfile
     public List<TaxiTrack> Taxi { get; set; } = new();
     /// <summary>What the profile holds: 2 = with taxi tracks; 3 = airline passenger jets only; 4 = three days. Older ones are learned again.</summary>
     public int Version { get; set; }
-    public const int CurrentVersion = 16;  // 16: ground tracks with their callsigns (real gate use); 15: each real track's aircraft type (from the collector's flight records); 14: real departures' first 100 nm with their destinations; 13: heights on the local altimeter (GPS height, else each flight's own altimeter offset from its final), not pressure altitude; 12: arrival flows (by the direction they come from); 11: close parallels told apart (nearest centreline); 10: arrivals counted by the direction they came from; 9: seen only well above the runway (KGPI)
+    public const int CurrentVersion = 17;  // 17: no stretch across a gap of more than 5 minutes (another visit joined on); 16: ground tracks with their callsigns (real gate use); 15: each real track's aircraft type (from the collector's flight records); 14: real departures' first 100 nm with their destinations; 13: heights on the local altimeter (GPS height, else each flight's own altimeter offset from its final), not pressure altitude; 12: arrival flows (by the direction they come from); 11: close parallels told apart (nearest centreline); 10: arrivals counted by the direction they came from; 9: seen only well above the runway (KGPI)
     // 8: thin flows;   // 7: more days when one flow wasn't seen (KATL);   // 5: landings seen only down to a few hundred feet count (KMCI); 6: arrival samples kept (KMCI)
 
     /// <summary>Where a point lies seen from a runway's threshold, measured from the extended final (degrees, -180…180;
@@ -424,9 +424,9 @@ public static class TrackLearner
                     // From 25 minutes before the landing, or from the start of what was kept of the track (only the part near the
                     // airport is kept, usually less than 25 minutes: every such arrival was left out of the samples — KMCI,
                     // 15 Nov: 3 lines on the map; it also starved the real-vectors-off-the-STAR rule).
-                    var from = Back(tr, i, 1500);
-                    Sample("arrival", r.Ident, tr, from < 0 ? 0 : from, i);
-                    var start = xy[from < 0 ? 0 : from];
+                    var from = StretchStart(tr, i, 1500);
+                    Sample("arrival", r.Ident, tr, from, i);
+                    var start = xy[from];
                     if (start.Length > 15 * Nm)
                     {
                         if (!fromBin.TryGetValue(r.Ident, out var fb)) fromBin[r.Ident] = fb = new int[12];
@@ -460,6 +460,7 @@ public static class TrackLearner
                 double flown = 0;
                 for (; k < tr.Count && tr[k].T - tr[i].T < 900; k++)
                 {
+                    if (k > i && tr[k].T - tr[k - 1].T > 300) break;   // a gap: another visit, not this climb-out
                     flown += (xy[k] - path[^1]).Length;
                     path.Add(xy[k]);
                     if (xy[k].Length > 30 * Nm) break;
@@ -592,6 +593,19 @@ public static class TrackLearner
         }
     }
 
+    /// <summary>
+    /// Where the continuous stretch ending at i begins, going back at most this many seconds: never across a gap of more
+    /// than 5 minutes (user, 14 Dec: the real-tracks map at KIAH full of long straight lines — 1,118 of 5,139 learned
+    /// arrivals carried points from the same aircraft's visit 13–14 hours earlier, joined to its arrival by a straight
+    /// line, because a track shorter than 25 minutes was taken "from its start").
+    /// </summary>
+    private static int StretchStart(IReadOnlyList<TrackPoint> tr, int i, double sec)
+    {
+        var j = i;
+        while (j > 0 && tr[j].T - tr[j - 1].T <= 300 && tr[i].T - tr[j - 1].T <= sec) j--;
+        return j;
+    }
+
     /// <summary>The index about this many seconds before i (-1 if the track starts later).</summary>
     private static int Back(IReadOnlyList<TrackPoint> tr, int i, double sec)
     {
@@ -601,8 +615,7 @@ public static class TrackLearner
 
     private static (double join, double icpt, double dw, double bas, bool left, double[] alt, double from)? Arrival(IReadOnlyList<TrackPoint> tr, List<V2> xy, int land, RunwayEnd r, double elevFt)
     {
-        var start = Back(tr, land, 1800);
-        if (start < 0) start = 0;
+        var start = StretchStart(tr, land, 1800);
         // Where it came from: the bearing from the threshold to where it was 40 nm out (or first seen, if closer), from
         // the extended final (+ left of it as the pilot sees it). NaN if first seen within 15 nm.
         var from = double.NaN;
