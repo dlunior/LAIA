@@ -2012,6 +2012,17 @@ public sealed partial class TrafficWorld
                 return Flights.Any(o => o != g && !o.Done && o.Kind == "arrival" && !o.OnGround && o.Rwy?.Runway == plan.rwy.Runway
                     && (o.Phase == "go-around" ? 12.0 : (o.ThrS - o.S) / Geo2.MPerNm) is var od && Math.Abs(od - gd) < need(Math.Max(od, gd)));
             }
+            // On the same STAR or stream, whatever its runway (user, 14 Dec, KLAX: JBU2501 for 24R and AAL2902 for 25L were
+            // taken over in the same second at the same spot on SEAVU2 — each checked only against its own runway — and
+            // flew side by side for 15 minutes in front of him): the 19 Nov gaps (10 nm before the STAR, 7 on it, 5 on the
+            // approach) as a straight line from every arrival on the same stream, the ones taken over this moment included.
+            bool SameStream(Flight g)
+            {
+                var key = StreamKey(g);
+                var gd = (g.ThrS - g.S) / Geo2.MPerNm;
+                return Flights.Any(o => o != g && !o.Done && o.Kind == "arrival" && !o.OnGround && o.Rwy is { } orr && orr.Runway != plan.rwy.Runway
+                    && StreamKey(o) == key && (o.Pos - g.Pos).Length < need(Math.Max(gd, (o.ThrS - o.S) / Geo2.MPerNm)) * Geo2.MPerNm);
+            }
             Foreign? OtherField(Flight g)
             {
                 var gd = (g.ThrS - g.S) / Geo2.MPerNm;
@@ -2033,12 +2044,12 @@ public sealed partial class TrafficWorld
             // looping"): where it starts, its predicted landing must fit between the others' with the gap needed, or
             // be late by no more than speed can still take before 20 nm — no delay vectors or loops to fix the start.
             var shortSec = SlotShort(f);
-            if (SameRunway(f) || near is not null || shortSec > 0)
+            if (SameRunway(f) || SameStream(f) || near is not null || shortSec > 0)
             {
                 Flights.Remove(f);
                 var before = mine > starNm + 0.5;
                 var d = mine;
-                var why = SameRunway(f) || near is not null ? "" : $"its landing would be {shortSec:0} s more than speed can take behind the traffic for {plan.rwy.Ident}";
+                var why = SameRunway(f) || SameStream(f) || near is not null ? "" : $"its landing would be {shortSec:0} s more than speed can take behind the traffic for {plan.rwy.Ident}";
                 var stepNm = why.Length > 0 ? shortSec / 12 + 1 : 0;   // about 300 kt behind: 12 s a mile
                 for (var tries = 0; tries < 8; tries++)
                 {
@@ -2054,8 +2065,8 @@ public sealed partial class TrafficWorld
                     else g = SpawnArrival(d, false, l, plan);
                     if (g is null) return null;
                     var near2 = OtherField(g);
-                    var short2 = near2 is null && !SameRunway(g) ? SlotShort(g) : 0;
-                    if (near2 is null && !SameRunway(g) && short2 <= 0)
+                    var short2 = near2 is null && !SameRunway(g) && !SameStream(g) ? SlotShort(g) : 0;
+                    if (near2 is null && !SameRunway(g) && !SameStream(g) && short2 <= 0)
                     {
                         Log($"{g.Callsign}: taken over from the whole sky, sequenced: starts {(g.ThrS - g.S) / Geo2.MPerNm:0} track nm out (it was {mine:0}, {(why.Length > 0 ? why : $"too close to {(near is not null ? $"{near.Callsign} ({near.Airport})" : "the traffic ahead")}")}), {g.Route} for runway {g.Rwy?.Ident}");
                         RoomToDescend(g);
@@ -11126,6 +11137,11 @@ public sealed partial class TrafficWorld
     }
     private readonly Dictionary<(int, int), bool> _joinSeen = new();
 
+    /// <summary>The runway the user took off from: past its threshold, near its line and going its way (null if none fits).</summary>
+    internal RunwayEnd? UserDepartedFrom(V2 u) => Apt.Ends
+        .Where(r => r.Along(u) > 0 && Math.Abs(Geo2.Diff(r.Heading, UserTrack)) < 45 && Math.Abs(r.Offset(u)) < 2 * Geo2.MPerNm)
+        .OrderBy(r => Math.Abs(r.Offset(u))).FirstOrDefault();
+
     /// <summary>Lined up on its own final: behind its runway, within 0.4 nm of the centreline, heading along it, 25 nm or closer.</summary>
     internal bool LinedUp(Flight f) => f.Rwy is { } r && r.Along(f.Pos) < 0 && Math.Abs(r.Offset(f.Pos)) < 0.4 * Geo2.MPerNm
         && Math.Abs(Geo2.Diff(f.Heading, r.Heading)) < 20 && -r.Along(f.Pos) < 25 * Geo2.MPerNm;
@@ -11174,12 +11190,16 @@ public sealed partial class TrafficWorld
                 // Runways sequenced together already (close parallels, crossing runways) are the landing sequence's.
                 if (a.Rwy!.Runway == b.Rwy!.Runway || CloseParallel(a.Rwy, b.Rwy!) || Crossing(a.Rwy, b.Rwy!) is not null || !SameStream(a, b) || (a.Pos - b.Pos).Length > 25 * nm) continue;
                 var (lead, back) = V2.Dot(b.Pos - a.Pos, V2.FromBearing(a.Heading)) > 0 ? (b, a) : (a, b);
-                var target = Target(lead.AltFt, back.AltFt);
-                // Only when it's closing up (a stream already steady a few miles apart is left alone — CI, 14 Dec: a rush
-                // 3 nm apart was slowed to 210 kt all round, fighting the landing sequence's own speeds).
+                // The 19 Nov gaps by where they are (user, 14 Dec: "aircraft need to be spaced properly ... 10 nm before the
+                // STAR, 7 on it, 5 on the approach"); 7 above 18,000 ft at the least.
+                var target = Math.Max(Math.Max(lead.AltFt, back.AltFt) > 18000 ? 7 : 0,
+                    Math.Max(InjectGap(back.AppNm, back.StarNm)((back.ThrS - back.S) / nm), InjectGap(lead.AppNm, lead.StarNm)((lead.ThrS - lead.S) / nm)));
+                // Acts when it's closing up, and also when it's already inside the gap even if opening (KLAX, 14 Dec: JBU2501
+                // and AAL2902 side by side on SEAVU2 were left alone because the faster one was pulling ahead); a stream
+                // steady at the gap or more is left alone (CI, 14 Dec: a rush 3 nm apart was slowed to 210 kt all round).
                 var gapNow = (lead.Pos - back.Pos).Length / nm;
                 var minGap = MinGap(lead, 1, back, 1);
-                if (minGap >= target || minGap > gapNow - 0.5) continue;
+                if (minGap >= target || (minGap > gapNow - 0.5 && gapNow >= target)) continue;
                 var limit = lead.AltFt < 11500 ? 250.0 : 300.0;
                 var faster = Math.Min(lead.Ias + 20, limit);
                 var clearAhead = !Flights.Any(o => o != lead && o != back && !o.OnGround && !o.Done && o.Kind == "arrival" && Math.Abs(o.AltFt - lead.AltFt) < 1500
@@ -12062,6 +12082,18 @@ public sealed partial class TrafficWorld
                 if (o.Kind == "arrival" && o.Rwy is { } pr2 && LinedUp(o) && UserLinedUpOn() is { } ur2 && ur2.Runway != pr2.Runway
                     && Math.Abs(Geo2.Diff(ur2.Heading, pr2.Heading)) < 10 && ParallelFinalsAllowed(ur2, pr2)) continue;
                 if (JoiningBesideUser(o)) continue;
+                // Departing side by side (KK1, user, 14 Dec, KATL: DAL1348 off 27R and the user off 26L 2.8 nm apart; of real
+                // 26L/27R departures, 324 pairs came within 3 nm and 1,000 ft, half within 1.2 nm of the field): each off its
+                // own runway, parallel and 2,500 ft or more apart, within about 5 nm of the field and not converging — as
+                // LAIA's own departures already are (6 nm). Beyond that, or closing in on each other, the normal minimum.
+                if (o.Kind == "departure" && o.Rwy is { } odr && up0.Length < 5 * Geo2.MPerNm && o.Pos.Length < 5 * Geo2.MPerNm
+                    && UserDepartedFrom(up0) is { } udr && udr.Runway != odr.Runway && Math.Abs(Geo2.Diff(udr.Heading, odr.Heading)) < 10
+                    && Math.Abs(udr.Offset(odr.Threshold)) >= 762)
+                {
+                    var now = (o.Pos - up0).Length;
+                    var later = (o.Pos + V2.FromBearing(o.Heading, Math.Max(100, o.Gs) * Kt * 30) - (up0 + V2.FromBearing(UserTrack, Math.Max(100, UserGs) * Kt * 30))).Length;
+                    if (later >= now - 0.15 * Geo2.MPerNm) continue;
+                }
                 ActOnUserLoss(o, up0);
                 var key = (o.Callsign, "you");
                 if (_losSeen.TryGetValue(key, out var at0) && Time - at0 < 120) continue;
