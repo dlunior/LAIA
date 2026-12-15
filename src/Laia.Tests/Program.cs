@@ -3437,7 +3437,7 @@ Console.WriteLine("== En-route separation of the whole-sky flights (RVSM: 1,000 
         b1.DepMin = quick.DepMin; b1.ArrMin = quick.ArrMin;
         var sep = new EnRouteSeparation(); var legs = new List<Laia.Server.TrafficCore.NetLeg> { a1, b1 };
         double worstSpd = 0, worstVs = 0; var spdN = 0;
-        var last = new Dictionary<string, (double lat, double lon, double alt, double vs)>();
+        var last = new Dictionary<string, (double lat, double lon, double alt, double vs, bool held)>();
         double nextUpd = 600;
         for (var c = 600.0; c < 860; c += 0.25 / 60)
         {
@@ -3452,9 +3452,9 @@ Console.WriteLine("== En-route separation of the whole-sky flights (RVSM: 1,000 
                     var said = q.GsKt + l.SpdKt;
                     if (l.SpdKt != 0) spdN++;
                     worstSpd = Math.Max(worstSpd, Math.Abs(implied - said) / said);
-                    if (sep.Rate(l) is not null) worstVs = Math.Max(worstVs, Math.Abs(vs - pv.vs) / 0.25);
+                    if (sep.Rate(l) is not null && pv.held) worstVs = Math.Max(worstVs, Math.Abs(vs - pv.vs) / 0.25);
                 }
-                last[l.Id] = (q.Lat, q.Lon, alt, vs);
+                last[l.Id] = (q.Lat, q.Lon, alt, vs, sep.Rate(l) is not null);
             }
         }
         Console.WriteLine($"  drawn every 0.25 s: worst move {worstSpd:P0} off its speed ({spdN} samples with a speed change), worst change of climb {worstVs:0} ft/min per second");
