@@ -345,11 +345,14 @@ public sealed partial class TrafficWorld
         {
             if (_logWrap is { } w) return w;
             var target = _log;
-            return _logWrap = l => { _recentLog.Enqueue($"{Time,6:0} {l}"); while (_recentLog.Count > 600) _recentLog.TryDequeue(out _); target(l); };
+            return _logWrap = l => { if (_deferLog is { } b) { b.Add(l); return; } _recentLog.Enqueue($"{Time,6:0} {l}"); while (_recentLog.Count > 600) _recentLog.TryDequeue(out _); target(l); };
         }
         set { _log = value ?? (_ => { }); _logWrap = null; }
     }
     private Action<string> _log = _ => { };
+    /// <summary>While the per-aircraft checks run on several cores, each one's log lines wait here and are written in order after.</summary>
+    [ThreadStatic] private static List<string>? _deferLog;
+    private readonly object _par = new();
     private Action<string>? _logWrap;
     /// <summary>The last few hundred lines logged (for what led up to an unrealistic turn).</summary>
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> _recentLog = new();
@@ -1433,14 +1436,44 @@ public sealed partial class TrafficWorld
         var sig = string.Join(",", ArrRwys.Select(e => e.Ident)) + "|" + string.Join(",", DepRwys.Select(e => e.Ident));
         if (_rwySig.Length > 0 && sig != _rwySig) { try { FlowChanged(); } catch (Exception ex) { Log("Runway change: " + ex.Message); } }
         _rwySig = sig;
+        // Each aircraft's own checks after it has moved (the restrictions, the real bands, how it flies against real
+        // traffic) on several cores at once at a busy airport (user, 15 Dec: the NAS at 8% with KLAX's work on one core
+        // — "use the cores"); its moving stays one at a time (it shares the runways, the gates and the taxiways).
+        var parChecks = SpreadWork && Flights.Count(x => !x.Done) >= 40;
+        void Checks(Flight f)
+        {
+            CheckPlannedIntercept(f); WatchFlown(f); BandSample(f); CaptureCheck(f);
+            if (!f.OnGround && f.Checks.Count > 0) CheckRestrictions(f);
+            if (!f.OnGround && f.Fixes.Count > 0) CheckFixes(f);
+        }
+        var moved = new List<Flight>(Flights.Count);
         foreach (var f in Flights.ToList())
         {
             if (f.Done) continue;
             if (!f.BrandChecked) { f.BrandChecked = true; try { CheckBrand(f); } catch { } }
-            try { Advance(f, dt); RecordTrail(f); CheckPlannedIntercept(f); WatchFlown(f); BandSample(f); CaptureCheck(f); if (!f.OnGround && f.Checks.Count > 0) CheckRestrictions(f); if (!f.OnGround && f.Fixes.Count > 0) CheckFixes(f); }
+            try { Advance(f, dt); RecordTrail(f); if (!parChecks) Checks(f); else moved.Add(f); }
             catch (Exception ex) { Log($"{f.Callsign}: {ex.Message}; removed"); f.Done = true; }
         }
-        Mark("flying and checks");
+        Mark("flying");
+        if (parChecks)
+        {
+            var bufs = new List<string>?[moved.Count];
+            var failed = new string?[moved.Count];
+            Parallel.For(0, moved.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount - 1) }, i =>
+            {
+                var b = new List<string>();
+                _deferLog = b;
+                try { Checks(moved[i]); }
+                catch (Exception ex) { failed[i] = ex.Message; }
+                finally { _deferLog = null; bufs[i] = b; }
+            });
+            for (var i = 0; i < moved.Count; i++)
+            {
+                if (bufs[i] is { } b) foreach (var line in b) Log(line);
+                if (failed[i] is { } msg) { Log($"{moved[i].Callsign}: {msg}; removed"); moved[i].Done = true; }
+            }
+        }
+        Mark("checks");
         foreach (var f in Flights.Where(f => f.Done && f.Spot is not null)) f.Spot = null;
         foreach (var f in _coneReplan.ToList())
         {
@@ -2186,7 +2219,7 @@ public sealed partial class TrafficWorld
     private double RealCaptureNm(RunwayEnd r)
     {
         if (Learned is not { Samples.Count: > 0 } prof) return double.NaN;
-        if (_realCapture.TryGetValue(r.Ident, out var c)) return c;
+        lock (_realCapture) if (_realCapture.TryGetValue(r.Ident, out var c)) return c;
         var l = new List<double>();
         foreach (var smp in prof.Samples)
         {
@@ -2201,7 +2234,9 @@ public sealed partial class TrafficWorld
             }
         }
         l.Sort();
-        return _realCapture[r.Ident] = l.Count >= 10 ? l[l.Count / 2] : double.NaN;
+        var res = l.Count >= 10 ? l[l.Count / 2] : double.NaN;
+        lock (_realCapture) _realCapture[r.Ident] = res;
+        return res;
     }
 
     private string BandReport(Flight f)
@@ -2909,7 +2944,8 @@ public sealed partial class TrafficWorld
     /// <summary>Every loop or unrealistic turn flown in this process (all airports) — for the tests and the scoreboard.</summary>
     public static readonly System.Collections.Concurrent.ConcurrentQueue<string> AllUnrealistic = new();
     /// <summary>Loops and unrealistic turns flown at this airport.</summary>
-    public int UnrealisticCount { get; private set; }
+    public int UnrealisticCount => _unrealCount;
+    private int _unrealCount;
 
     /// <summary>
     /// The flown-path watch (user, 28 Nov: "Even one loop or unrealistic turn is a failure. That's the goal."). Every AI
@@ -2951,7 +2987,7 @@ public sealed partial class TrafficWorld
         var where = (f.Rwy is { } wr ? $"{(f.Pos - wr.Threshold).Length / nm:0} nm from {wr.Ident}" : $"{f.Pos.Length / nm:0} nm from {Apt.Icao}") + $" at {f.AltFt:N0} ft";
         {
             if (!f.FlownFaults.Add(kind)) return;
-            UnrealisticCount++;
+            Interlocked.Increment(ref _unrealCount);
             var line = $"{f.Callsign}: UNREALISTIC — {what} ({where})";
             Log(line);
             var before = _recentLog.Where(l => l.Contains(f.Callsign + ":") && !l.Contains("UNREALISTIC")).TakeLast(6);
@@ -3014,7 +3050,7 @@ public sealed partial class TrafficWorld
                         {
                             Fault("cone", $"outside the real cone {rr:0} nm from {rc.Ident} ({(f.Mgr.Length > 0 ? f.Mgr : "on its way in")}; {f.Route})");
                             // Put back on the real data (once): re-planned onto the real-data path from where it is.
-                            if (!f.ConeReplanned && rr > 12 && f.Phase != "go-around") { f.ConeReplanned = true; _coneReplan.Add(f); }
+                            if (!f.ConeReplanned && rr > 12 && f.Phase != "go-around") { f.ConeReplanned = true; lock (_par) _coneReplan.Add(f); }
                         }
                     }
                 }
@@ -3127,7 +3163,7 @@ public sealed partial class TrafficWorld
         if (Time - f.InterceptReplanAt < 120 || _coneReplan.Contains(f)) return;
         f.InterceptReplanAt = Time;
         Log($"{f.Callsign}: planned a {ai.deg:0}° intercept to {r.Ident} ({ai.joinNm:0.0} nm out; {limit}° at most there) — refused, re-planned onto the real-data path to join where real arrivals join");
-        _coneReplan.Add(f); _coneReplanAt[f] = Time;
+        lock (_par) { _coneReplan.Add(f); _coneReplanAt[f] = Time; }
     }
 
     /// <summary>The angle of the planned leg onto the final (the intercept heading given): the last leg of its path that
@@ -3152,7 +3188,8 @@ public sealed partial class TrafficWorld
     // Real traffic's shape to each runway (TrackShape), from the real tracks LAIA learned here; rebuilt when they change.
     private AirportProfile? _shapeFor;
     private readonly Dictionary<string, TrackReference?> _shapeRef = new();
-    public int ShapeJudged { get; private set; }
+    public int ShapeJudged => _shapeJudged;
+    private int _shapeJudged;
 
     public TrackReference? ShapeReference(string kind, RunwayEnd rwy)
     {
@@ -3190,7 +3227,7 @@ public sealed partial class TrafficWorld
         // After a go-around or a break-off the way back round is its own circuit (the loop rule watches that).
         if (f.WentAround || f.GoAroundCount > 0 || f.BreakOffs > 0) return;
         if (ShapeReference(f.Kind, rwy) is not { } refr) return;
-        ShapeJudged++;
+        Interlocked.Increment(ref _shapeJudged);
         var pts = f.Flown.Select(q => q.p).ToList();
         if (f.Kind == "arrival") pts.Add(f.Pos);
         foreach (var fault in refr.Judge(pts, rwy.Threshold))
@@ -5488,10 +5525,10 @@ public sealed partial class TrafficWorld
             // An "at or above" cancelled by an ATC level-off below it (Climb): not a miss.
             if (!altOk && c.Min > 0 && f.AltFt < c.Min && f.FloorsCancelled.Any(x => Math.Abs(x - c.S) < 30)
                 && (c.Max <= 0 || f.AltFt <= c.Max + 150) && (c.Kt <= 0 || f.Ias <= c.Kt + 10))
-            { f.ChecksCancelled++; _checksTotal++; _checksMet++; continue; }
+            { f.ChecksCancelled++; Interlocked.Increment(ref _checksTotal); Interlocked.Increment(ref _checksMet); continue; }
             bool spdOk = c.Kt <= 0 || f.Ias <= c.Kt + 10;
-            _checksTotal++;
-            if (altOk && spdOk) { f.ChecksMet++; _checksMet++; continue; }
+            Interlocked.Increment(ref _checksTotal);
+            if (altOk && spdOk) { f.ChecksMet++; Interlocked.Increment(ref _checksMet); continue; }
             string Want()
             {
                 var w = new List<string>();
@@ -5505,8 +5542,7 @@ public sealed partial class TrafficWorld
                 (double.IsNaN(f.DescentFloor) ? "" : $", kept above {f.DescentFloor:N0}") + (double.IsNaN(f.UserCeiling) ? "" : $", below the user {f.UserCeiling:N0}") + "]";
             var miss = $"{c.Fix} at {f.AltFt:N0} ft {f.Ias:0} kt (published {Want()}){why}";
             f.ChecksMissed.Add(miss);
-            _recentMisses.Add($"{f.Callsign} {miss}");
-            if (_recentMisses.Count > 5) _recentMisses.RemoveAt(0);
+            lock (_par) { _recentMisses.Add($"{f.Callsign} {miss}"); if (_recentMisses.Count > 5) _recentMisses.RemoveAt(0); }
         }
     }
 
@@ -7213,9 +7249,14 @@ public sealed partial class TrafficWorld
     private double RealAltAt(RunwayEnd rwy, V2 q, double dir = double.NaN, string kind = "arrival", double pct = 0.5, int min = 5)
     {
         if (Learned is not { Samples.Count: > 0 } prof) return double.NaN;
-        if (!ReferenceEquals(_altGridFor, prof)) { _altGrid.Clear(); _altGridFor = prof; }
         var nm = Geo2.MPerNm;
-        if (!_altGrid.TryGetValue(kind + "|" + rwy.Ident, out var grid))
+        Dictionary<(int, int), List<(double alt, double brg)>>? grid;
+        lock (_altGrid)
+        {
+            if (!ReferenceEquals(_altGridFor, prof)) { _altGrid.Clear(); _altGridFor = prof; }
+            _altGrid.TryGetValue(kind + "|" + rwy.Ident, out grid);
+        }
+        if (grid is null)
         {
             grid = new();
             foreach (var smp in prof.Samples)
@@ -7235,7 +7276,7 @@ public sealed partial class TrafficWorld
                     l.Add((pt[2], brg));
                 }
             }
-            _altGrid[kind + "|" + rwy.Ident] = grid;
+            lock (_altGrid) _altGrid[kind + "|" + rwy.Ident] = grid;
         }
         var c = ((int)Math.Floor(q.X / nm), (int)Math.Floor(q.Y / nm));
         var alts = new List<double>();
