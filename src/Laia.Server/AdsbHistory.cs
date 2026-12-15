@@ -23,6 +23,10 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
     private readonly Dictionary<string, AirportProfile> _profiles = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
     private Task? _running;
+    /// <summary>Learning an airport right now (the nightly refresh waits for one before asking for the next).</summary>
+    public bool Busy { get { lock (_gate) return _running is { IsCompleted: false }; } }
+    /// <summary>The airports with a saved profile.</summary>
+    public List<string> Known() => Directory.Exists(Dir) ? Directory.GetFiles(Dir, "*.json").Select(f => Path.GetFileNameWithoutExtension(f).ToUpperInvariant()).ToList() : new();
     public string Status { get; private set; } = "nothing learned yet";
     private static string Dir => Path.Combine(Paths.DataDir, "data", "learned");
 

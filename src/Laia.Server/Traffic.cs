@@ -2245,6 +2245,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             {
                 var sim = state.Sim;
                 var live = sim is not null && sim.Connected && DateTime.UtcNow - state.SimUpdatedUtc < TimeSpan.FromSeconds(30);
+                if (live) LearningService.LastFlyingUtc = DateTime.UtcNow;   // the nightly learning waits while anyone flies
                 var lockSw = System.Diagnostics.Stopwatch.StartNew();
                 lock (_gate)
                 {

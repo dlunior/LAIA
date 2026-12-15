@@ -18,7 +18,7 @@ namespace Laia.Server;
 ///   break-offs, vectors, refused routes and separation warnings per 10 landings. Once per version, logged and kept, so
 ///   each new version (and later each learned model) is measured against the last.
 /// </summary>
-public sealed partial class LearningService(ILogger<LearningService> log, AirportStore airports, SettingsStore settings) : BackgroundService
+public sealed partial class LearningService(ILogger<LearningService> log, AirportStore airports, SettingsStore settings, AdsbHistory history) : BackgroundService
 {
     /// <summary>
     /// routegen's hubs and focus cities (WIKI_HUBS, 86 airports) that the Collector watches — the US, Canada and Puerto
@@ -44,17 +44,93 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
     public static bool HeldBack(string day) =>
         DateTime.TryParseExact(day, "yyyy.MM.dd", null, System.Globalization.DateTimeStyles.None, out var d) && d.DayOfYear % 7 == 0;
 
+    /// <summary>When LAIA Sim last sent live sim data to this server (any pilot): set by the traffic loop.</summary>
+    public static DateTime LastFlyingUtc = DateTime.MinValue;
+    private static bool SomeoneFlying => DateTime.UtcNow - LastFlyingUtc < TimeSpan.FromMinutes(2);
+    /// <summary>The nightly run's start, local time (user, 15 Dec: "let's say it's a 3 AM start time").</summary>
+    private const int NightHour = 3;
+    private readonly List<string> _night = new();
+
+    /// <summary>
+    /// The nightly run (user, 15 Dec): at 3 AM, once nobody is flying (checked every 15 minutes; a flight that starts
+    /// during it pauses it within a minute — the traffic never stutters for learning): the collector's new days, the
+    /// out-of-date airports refreshed most useful first, the models trained, the report card with its unrealistic
+    /// figure broken down by cause, and a morning summary. On the first start it also runs once, so a new install
+    /// doesn't wait for the night.
+    /// </summary>
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         _ = Task.Run(() => ModelPickupLoop(ct), ct);
         try { await Task.Delay(TimeSpan.FromMinutes(3), ct); } catch { return; }
+        var lastNight = DateTime.MinValue.Date;
+        var first = !Directory.Exists(ScoreDir) || !Directory.EnumerateFiles(ScoreDir).Any();
         while (!ct.IsCancellationRequested)
         {
-            try { await Pass(ct); }
-            catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogInformation("Learning: stopped this round ({msg}); trying again in an hour", ex.Message); Status = "waiting after an error"; }
-            try { await Task.Delay(TimeSpan.FromHours(1), ct); } catch { return; }
+            var now = DateTime.Now;
+            var due = first || (now.Hour >= NightHour && now.Hour < NightHour + 6 && now.Date != lastNight);
+            if (due && !SomeoneFlying)
+            {
+                lastNight = now.Date; first = false;
+                _night.Clear();
+                log.LogInformation("Learning: nightly run started ({time:HH:mm})", now);
+                try { await RefreshAirports(ct); await Pass(ct); }
+                catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogInformation("Learning: nightly run stopped ({msg}); it carries on tomorrow night", ex.Message); Status = "waiting after an error"; }
+                MorningSummary();
+            }
+            else if (due) Status = "nightly run waiting — someone is flying (checked again in 15 minutes)";
+            else Status = $"next nightly run at {NightHour}:00";
+            try { await Task.Delay(TimeSpan.FromMinutes(due ? 15 : 5), ct); } catch { return; }
         }
     }
+
+    /// <summary>While anyone flies, the nightly run waits here (checked every 30 s).</summary>
+    private async Task WaitIdle(CancellationToken ct)
+    {
+        var paused = false;
+        while (SomeoneFlying && !ct.IsCancellationRequested)
+        {
+            if (!paused) { paused = true; log.LogInformation("Learning: paused — someone is flying"); Status = "paused while someone flies"; }
+            await Task.Delay(TimeSpan.FromSeconds(30), ct);
+        }
+        if (paused) log.LogInformation("Learning: carrying on — nobody flying");
+    }
+
+    /// <summary>
+    /// Out-of-date airports learned again, one at a time, most useful first: the hubs, then the rest LAIA has learned
+    /// before (user, 15 Dec: 73 of 80 still had profiles from before LAIA knew aircraft types or callsigns). Each waits
+    /// for the one before; the run stops by 9 AM and carries on the next night.
+    /// </summary>
+    private async Task RefreshAirports(CancellationToken ct)
+    {
+        var order = Hubs.Concat(history.Known()).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(i => !history.Current(i) || (history.Profile(i) is { } p && DateTime.UtcNow - p.LearnedUtc > TimeSpan.FromDays(7))).ToList();
+        if (order.Count == 0) { _night.Add("airports: all up to date"); return; }
+        var done = 0;
+        foreach (var icao in order)
+        {
+            if (DateTime.Now.Hour >= NightHour + 6) break;
+            await WaitIdle(ct);
+            if (airports.Model(icao) is not { } m) continue;
+            Status = $"refreshing {icao} ({done + 1} of {order.Count})";
+            history.Want(new[] { m });
+            await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            while (history.Busy && !ct.IsCancellationRequested) await Task.Delay(TimeSpan.FromSeconds(2), ct);
+            done++;
+        }
+        var left = order.Count - done;
+        _night.Add($"airports: {done} refreshed{(left > 0 ? $", {left} left for tomorrow night" : "")}");
+        log.LogInformation("Learning: {n} out-of-date airports refreshed{left}", done, left > 0 ? $"; {left} left for tomorrow night" : "");
+    }
+
+    /// <summary>The morning summary: one line in the log, and on the control page as the learning status.</summary>
+    private void MorningSummary()
+    {
+        var line = "Nightly learning done " + DateTime.Now.ToString("HH:mm") + ": " + (_night.Count == 0 ? "nothing new" : string.Join("; ", _night));
+        log.LogInformation("{line}", line);
+        LastSummary = line;
+        Status = line;
+    }
+    public static string LastSummary { get; private set; } = "";
 
     private string Source
     {
@@ -97,6 +173,7 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
             foreach (var icao in todo)
             {
                 ct.ThrowIfCancellationRequested();
+                await WaitIdle(ct);
                 Status = $"training data: {icao} {day}";
                 try
                 {
@@ -120,9 +197,11 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
         // 2. (0.1.333) No learned ways in: no flight flies a copied route (user, 28 Nov). The techniques are learned
         // instead — the pattern's shape, across the hubs, below; and (Release 4b) the controller's sequencing, spacing
         // and speed control, learned on the graphics card.
+        await WaitIdle(ct);
         try { await ExportAtc(have, ct); await TrainAtcIfNeeded(ct); }
         catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogInformation("Learned ATC: not trained this round ({msg})", ex.Message); }
         // Step 7: what real controllers did, as techniques (stage 1: read and summed up).
+        await WaitIdle(ct);
         try { await MineTechniques(have, ct); await TrainTechniquesIfNeeded(ct); }
         catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogInformation("Techniques: not read this round ({msg})", ex.Message); }
 
@@ -139,9 +218,11 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
         // controllers would) — used everywhere once they beat the rules across the hubs.
         var techModel = _tech;
         if (techModel is not null) variants.Add(($"learned techniques {techModel.Id}", null, null, techModel));
+        _causes.Clear(); _causeAt.Clear();
         foreach (var icao in have)
         {
             ct.ThrowIfCancellationRequested();
+            await WaitIdle(ct);
             var file = Path.Combine(ScoreDir, icao + ".json");
             var past = File.Exists(file) ? JsonSerializer.Deserialize<List<ScoreRec>>(await File.ReadAllTextAsync(file, ct), Json) ?? new() : new();
             foreach (var r in past) if (r.Variant.Length == 0) r.Variant = "rules";
@@ -186,7 +267,10 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
             var prevVer = allPast.Where(r => r.Version != ver).GroupBy(r => r.Version).OrderByDescending(g => g.Max(r => r.At)).FirstOrDefault()?.ToList();
             log.LogInformation("Scoreboard {v}, all hubs ({n} airport-hours): {sum}{cmp}", ver, results.Count, Summary(results),
                 prevVer is { Count: > 0 } ? $" | {prevVer[0].Version}: {Summary(prevVer)}" : "");
+            _night.Add($"report card {ver} ({results.Count} airport-hours): {Summary(results)}");
         }
+        if (_causes.Count > 0) { var cs = CauseSummary(); log.LogInformation("Scoreboard {v}: {causes}", ver, cs); _night.Add(cs); }
+        if (built > 0) _night.Add($"{built} new airport-days of real traffic");
         Status = $"up to date ({days[0]}); scoreboard {ver}: {results.Count} airport-hours";
     }
 
@@ -612,10 +696,39 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
     /// and what led up to it, to logs\unrealistic-&lt;version&gt;.txt (the goal is none: user, 28 Nov). Those flown live
     /// meanwhile go to logs\unrealistic-live-&lt;date&gt;.txt.
     /// </summary>
+    // The report card's "unrealistic" figure by cause (user, 15 Dec: "break down the unrealistic figure"), this run.
+    private readonly Dictionary<string, int> _causes = new();
+    private readonly Dictionary<string, Dictionary<string, int>> _causeAt = new();
+    private static string Cause(string l)
+    {
+        var t = l.ToLowerInvariant();
+        if (t.Contains("outside the real cone")) return "left the real cone";
+        if (t.Contains("crooked") || t.Contains("turned") && t.Contains("in all")) return "crooked (too much turning)";
+        if (t.Contains("intercept")) return "steep intercept";
+        if (t.Contains("crossed its own track") || t.Contains("loop")) return "loop";
+        if (t.Contains("wide of its path") || t.Contains("tighter than it can fly")) return "turn too tight to fly";
+        if (t.Contains("°/s") || t.Contains("sharp")) return "sharp turn";
+        return "other";
+    }
+    private string CauseSummary()
+    {
+        if (_causes.Count == 0) return "unrealistic: none flagged";
+        return "unrealistic by cause: " + string.Join(", ", _causes.OrderByDescending(kv => kv.Value).Select(kv =>
+            $"{kv.Key} {kv.Value} (most at {string.Join(", ", _causeAt[kv.Key].OrderByDescending(x => x.Value).Take(3).Select(x => $"{x.Key} {x.Value}"))})"));
+    }
+
     private void WriteUnrealistic(string icao, string ver, string variant, string window)
     {
         var mine = new List<string>(); var live = new List<string>();
         while (TrafficWorld.AllUnrealistic.TryDequeue(out var l)) (l.StartsWith(icao + " ") ? mine : live).Add(l);
+        if (variant == "rules")
+            foreach (var l in mine)
+            {
+                var cause = Cause(l);
+                _causes[cause] = _causes.GetValueOrDefault(cause) + 1;
+                _causeAt.TryAdd(cause, new());
+                _causeAt[cause][icao] = _causeAt[cause].GetValueOrDefault(icao) + 1;
+            }
         try
         {
             Directory.CreateDirectory(Paths.LogsDir);
