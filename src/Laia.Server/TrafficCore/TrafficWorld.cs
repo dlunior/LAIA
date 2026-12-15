@@ -9080,7 +9080,7 @@ public sealed partial class TrafficWorld
                 // At most one change, only for two minutes or more, only to a runway real traffic from there uses.
                 var dCur = Delay(cur, out _);
                 var alt = opts.Where(r => r.Runway != cur.Runway && Used(r) >= 0.05 && !f.LeftRunways.Contains(r.Runway))
-                    .Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dCur - 120 && x.d <= absorb && !Crowded(x.r)).OrderBy(x => x.d).FirstOrDefault();
+                    .Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dCur - 120 && !Crowded(x.r)).OrderBy(x => x.d).FirstOrDefault();
                 if (alt.r is null) { Book(f, cur.Runway, f.EtaNominal); continue; }
                 pick = alt.r;
                 why = $"{dCur - alt.d:0} s less delay there; real arrivals from its direction: {string.Join(", ", opts.Select(o => $"{o.Ident} {100 * Used(o):0}%"))}";
