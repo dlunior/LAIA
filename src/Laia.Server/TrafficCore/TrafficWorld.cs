@@ -1606,7 +1606,7 @@ public sealed partial class TrafficWorld
                     var side = Math.Abs(rel.X * ax.Y - rel.Y * ax.X) / Geo2.MPerNm;
                     // "The same way": b is on a's own path where a will be that far on, and the miles to go agree with it.
                     var onPath = a.Path is { } apth && (apth.At(Math.Min(a.S + along * Geo2.MPerNm, apth.Length)).p - b.Pos).Length < 1.5 * Geo2.MPerNm;
-                    var plain = along > 1 && side < 1.5 && onPath && da - db > 1 && Math.Abs((da - db) - along) < 2 && db < 40
+                    var plain = false && along > 1 && side < 1.5 && onPath && da - db > 1 && Math.Abs((da - db) - along) < 2 && db < 40
                         && Math.Abs(Geo2.Diff(a.Heading, b.Heading)) < 30 && !b.OnGround && !a.OnGround;
                     if (!plain) { if (b.PlainAheadOf == a) b.PlainAheadOf = null; }
                     else if (b.PlainAheadOf != a) { b.PlainAheadOf = a; b.PlainSince = Time; }
@@ -9080,7 +9080,7 @@ public sealed partial class TrafficWorld
                 // At most one change, only for two minutes or more, only to a runway real traffic from there uses.
                 var dCur = Delay(cur, out _);
                 var alt = opts.Where(r => r.Runway != cur.Runway && Used(r) >= 0.05 && !f.LeftRunways.Contains(r.Runway))
-                    .Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dCur - 120 && x.d <= absorb && !Crowded(x.r)).OrderBy(x => x.d).FirstOrDefault();
+                    .Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dCur - 120).OrderBy(x => x.d).FirstOrDefault();
                 if (alt.r is null) { Book(f, cur.Runway, f.EtaNominal); continue; }
                 pick = alt.r;
                 why = $"{dCur - alt.d:0} s less delay there; real arrivals from its direction: {string.Join(", ", opts.Select(o => $"{o.Ident} {100 * Used(o):0}%"))}";
