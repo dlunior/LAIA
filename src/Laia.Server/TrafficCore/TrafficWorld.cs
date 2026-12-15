@@ -9879,7 +9879,7 @@ public sealed partial class TrafficWorld
             var flown = f.Flown.Where(q => (q.p - f.Rwy!.Threshold).Length < TrackShape.RadiusNm * Geo2.MPerNm).Select(q => q.p).ToList();
             var whole = flown.Concat(pts.Take(thrIndex + 1)).ToList();
             var turn = whole.Count >= 3 ? TrackShape.Turning(TrackShape.Resample(TrackShape.Inside(whole, f.Rwy!.Threshold, true))) : 0;
-            if (turn > tref.TurnP98)
+            if (false && turn > tref.TurnP98)
             {
                 if (f.RefusedNote != "turns") { f.RefusedNote = "turns"; Log($"{f.Callsign}: no vectors for spacing — it would turn {turn:0}° in all, more than real arrivals to {f.Rwy!.Ident} do ({tref.TurnP98:0}° at most); speed and a longer downwind take the delay"); }
                 f.LastVector = Time;
