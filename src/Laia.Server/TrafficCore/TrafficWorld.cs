@@ -1606,7 +1606,7 @@ public sealed partial class TrafficWorld
                     var side = Math.Abs(rel.X * ax.Y - rel.Y * ax.X) / Geo2.MPerNm;
                     // "The same way": b is on a's own path where a will be that far on, and the miles to go agree with it.
                     var onPath = a.Path is { } apth && (apth.At(Math.Min(a.S + along * Geo2.MPerNm, apth.Length)).p - b.Pos).Length < 1.5 * Geo2.MPerNm;
-                    var plain = along > 1 && side < 1.5 && onPath && da - db > 1 && Math.Abs((da - db) - along) < 2 && db < 40 && db > 5
+                    var plain = along > 3 && side < 1.5 && onPath && da - db > 3 && Math.Abs((da - db) - along) < 2 && db < 40 && db > 5
                         && Math.Abs(Geo2.Diff(a.Heading, b.Heading)) < 30 && !b.OnGround && !a.OnGround;
                     if (!plain) { if (b.PlainAheadOf == a) b.PlainAheadOf = null; }
                     else if (b.PlainAheadOf != a) { b.PlainAheadOf = a; b.PlainSince = Time; }
@@ -9058,7 +9058,9 @@ public sealed partial class TrafficWorld
                     // (its delay more than speed on the way in can take — about 1.5 s a mile, 30 s at least — or one of its
                     // stream beside it is going there) and another runway real traffic from there uses has, that one. When
                     // none has room, the split stands (the sequence takes the delay as before).
-                    if (!HasRoom(pick, dPick))
+                    // Judged within 60 nm only: further out the delay is still the metering's and the speeds' to take, and a
+                    // guess at "room" there only scatters the stream (CI, 15 Dec: the 230 nm rush went 12/4 and broke one off).
+                    if ((f.ThrS - f.S) / nm <= 60 && !HasRoom(pick, dPick))
                     {
                         var p0 = pick;
                         var alt = opts.Where(r => r.Runway != p0.Runway && NotOver(r)).Select(r => (r, d: Delay(r, out _)))
