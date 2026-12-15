@@ -3430,6 +3430,37 @@ Console.WriteLine("== En-route separation of the whole-sky flights (RVSM: 1,000 
     Check(ev3.Any(e => e.Contains("speeds up") || e.Contains("slows")) && !ev3.Any(e => e.Contains("level change")) && w3 >= 950,
         "a flight a little faster at the same level is kept in trail by speed (the one ahead faster first), not moved off its level");
     Check(ev3.FirstOrDefault(e => e.Contains("speeds up") || e.Contains("slows"))?.Contains("speeds up") == true, "the one ahead is sped up first");
+    // Speed changes and level-offs drawn smoothly between the 2 s updates (user, 14 Dec, KIAH: "pausing in the air then
+    // slewing ahead"): sampled every 0.25 s, each move matches the speed it flies, and its climb never snaps.
+    {
+        var a1 = Long("N8", "800", "A320", 600); var b1 = Long("N9", "900", "B752", 600);
+        b1.DepMin = quick.DepMin; b1.ArrMin = quick.ArrMin;
+        var sep = new EnRouteSeparation(); var legs = new List<Laia.Server.TrafficCore.NetLeg> { a1, b1 };
+        double worstSpd = 0, worstVs = 0; var spdN = 0;
+        var last = new Dictionary<string, (double lat, double lon, double alt, double vs)>();
+        double nextUpd = 600;
+        for (var c = 600.0; c < 860; c += 0.25 / 60)
+        {
+            if (c >= nextUpd) { sep.Update(c, 40, -95, legs, new()); nextUpd += 2.0 / 60; }
+            foreach (var l in legs)
+            {
+                if (NetworkModel.At(l, c) is not { GsKt: > 60 } q) { last.Remove(l.Id); continue; }
+                var alt = sep.Alt(l, c, q.AltFt); var vs = sep.Rate(l) ?? 0;
+                if (last.TryGetValue(l.Id, out var pv))
+                {
+                    var implied = Geo2.DistanceNm(pv.lat, pv.lon, q.Lat, q.Lon) / (0.25 / 3600);
+                    var said = q.GsKt + l.SpdKt;
+                    if (l.SpdKt != 0) spdN++;
+                    worstSpd = Math.Max(worstSpd, Math.Abs(implied - said) / said);
+                    if (sep.Rate(l) is not null) worstVs = Math.Max(worstVs, Math.Abs(vs - pv.vs) / 0.25);
+                }
+                last[l.Id] = (q.Lat, q.Lon, alt, vs);
+            }
+        }
+        Console.WriteLine($"  drawn every 0.25 s: worst move {worstSpd:P0} off its speed ({spdN} samples with a speed change), worst change of climb {worstVs:0} ft/min per second");
+        Check(spdN > 0 && worstSpd < 0.15, "a whole-sky speed change is flown smoothly between updates (no catch-up jumps)");
+        Check(worstVs <= 520, "a whole-sky level-off or climb changes its vertical speed by at most 500 ft/min a second");
+    }
     // The user ahead at its level, this one catching them up (24 Nov, DAL8948 at FL360): the user is asked first; after 90 s
     // the one behind is slowed — never moved above the user and then below (through the user's level).
     {

@@ -11297,23 +11297,24 @@ public sealed partial class TrafficWorld
         if (f.Pos.Length > 28 * Geo2.MPerNm || f.AltFt > 14000)
         {
             var (cla, clo) = Apt.Map.ToLatLon(f.Pos);
-            // Handed to the whole sky only where it carries on from here (its flight within 60 nm since 13 Dec); otherwise kept flying
-            // until it's out of your drawing range, so it never vanishes in front of you (user, 8 Dec: "B"; KAUS: ten
-            // departures dropped at the hand-off with their whole-sky flights 22–28 nm away).
-            // Held for at most 10 minutes (then handed over or let go), levelling at its cruise.
-            if (UserPos is { } up && (up - f.Pos).Length < 63 * Geo2.MPerNm && HandOffFit is { } fit && (double.IsNaN(f.HandOffHeldAt) || Time - f.HandOffHeldAt < 600))
+            // Kept flying here, by the full engine, while it's in your drawing range (user, 14 Dec, KIAH: three departures
+            // handed to the whole sky's simpler model within 3 minutes, all a few miles from the user's climb — slowed in
+            // jumps and levelled in front of them: "anything near the user has to be smooth"). Handed over once it's out of
+            // the range (60 nm and 10,000 ft, with the drawing's own margin), or 250 nm from here, or after an hour.
+            if (NearUser(f) && f.Pos.Length < 250 * Geo2.MPerNm && (double.IsNaN(f.HandOffHeldAt) || Time - f.HandOffHeldAt < 3600))
             {
-                f.HandOffNm ??= fit(f.Callsign, cla, clo) ?? 999;
-                if (f.HandOffNm >= HandOffAdoptNm)
+                if (!f.HandOffHeld)
                 {
-                    if (!f.HandOffHeld)
-                    {
-                        f.HandOffHeld = true; f.HandOffHeldAt = Time;
-                        Log($"{f.Callsign}: its whole-sky flight is {(f.HandOffNm >= 999 ? "not in the schedules" : $"{f.HandOffNm:0} nm away")} — kept flying (levelling at {DepCruiseFt(f):N0} ft) until it's out of your drawing range, 10 minutes at most");
-                    }
-                    return;
+                    f.HandOffHeld = true; f.HandOffHeldAt = Time;
+                    Log($"{f.Callsign}: kept flying by {Apt.Icao} while it's near you (in your drawing range) — climbing on to {DepCruiseFt(f):N0} ft; handed to the whole sky once it's out of the range");
+                    if (f.DepRef is { } drh && f.DepBandN > 0)
+                        Log($"{f.Callsign}: climbed out toward {f.Other} — against real departures ({drh.How}): height in their middle half {f.DepBandN - f.DepBandHigh - f.DepBandLow} of {f.DepBandN} times ({f.DepBandHigh} above, {f.DepBandLow} below), speed {f.DepSpdN - f.DepSpdFast - f.DepSpdSlow} of {f.DepSpdN} ({f.DepSpdFast} faster, {f.DepSpdSlow} slower)");
+                    f.DepBandN = 0;
                 }
+                KeepGoing(f);
+                return;
             }
+            f.HandOffHeld = false;
             f.Done = true;
             lock (ClimbedOut) ClimbedOut.Add((f.Callsign, cla, clo, f.AltFt));
             if (f.ChecksMissed.Count > 0) Log($"{f.Callsign}: climbed out on {f.Route}{ChecksReport(f)}");
@@ -11321,6 +11322,31 @@ public sealed partial class TrafficWorld
             if (f.DepRef is { } drr && f.DepBandN > 0)
                 Log($"{f.Callsign}: climbed out toward {f.Other} — against real departures ({drr.How}): height in their middle half {f.DepBandN - f.DepBandHigh - f.DepBandLow} of {f.DepBandN} times ({f.DepBandHigh} above, {f.DepBandLow} below), speed {f.DepSpdN - f.DepSpdFast - f.DepSpdSlow} of {f.DepSpdN} ({f.DepSpdFast} faster, {f.DepSpdSlow} slower)");
         }
+    }
+
+    /// <summary>
+    /// Inside the user's drawing range: within 63 nm and 11,000 ft of them (the 60 nm and 10,000 ft LAIA draws in, with
+    /// the margin an aircraft already drawn gets). False with no user (the self-tests).
+    /// </summary>
+    internal bool NearUser(Flight f) => UserPos is { } up && (up - f.Pos).Length < 63 * Geo2.MPerNm && Math.Abs(f.AltFt - UserAltFt) < 11000;
+
+    /// <summary>
+    /// A departure kept flying past its hand-off: when its path is nearly used up, it goes on from where it is, turning
+    /// smoothly toward its destination, 150 nm at a time. Its route's restrictions are behind it by then.
+    /// </summary>
+    private void KeepGoing(Flight f)
+    {
+        if (f.Path is not { } gp || gp.Length - f.S > 15 * Geo2.MPerNm) return;
+        var brg = BearingTo(f.Other) ?? f.Heading;
+        var nm = Geo2.MPerNm;
+        var v = Wind.Tas(Math.Max(f.Ias, 250), f.AltFt) * Kt;
+        var r = Math.Max(1500, v * v / (G * Math.Tan(25 * Math.PI / 180)));
+        var dir = gp.At(f.S).dir;
+        var pts = new List<V2> { f.Pos, f.Pos + V2.FromBearing(dir, 3 * nm), f.Pos + V2.FromBearing(dir, 3 * nm) + V2.FromBearing(brg, 150 * nm) };
+        f.Path = new PathGeom(pts, _ => r, G * Math.Tan(25 * Math.PI / 180), flyBy: true);
+        f.S = 0;
+        f.AltLimits.Clear(); f.SpeedLimits.Clear(); f.Stops.Clear(); f.FloorsCancelled.Clear();
+        f.Checks.Clear(); f.DepRef = null; f.ClimbReleased = true;
     }
 
     /// <summary>A departure's cruise level: the one real flights to its destination cruise at (PairRoutes), else one
