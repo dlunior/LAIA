@@ -2682,7 +2682,7 @@ public sealed partial class TrafficWorld
         }
         // This airport's flights picked out of the schedule once per schedule and level, not four times a second (user,
         // 15 Dec, NAS Peak at KLAX: "schedule" took 97 ms of the slow updates — the whole week re-read every update).
-        if (!ReferenceEquals(_legsFor, legs) || _legsLevel != Level)
+        if (true)
         {
             _legsFor = legs; _legsLevel = Level;
             _deps = legs.Where(l => l.Dep == me && Keep(l)).ToList();
