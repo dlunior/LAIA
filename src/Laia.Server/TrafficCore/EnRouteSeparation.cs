@@ -381,9 +381,9 @@ public sealed class EnRouteSeparation
             // Toward the target, easing into a level-off over about half a minute and changing its climb or descent by at
             // most 500 ft/min each second, as an airliner does (user, 14 Dec, KIAH: levelling off and climbing again in
             // a snap every 2 s looked "extremely jittery"); following its own climb or descent when not held.
-            var want = Math.Clamp((target2 - shown) * 2 + (heldAtLimit ? 0 : baseRate[i]), -maxR, maxR);
+            var wantRate = Math.Clamp((target2 - shown) * 2 + (heldAtLimit ? 0 : baseRate[i]), -maxR, maxR);
             var dtS = Math.Clamp((clock - s.At) * 60, 0, 10);
-            var rate = s.Rate + Math.Clamp(want - s.Rate, -500 * dtS, 500 * dtS);
+            var rate = s.Rate + Math.Clamp(wantRate - s.Rate, -500 * dtS, 500 * dtS);
             if (limited && s.Why is null && why is not null)
             {
                 Limits++;
