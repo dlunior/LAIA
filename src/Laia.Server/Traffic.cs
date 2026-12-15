@@ -1452,8 +1452,11 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             {
                 // The contiguous part below FL200 next to the runway: the end of an arrival, the start of a departure.
                 var res = new List<double[]>();
-                if (arrival) { for (var i = pts.Count - 1; i >= 0 && (pts[i].Length < 3 || pts[i][2] < 20000); i--) res.Add(pts[i]); res.Reverse(); }
-                else for (var i = 0; i < pts.Count && (pts[i].Length < 3 || pts[i][2] < 20000); i++) res.Add(pts[i]);
+                // Never across a jump of more than 3 nm between two points (user, 14 Dec: long straight lines on the map —
+                // another visit of the same aircraft joined on; profiles learned before version 17 still hold them).
+                static bool Jump(double[] a, double[] b) => Geo2.DistanceNm(a[0], a[1], b[0], b[1]) > 3;
+                if (arrival) { for (var i = pts.Count - 1; i >= 0 && (pts[i].Length < 3 || pts[i][2] < 20000) && (i == pts.Count - 1 || !Jump(pts[i], pts[i + 1])); i--) res.Add(pts[i]); res.Reverse(); }
+                else for (var i = 0; i < pts.Count && (pts[i].Length < 3 || pts[i][2] < 20000) && (i == 0 || !Jump(pts[i - 1], pts[i])); i++) res.Add(pts[i]);
                 return res;
             }
             foreach (var t in p.Samples)
