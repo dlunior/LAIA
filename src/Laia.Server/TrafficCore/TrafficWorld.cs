@@ -1604,7 +1604,9 @@ public sealed partial class TrafficWorld
                     var rel = b.Pos - a.Pos;
                     var along = V2.Dot(rel, ax) / Geo2.MPerNm;
                     var side = Math.Abs(rel.X * ax.Y - rel.Y * ax.X) / Geo2.MPerNm;
-                    var plain = along > 1 && side < 1.5 && Math.Abs(Geo2.Diff(a.Heading, b.Heading)) < 30 && db < da - 0.5 && !b.OnGround && !a.OnGround;
+                    // "The same way": b is on a's own path where a will be that far on, and the miles to go agree with it.
+                    var onPath = a.Path is { } apth && (apth.At(Math.Min(a.S + along * Geo2.MPerNm, apth.Length)).p - b.Pos).Length < 1.5 * Geo2.MPerNm;
+                    var plain = along > 1 && side < 1.5 && onPath && Math.Abs((da - db) - along) < 2 && Math.Abs(Geo2.Diff(a.Heading, b.Heading)) < 30 && !b.OnGround && !a.OnGround;
                     if (!plain) { if (b.PlainAheadOf == a) b.PlainAheadOf = null; }
                     else if (b.PlainAheadOf != a) { b.PlainAheadOf = a; b.PlainSince = Time; }
                     else if (Time - b.PlainSince >= 15)
@@ -2686,9 +2688,6 @@ public sealed partial class TrafficWorld
             _arrs = legs.Where(l => l.Arr == me && Keep(l)).ToList();
         }
         var deps = _deps; var arrs = _arrs;
-        // The airframes here now, once per update (was a search of every aircraft for each scheduled flight).
-        var regsHere = new HashSet<string>(Flights.Where(f => !f.Done && f.Reg.Length > 0).Select(f => f.Reg));
-        var parkedCalls = new HashSet<string>(Flights.Where(f => !f.Done && f.Kind == "parked").Select(f => f.Callsign));
         if (!_schedStarted)
         {
             _schedStarted = true;
@@ -2747,6 +2746,10 @@ public sealed partial class TrafficWorld
         // At the gate only 20 minutes before push-back and 10 minutes after arriving (user, 23 Nov): a departure's aircraft
         // appears at its gate 20 minutes before its time; an aircraft that has landed here stays 10 minutes at its gate,
         // longer only when its next flight pushes back within 20 minutes (a quick turn), then it's taken away.
+        // The airframes here now, once per update (was a search of every aircraft for each scheduled flight) — after the
+        // first fill above, so what it placed counts.
+        var regsHere = new HashSet<string>(Flights.Where(f => !f.Done && f.Reg.Length > 0).Select(f => f.Reg));
+        var parkedCalls = new HashSet<string>(Flights.Where(f => !f.Done && f.Kind == "parked").Select(f => f.Callsign));
         foreach (var l in deps)
         {
             var u = Until(l.DepMin);
@@ -2808,7 +2811,7 @@ public sealed partial class TrafficWorld
             .Select(l =>
             {
                 NetPos? np0;
-                if (_npCache.TryGetValue(l, out var c) && Time - c.at < 5) np0 = c.np;
+                if (SpreadWork && _npCache.TryGetValue(l, out var c) && Time - c.at < 5) np0 = c.np;
                 else { np0 = NetworkPosition(l); _npCache[l] = (Time, np0); }
                 npAt[l] = np0;
                 return (l, d: np0 is null ? double.MaxValue : Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np0.Lat, np0.Lon));
