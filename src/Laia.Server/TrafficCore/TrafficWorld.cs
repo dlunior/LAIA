@@ -10937,7 +10937,8 @@ public sealed partial class TrafficWorld
             for (var j = i + 1; j < arr.Count; j++)
             {
                 var a = arr[i]; var b = arr[j];
-                if (a.Rwy!.Runway == b.Rwy!.Runway || !SameStream(a, b) || (a.Pos - b.Pos).Length > 25 * nm) continue;
+                // Runways sequenced together already (close parallels, crossing runways) are the landing sequence's.
+                if (a.Rwy!.Runway == b.Rwy!.Runway || CloseParallel(a.Rwy, b.Rwy!) || Crossing(a.Rwy, b.Rwy!) is not null || !SameStream(a, b) || (a.Pos - b.Pos).Length > 25 * nm) continue;
                 var (lead, back) = V2.Dot(b.Pos - a.Pos, V2.FromBearing(a.Heading)) > 0 ? (b, a) : (a, b);
                 var target = Target(lead.AltFt, back.AltFt);
                 // Only when it's closing up (a stream already steady a few miles apart is left alone — CI, 14 Dec: a rush
@@ -10950,7 +10951,8 @@ public sealed partial class TrafficWorld
                 var clearAhead = !Flights.Any(o => o != lead && o != back && !o.OnGround && !o.Done && o.Kind == "arrival" && Math.Abs(o.AltFt - lead.AltFt) < 1500
                     && (o.Pos - lead.Pos).Length < 10 * nm && V2.Dot(o.Pos - lead.Pos, V2.FromBearing(lead.Heading)) > 0);
                 var key = lead.Callsign + ">" + back.Callsign;
-                if (faster > lead.Ias + 5 && clearAhead && MinGap(lead, faster / Math.Max(1, lead.Ias), back, 1) >= target)
+                // Not sped up once in its landing sequence: the sequence owns its speed there.
+                if (!lead.InSeq && faster > lead.Ias + 5 && clearAhead && MinGap(lead, faster / Math.Max(1, lead.Ias), back, 1) >= target)
                 {
                     if (_streamLogged.Add(key + "+")) Log($"{lead.Callsign}: increase speed to {faster:0} knots, staying ahead of {back.Callsign} on {StreamKey(lead)} ({lead.Rwy.Ident} and {back.Rwy.Ident}, {(lead.Pos - back.Pos).Length / nm:0.0} nm apart)");
                     lead.BoostKt = faster; lead.BoostUntil = Time + 60;
@@ -10989,7 +10991,7 @@ public sealed partial class TrafficWorld
                 var clearAhead = !Flights.Any(x => x != o && !x.OnGround && !x.Done && x.Kind == "arrival" && Math.Abs(x.AltFt - o.AltFt) < 1500
                     && (x.Pos - o.Pos).Length < 10 * nm && V2.Dot(x.Pos - o.Pos, V2.FromBearing(o.Heading)) > 0);
                 var k = faster / Math.Max(1, o.Ias);
-                if (faster > o.Ias + 5 && clearAhead)
+                if (!o.InSeq && faster > o.Ias + 5 && clearAhead)
                 {
                     if (_streamLogged.Add(o.Callsign + ">you+")) Log($"{o.Callsign}: increase speed to {faster:0} knots, staying ahead of {UserCallsign} (you) on {uKey} ({(o.Pos - up).Length / nm:0.0} nm)");
                     o.BoostKt = faster; o.BoostUntil = Time + 60;
