@@ -657,8 +657,7 @@ public sealed partial class TrafficWorld
         if (usable.Count == 0) return;
         // The real ATIS always decides when it names the runways; the wind is only the fallback.
         // Every runway it names is used: several landing runways (Orlando lands 35L and 36L) and several departure runways.
-        List<RunwayEnd> Ends(IEnumerable<string> ids) => ids.Where(id => !_atis.Closed.Contains(id))
-            .Select(id => Apt.Ends.FirstOrDefault(e => e.Ident == id)).Where(e => e is not null).Select(e => e!).Distinct().OrderByDescending(e => e.LengthM).ToList();
+        List<RunwayEnd> Ends(IEnumerable<string> ids, bool dep = false) => AtisEnds(ids, dep);
         if (peak && PeakConfig(usable, Ends) is { } pc)
         {
             // Peak (user, 22 Nov: "for Peak I would not change ops unless the tailwind component is greater than five
@@ -678,8 +677,8 @@ public sealed partial class TrafficWorld
         var atisArrs = peak ? new List<RunwayEnd>() : Ends(AtisLanding);
         if (atisArrs.Count > 0)
         {
-            var atisDeps = Ends(AtisDeparting);
-            if (atisDeps.Count == 0) atisDeps = new() { atisArrs[0] };
+            var atisDeps = Ends(AtisDeparting, true);
+            if (atisDeps.Count == 0) atisDeps = DepsWhenAtisUnmatched(usable, atisArrs);
             // The main departure runway is one not also used for landing, when there is one.
             atisDeps = atisDeps.OrderBy(e => atisArrs.Any(a => a.Runway == e.Runway) ? 1 : 0).ThenByDescending(e => e.LengthM).ToList();
             if (!ArrRwys.SequenceEqual(atisArrs) || !DepRwys.SequenceEqual(atisDeps))
@@ -760,13 +759,13 @@ public sealed partial class TrafficWorld
     /// names fewer (a night configuration: KORD, 18 Nov, one landing runway and six closed under a daytime rush). Without
     /// an ATIS, the learned days in this wind. rank: 2 ATIS, 1 learned days; null when neither (the wind decides).
     /// </summary>
-    private (List<RunwayEnd> arr, List<RunwayEnd> dep, string why, int rank)? PeakConfig(List<RunwayEnd> usable, Func<IEnumerable<string>, List<RunwayEnd>> ends)
+    private (List<RunwayEnd> arr, List<RunwayEnd> dep, string why, int rank)? PeakConfig(List<RunwayEnd> usable, Func<IEnumerable<string>, bool, List<RunwayEnd>> ends)
     {
         var learned = RealConfig(usable);
-        var aA = ends(AtisLanding);
+        var aA = ends(AtisLanding, false);
         if (aA.Count == 0) return learned is { } l0 ? (l0.arr, l0.dep, l0.why + ", Peak test", 1) : null;
-        var aD = ends(AtisDeparting);
-        if (aD.Count == 0) aD = new() { aA[0] };
+        var aD = ends(AtisDeparting, true);
+        if (aD.Count == 0) aD = DepsWhenAtisUnmatched(usable, aA);
         aD = aD.OrderBy(e => aA.Any(a => a.Runway == e.Runway) ? 1 : 0).ThenByDescending(e => e.LengthM).ToList();
         var why = $"from the real ATIS{(!string.IsNullOrEmpty(_atis.CodeArr) ? " info " + _atis.CodeArr : "")}";
         if (learned is { } l)
@@ -786,6 +785,62 @@ public sealed partial class TrafficWorld
             }
         }
         return (aA, aD, why + ", Peak test", 2);
+    }
+
+    private readonly HashSet<string> _atisNoted = new();
+
+    /// <summary>
+    /// The runway ends an ATIS names. A number without its L/C/R ("departing 24, 25" at KLAX, 14 Dec) is one of that
+    /// number's runways, and the real data picks which: those real departures (arrivals) used within a fifth of the most
+    /// used of them (KLAX 25: 25R 6,286, 25L 240 → 25R); with no real data, for departures those not landing, else all.
+    /// A name with no such runway is logged, never quietly dropped (0.1.376 departed every KLAX flight off 25L, the
+    /// landing runway, because "24" and "25" matched nothing).
+    /// </summary>
+    private List<RunwayEnd> AtisEnds(IEnumerable<string> ids, bool dep)
+    {
+        var res = new List<RunwayEnd>();
+        foreach (var id in ids)
+        {
+            if (_atis.Closed.Contains(id)) continue;
+            if (Apt.Ends.FirstOrDefault(e => e.Ident == id) is { } exact) { res.Add(exact); continue; }
+            var num = id.TrimEnd('L', 'C', 'R');
+            var cands = id.Length == num.Length && int.TryParse(num, out var n)
+                ? Apt.Ends.Where(e => int.TryParse(e.Ident.TrimEnd('L', 'C', 'R'), out var en) && en == n && !_atis.Closed.Contains(e.Ident)).ToList()
+                : new List<RunwayEnd>();
+            if (cands.Count == 0)
+            {
+                if (_atisNoted.Add("none " + id)) Log($"{Apt.Icao}: the ATIS names runway {id} {(dep ? "for departures" : "for landing")} — there's no such runway here; left out");
+                continue;
+            }
+            int Count(RunwayEnd e) => dep ? (Learned?.Departures.TryGetValue(e.Ident, out var d) == true ? d!.Count : 0)
+                                          : (Learned?.Arrivals.TryGetValue(e.Ident, out var a) == true ? a!.Count : 0);
+            var max = cands.Max(Count);
+            List<RunwayEnd> pick;
+            string why;
+            if (max > 0) { pick = cands.Where(e => Count(e) * 5 >= max).ToList(); why = "real " + (dep ? "departures" : "arrivals") + ": " + string.Join(", ", cands.OrderByDescending(Count).Select(e => $"{e.Ident} {Count(e):N0}")); }
+            else if (dep && cands.Where(e => !AtisLanding.Contains(e.Ident)).ToList() is { Count: > 0 } notLanding) { pick = notLanding; why = "no real data; the one not landing"; }
+            else { pick = cands; why = "no real data"; }
+            res.AddRange(pick);
+            var key = $"{id}>{string.Join("/", pick.Select(e => e.Ident))}";
+            if (_atisNoted.Add(key)) Log($"{Apt.Icao}: the ATIS says runway {id} {(dep ? "for departures" : "for landing")} without L/C/R — {string.Join(", ", pick.Select(e => e.Ident))} ({why})");
+        }
+        return res.Distinct().OrderByDescending(e => e.LengthM).ToList();
+    }
+
+    /// <summary>
+    /// The ATIS named departure runways but none matched: the runways real traffic departs in this direction (the learned
+    /// days), never quietly the landing runway; only with no real data the main landing runway, logged.
+    /// </summary>
+    private List<RunwayEnd> DepsWhenAtisUnmatched(List<RunwayEnd> usable, List<RunwayEnd> arrs)
+    {
+        if (AtisDeparting.Count > 0 && RealConfig(usable) is { } rc && rc.dep.Where(e => Math.Abs(Geo2.Diff(e.Heading, arrs[0].Heading)) < 60).ToList() is { Count: > 0 } rd)
+        {
+            if (_atisNoted.Add("unmatched " + string.Join(",", rd.Select(e => e.Ident))))
+                Log($"{Apt.Icao}: the ATIS's departure runways ({string.Join(", ", AtisDeparting)}) match none here — departing {string.Join(", ", rd.Select(e => e.Ident))} as real traffic does this way round");
+            return rd;
+        }
+        if (AtisDeparting.Count > 0 && _atisNoted.Add("fallback")) Log($"{Apt.Icao}: the ATIS's departure runways ({string.Join(", ", AtisDeparting)}) match none here and there's no real data — departing {arrs[0].Ident}, the main landing runway");
+        return new() { arrs[0] };
     }
 
     private string _livePendingSig = "";
