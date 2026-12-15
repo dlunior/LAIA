@@ -8758,7 +8758,10 @@ public sealed partial class TrafficWorld
                     var key = StreamKey(f);
                     var counts = StreamCounts(key, f);
                     var n = counts.Values.Sum() + 1;
-                    pick = opts.Where(r => Used(r) > 0).OrderByDescending(r => Used(r) * n - counts.GetValueOrDefault(r.Runway)).ThenByDescending(Used).FirstOrDefault() ?? cur;
+                    double Behind(RunwayEnd r) => Used(r) * n - counts.GetValueOrDefault(r.Runway);
+                    pick = opts.Where(r => Used(r) > 0).OrderByDescending(Behind).ThenByDescending(Used).FirstOrDefault() ?? cur;
+                    // The runway it was given stays when it's within one landing of the split (no swapping for the count).
+                    if (pick != cur && Used(cur) > 0 && Behind(cur) >= Behind(pick) - 1) pick = cur;
                     why = $"real split for {key}: {string.Join(", ", opts.Select(o => $"{o.Ident} {100 * Used(o):0}%"))}; this hour {string.Join(", ", opts.Select(o => $"{o.Ident} {counts.GetValueOrDefault(o.Runway)}"))}";
                     // LAIA's out ("if a runway has room"): another runway real traffic from there uses, with room two minutes or more
                     // sooner — the first plan isn't a change (changes need two minutes).
