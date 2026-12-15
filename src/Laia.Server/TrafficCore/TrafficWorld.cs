@@ -11203,8 +11203,7 @@ public sealed partial class TrafficWorld
                 var (lead, back) = V2.Dot(b.Pos - a.Pos, V2.FromBearing(a.Heading)) > 0 ? (b, a) : (a, b);
                 // The 19 Nov gaps by where they are (user, 14 Dec: "aircraft need to be spaced properly ... 10 nm before the
                 // STAR, 7 on it, 5 on the approach"); 7 above 18,000 ft at the least.
-                var target = Math.Max(Math.Max(lead.AltFt, back.AltFt) > 18000 ? 7 : 0,
-                    Math.Max(InjectGap(back.AppNm, back.StarNm)((back.ThrS - back.S) / nm), InjectGap(lead.AppNm, lead.StarNm)((lead.ThrS - lead.S) / nm)));
+                var target = Target(lead.AltFt, back.AltFt);   // PROBE: old target
                 // Acts when it's closing up, and also when it's already inside the gap even if opening (KLAX, 14 Dec: JBU2501
                 // and AAL2902 side by side on SEAVU2 were left alone because the faster one was pulling ahead); a stream
                 // steady at the gap or more is left alone (CI, 14 Dec: a rush 3 nm apart was slowed to 210 kt all round).
