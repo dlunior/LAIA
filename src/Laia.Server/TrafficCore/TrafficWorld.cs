@@ -238,6 +238,8 @@ public sealed class Flight
     /// <summary>Its place in the landing order: its unhindered time when first sequenced (NaN: not yet). Stretching its
     /// path (delay vectors, the trombone) doesn't change it, so it can't swap the order.</summary>
     public double OrderKey = double.NaN;
+    /// <summary>The arrival it has been plainly in front of on the same way since PlainSince (the order swap after 15 s).</summary>
+    public Flight? PlainAheadOf; public double PlainSince;
     /// <summary>Track nm to the threshold where its STAR starts and where it leaves the STAR (vectors/approach), as built.</summary>
     public double StarNm = double.NaN, AppNm = double.NaN;
     /// <summary>Broken off or gone around: placed behind everyone nearer the runway than it when re-sequenced.</summary>
@@ -1593,6 +1595,28 @@ public sealed partial class TrafficWorld
                 // …unless the one behind is already established on the final: then the detour has put the one ahead
                 // behind it, and the only other way out is to break it off (KORD, 19 Nov: UAL770 vectored off for DAL1390
                 // while AAL2740 was on the final 8 nm behind — AAL2740 was broken off "327 s short").
+                // Plainly ahead on the same path (user, 15 Dec, NAS Peak at KLAX: 12 aircraft broken off or sent round
+                // "behind" one they were in front of — SKW5390 was 5.2 nm ahead of AAL3148): more than 1 nm ahead of it
+                // along its way, within 1.5 nm of its line, going its way and fewer flying miles to go, for 15 s — they
+                // swap at once, whatever the timings or a detour (KL1's rule for the user, between any two arrivals).
+                {
+                    var ax = V2.FromBearing(a.Heading);
+                    var rel = b.Pos - a.Pos;
+                    var along = V2.Dot(rel, ax) / Geo2.MPerNm;
+                    var side = Math.Abs(rel.X * ax.Y - rel.Y * ax.X) / Geo2.MPerNm;
+                    var plain = along > 1 && side < 1.5 && Math.Abs(Geo2.Diff(a.Heading, b.Heading)) < 30 && db < da - 0.5 && !b.OnGround && !a.OnGround;
+                    if (!plain) { if (b.PlainAheadOf == a) b.PlainAheadOf = null; }
+                    else if (b.PlainAheadOf != a) { b.PlainAheadOf = a; b.PlainSince = Time; }
+                    else if (Time - b.PlainSince >= 15)
+                    {
+                        b.PlainAheadOf = null;
+                        (a.OrderKey, b.OrderKey) = (b.OrderKey, a.OrderKey);
+                        ordered[k] = b; ordered[k + 1] = a;
+                        a.Frozen = true; b.Frozen = true;
+                        Log($"{b.Callsign}: now ahead of {a.Callsign} for {b.Rwy!.Ident} — it's {along:0.0} nm in front on the same way ({db:0} nm to go against {da:0})");
+                        continue;
+                    }
+                }
                 var bOnFinal = db < 15 && b.Rwy is { } brw && Math.Abs(brw.Offset(b.Pos)) < 0.6 * Geo2.MPerNm && brw.Along(b.Pos) < 0;
                 if (!bOnFinal && (Time - a.LastVector < 600 || Time - a.LastTrombone < 60 && !double.IsNaN(a.BaseTurnNm))) continue;
                 // …and it also fits behind the one ahead of them both (AAL1974 swapped ahead of AAL2616 and then had to
