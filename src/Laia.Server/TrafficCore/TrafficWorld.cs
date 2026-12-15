@@ -252,7 +252,7 @@ public sealed class Flight
     /// <summary>Its place against the user decided (13 Dec): from then on it only changes by the sticky rules.</summary>
     public bool UserSideKnown;
     /// <summary>Since when the flying miles have said the other side (NaN: they don't), and how many times it changed side.</summary>
-    public double UserSwapSince = double.NaN; public int UserSwaps;
+    public double UserSwapSince = double.NaN, UserPlainSince = double.NaN; public int UserSwaps;
     /// <summary>The real tracks off its STAR (shortest to longest), which one it flies, and where that one leaves the STAR.</summary>
     public List<(int cut, List<V2> pts, double lenNm)>? Fan;
     public int FanIdx = -1;
@@ -9410,6 +9410,31 @@ public sealed partial class TrafficWorld
                     Log($"{o.Callsign}: ahead of {me.Callsign} (you) for {me.Rwy?.Ident} — {(d < du - TieNm ? $"it's {du - d:0} flying nm closer to the runway" : oFinal ? "already on its final" : "a tie within 5 flying nm — it was already ahead of you")} ({d:0} against {du:0} flying nm)");
                 }
                 continue;
+            }
+            // Plainly behind you on the same path (user, 15 Dec, KLAX: UAL2368 was turned in 2–2.6 nm behind the user on
+            // the same final, 2,000 ft below — "it was given a good turn behind me... all it had to do was slow down" — but
+            // stayed "ahead" for 3 minutes under the 10 nm / 20 nm rule: "follow UAL2368 … don't speed up", then a 2.0 nm
+            // loss, a go-around and two break-offs): behind you along your way, within 1.5 nm of your line, going your way
+            // and further from the runway by flying miles, for 15 s — it's put behind you at once, whatever the distance.
+            if (!behind && !oFinal && me.Rwy is { } mr && o.Rwy is { } orr && mr.Runway == orr.Runway)
+            {
+                var ax = V2.FromBearing(me.Heading);
+                var rel = o.Pos - me.Pos;
+                var along = V2.Dot(rel, ax) / Geo2.MPerNm;
+                var side = Math.Abs(rel.X * ax.Y - rel.Y * ax.X) / Geo2.MPerNm;
+                var plain = along < -1 && side < 1.5 && Math.Abs(Geo2.Diff(o.Heading, me.Heading)) < 30 && d > du + 1 && du < 45;
+                if (plain)
+                {
+                    if (double.IsNaN(o.UserPlainSince)) o.UserPlainSince = Time;
+                    else if (Time - o.UserPlainSince >= 15)
+                    {
+                        o.UserPlainSince = double.NaN; o.UserSwapSince = double.NaN; o.UserSwaps++;
+                        o.BehindUser = true; o.BehindUserAt = Time; o.KeepSpeedTo5 = false; o.OrderKey = me.OrderKey + 1;
+                        Log($"{o.Callsign}: moved behind {me.Callsign} (you) — it's {-along:0.0} nm behind you on your way ({d:0} against {du:0} flying nm); change {o.UserSwaps} for it");
+                        continue;
+                    }
+                }
+                else o.UserPlainSince = double.NaN;
             }
             var frozen = d < FrozenNm || du < FrozenNm;
             var other = behind ? d < du - SwapNm : d > du + SwapNm;
