@@ -4841,6 +4841,13 @@ public sealed partial class TrafficWorld
         // No more turning in the first 25 nm than real departures off this runway do (98 in 100 of them), plus a little.
         var maxTurn = (ShapeReference("departure", rwy)?.TurnP98 ?? 200) + 20;
         bool TooTurny(List<AirPoint> c) => TotalTurn(head.Concat(c.Select(q => q.P)).ToList(), 25 * nm) > maxTurn;
+        // Every candidate is judged and flown as the aircraft really turns (user, 15 Dec, KIAH: "heading 292 for 3 nm"
+        // off 15R, a 140° turn from runway heading with only 1 nm before it, was drawn so tight it came out as a left turn
+        // the long way round — about 350° of turning, crossing its own track 2 nm from the runway; real departures there
+        // turn 150–180° in all, to the right): each corner is the arc the aircraft flies at the speed real departures fly
+        // here (plus some wind), the shorter way round, re-aiming as it turns; what falls outside the cone that way loses.
+        var turnR = DepTurnRadiusM(rwy);
+        List<AirPoint> Fly(List<AirPoint> c) => Flyable(start, dir0, c, turnR);
         var best = (List<AirPoint>?)null; var bestKey = double.MinValue; var bestNote = ""; var bestIn = 0.0;
         var pubIn = double.NaN;
         if (published is { Count: > 0 })
@@ -4886,9 +4893,9 @@ public sealed partial class TrafficWorld
                         simple = Simplify(new[] { start }.Concat(trail).ToList(), tol * nm).Skip(1).ToList();
                     }
                     var vec = simple.Select(q => new AirPoint(q, "")).ToList();
-                    var c = vec.Concat(tail).ToList();
+                    var c = Fly(vec.Concat(tail).ToList());
                     var (ins, outNm) = Fit(c);
-                    var k = ins - skipPen - 0.004 * vec.Count - 0.0008 * Len(c, vec.Count + 1) - 0.001 * outNm - (TooTurny(c) ? 0.5 : 0);
+                    var k = ins - skipPen - 0.004 * vec.Count - 0.0008 * Len(c, c.Count - tail.Count + 1) - 0.001 * outNm - (TooTurny(c) ? 0.5 : 0);
                     if (k > bestKey)
                     {
                         bestKey = k; best = c; bestIn = ins;
@@ -4904,9 +4911,9 @@ public sealed partial class TrafficWorld
                 var lead = a > 0 ? new List<AirPoint> { new(p1, "") } : new List<AirPoint>();
                 void Try(List<AirPoint> vec, int segs, string what)
                 {
-                    var c = lead.Concat(vec).Concat(tail).ToList();
+                    var c = Fly(lead.Concat(vec).Concat(tail).ToList());
                     var (ins, outNm) = Fit(c);
-                    var k = ins - skipPen - 0.004 * segs - 0.0008 * Len(c, lead.Count + vec.Count + 1) - 0.001 * outNm - (TooTurny(c) ? 0.5 : 0);
+                    var k = ins - skipPen - 0.004 * segs - 0.0008 * Len(c, c.Count - tail.Count + 1) - 0.001 * outNm - (TooTurny(c) ? 0.5 : 0);
                     if (k > bestKey) { bestKey = k; best = c; bestIn = ins; bestNote = (a > 0 ? $"on {a:0} nm, " : "") + what; }
                 }
                 if ((to - p1).Length > nm) Try(new List<AirPoint>(), 0, $"direct {tailName}");
@@ -4929,6 +4936,73 @@ public sealed partial class TrafficWorld
         lock (_coneVec) _coneVec[key] = res;
         return res;
     }
+    /// <summary>
+    /// The points as an aircraft at this turn radius flies them from here on this heading: at each corner of more than
+    /// 15° it turns the shorter way round, 5° at a time, re-aiming at the next point as it goes, then straight on. A
+    /// point inside its turn is given up on after the turn it needed plus 45° (straight there from where it is).
+    /// </summary>
+    internal static List<AirPoint> Flyable(V2 start, double dir, List<AirPoint> pts, double r)
+    {
+        var res = new List<AirPoint>(pts.Count + 16);
+        var p = start; var h = dir;
+        var step = r * 5 * Math.PI / 180;
+        foreach (var q in pts)
+        {
+            var to = q.P - p;
+            if (to.Length < 30) { res.Add(q); continue; }
+            var d0 = Geo2.Diff(h, to.Bearing);
+            if (Math.Abs(d0) > 15)
+            {
+                var sign = Math.Sign(d0); var turned = 0.0;
+                while (turned < Math.Abs(d0) + 45)
+                {
+                    var dd = Geo2.Diff(h, (q.P - p).Bearing);
+                    if (Math.Abs(dd) <= 5 || Math.Sign(dd) != sign) break;
+                    h = Geo2.Norm(h + 5 * sign); turned += 5;
+                    p += V2.FromBearing(h, step);
+                    res.Add(new AirPoint(p, ""));
+                }
+            }
+            res.Add(q);
+            if ((q.P - p).Length > 30) h = (q.P - p).Bearing;
+            p = q.P;
+        }
+        return res;
+    }
+
+    /// <summary>
+    /// A departure's turn radius off this runway: at the median ground speed real departures fly 2–8 nm out (their
+    /// tracks' times; at least 200 kt, at most 280), plus 20 kt for the wind, at 25° of bank (user, 14 Dec, KK2: KIAH
+    /// 33L departures turned about 3°/s at 219 kt because the corners were drawn for the type table's 190 kt).
+    /// </summary>
+    private double DepTurnRadiusM(RunwayEnd rwy)
+    {
+        lock (_depSpeed)
+        {
+            if (!ReferenceEquals(_depSpeedFor, Learned)) { _depSpeed.Clear(); _depSpeedFor = Learned; }
+            if (_depSpeed.TryGetValue(rwy.Ident, out var hit)) return hit;
+        }
+        var speeds = new List<double>();
+        if (Learned is { } lp)
+            foreach (var smp in lp.Samples.Where(x => x.Kind == "departure" && x.Runway == rwy.Ident && x.Points.Count >= 4).Take(300))
+                for (var i = 1; i < smp.Points.Count; i++)
+                {
+                    var a = smp.Points[i - 1]; var b = smp.Points[i];
+                    if (a.Length < 4 || b.Length < 4 || b[3] - a[3] < 5) continue;
+                    var dn = Apt.Map.ToXY(b[0], b[1]).Length / Geo2.MPerNm;
+                    if (dn < 2 || dn > 8) continue;
+                    speeds.Add(Geo2.DistanceNm(a[0], a[1], b[0], b[1]) / ((b[3] - a[3]) / 3600));
+                }
+        speeds.Sort();
+        var kt = Math.Clamp(speeds.Count >= 20 ? speeds[speeds.Count / 2] : 220, 200, 280) + 20;
+        var v = kt * Kt;
+        var r = v * v / (G * Math.Tan(25 * Math.PI / 180));
+        lock (_depSpeed) _depSpeed[rwy.Ident] = r;
+        return r;
+    }
+    private readonly Dictionary<string, double> _depSpeed = new();
+    private object? _depSpeedFor;
+
     private readonly Dictionary<string, (List<AirPoint> pts, string note)?> _coneVec = new();
     private object? _coneVecFor;
 
@@ -5154,7 +5228,7 @@ public sealed partial class TrafficWorld
         // Keep going 30 nm past the last point so the path never runs out before the aircraft is removed.
         var last = pts[^1].P; var prev = pts[^2].P;
         pts.Add(new AirPoint(last + (last - prev).Unit * (30 * Geo2.MPerNm), ""));
-        f.Path = DeparturePath(pts.Select(p => p.P).ToList(), out var depMap);
+        f.Path = DeparturePath(pts.Select(p => p.P).ToList(), out var depMap, rwy);
         CheckLoops(f, "departure route");
         SetSpeedLimits(f, pts, depMap);
         if (f.DepRef is { } dr2) RealClimbBand(f, rwy, dr2); else RealClimbCeilings(f, rwy);
@@ -6099,10 +6173,13 @@ public sealed partial class TrafficWorld
     /// about 190 kt in the first 3 nm, 230 to 8 nm, 250 below 10,000 ft and 290 above, the height from a normal climb
     /// (about 800 ft per nm), each at 25° of bank.
     /// </summary>
-    private PathGeom DeparturePath(List<V2> pts, out List<int> map)
+    private PathGeom DeparturePath(List<V2> pts, out List<int> map, RunwayEnd? rwy = null)
     {
         var cum = new double[pts.Count];
         for (var i = 1; i < pts.Count; i++) cum[i] = cum[i - 1] + (pts[i] - pts[i - 1]).Length / Geo2.MPerNm;
+        // Within 10 nm, corners never tighter than real departures off this runway fly them (their real speed there,
+        // plus wind — KK2, 14 Dec: KIAH 33L departures turned ~3°/s at 219 kt on corners drawn for 190 kt).
+        var realR = rwy is not null ? DepTurnRadiusM(rwy) : 0;
         double R(int i)
         {
             if (i <= 1) return 30;
@@ -6110,7 +6187,8 @@ public sealed partial class TrafficWorld
             var alt = Math.Min(Apt.ElevationFt + 800 * dNm, 18000);
             var ias = dNm < 3 ? 190 : dNm < 8 ? 230 : alt < 10000 ? 250 : 290;
             var v = Wind.Tas(ias, alt) * Kt;
-            return Math.Max(600, v * v / (G * Math.Tan(25 * Math.PI / 180)));
+            var r = Math.Max(600, v * v / (G * Math.Tan(25 * Math.PI / 180)));
+            return dNm >= 1.5 && dNm < 10 ? Math.Max(r, realR) : r;
         }
         var radii = Enumerable.Range(0, pts.Count).Select(R).ToList();
         var (p2, r2) = TurnBacks(pts, radii, out map);
