@@ -2376,6 +2376,9 @@ public sealed partial class TrafficWorld
         return d.TryGetValue(key, out var v) ? v : new List<ScheduleLeg>();
     }
 
+    /// <summary>Room now before the real split on the first plan — built, held back until the rush tests pass with it.</summary>
+    private const bool RoomFirstOnFirstPlan = false;
+
     private bool Keep(ScheduleLeg l) => KeepAirframe(l.Reg.Length > 0 ? l.Reg : l.Callsign);
 
     private bool KeepAirframe(string key) => KeepAtLevel(Level, key);
@@ -9060,7 +9063,9 @@ public sealed partial class TrafficWorld
                     // none has room, the split stands (the sequence takes the delay as before).
                     // Judged within 60 nm only: further out the delay is still the metering's and the speeds' to take, and a
                     // guess at "room" there only scatters the stream (CI, 15 Dec: the 230 nm rush went 12/4 and broke one off).
-                    if ((f.ThrS - f.S) / nm <= 60 && !HasRoom(pick, dPick))
+                    // HELD BACK in 0.1.378 (CI, 15 Dec): moving the first plan off the split's runway for room made the 110 nm
+                    // rush break two off (DAL613, DAL615 behind DAL612) — the side-by-side guard and the 2-minute out stand.
+                    if (RoomFirstOnFirstPlan && (f.ThrS - f.S) / nm <= 60 && !HasRoom(pick, dPick))
                     {
                         var p0 = pick;
                         var alt = opts.Where(r => r.Runway != p0.Runway && NotOver(r)).Select(r => (r, d: Delay(r, out _)))
