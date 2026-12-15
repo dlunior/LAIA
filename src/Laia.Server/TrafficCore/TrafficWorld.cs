@@ -238,6 +238,8 @@ public sealed class Flight
     /// <summary>Its place in the landing order: its unhindered time when first sequenced (NaN: not yet). Stretching its
     /// path (delay vectors, the trombone) doesn't change it, so it can't swap the order.</summary>
     public double OrderKey = double.NaN;
+    /// <summary>The arrival it has been plainly in front of on the same way since PlainSince (the order swap after 15 s).</summary>
+    public Flight? PlainAheadOf; public double PlainSince;
     /// <summary>Track nm to the threshold where its STAR starts and where it leaves the STAR (vectors/approach), as built.</summary>
     public double StarNm = double.NaN, AppNm = double.NaN;
     /// <summary>Broken off or gone around: placed behind everyone nearer the runway than it when re-sequenced.</summary>
@@ -345,11 +347,14 @@ public sealed partial class TrafficWorld
         {
             if (_logWrap is { } w) return w;
             var target = _log;
-            return _logWrap = l => { _recentLog.Enqueue($"{Time,6:0} {l}"); while (_recentLog.Count > 600) _recentLog.TryDequeue(out _); target(l); };
+            return _logWrap = l => { if (_deferLog is { } b) { b.Add(l); return; } _recentLog.Enqueue($"{Time,6:0} {l}"); while (_recentLog.Count > 600) _recentLog.TryDequeue(out _); target(l); };
         }
         set { _log = value ?? (_ => { }); _logWrap = null; }
     }
     private Action<string> _log = _ => { };
+    /// <summary>While the per-aircraft checks run on several cores, each one's log lines wait here and are written in order after.</summary>
+    [ThreadStatic] private static List<string>? _deferLog;
+    private readonly object _par = new();
     private Action<string>? _logWrap;
     /// <summary>The last few hundred lines logged (for what led up to an unrealistic turn).</summary>
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> _recentLog = new();
@@ -1433,14 +1438,44 @@ public sealed partial class TrafficWorld
         var sig = string.Join(",", ArrRwys.Select(e => e.Ident)) + "|" + string.Join(",", DepRwys.Select(e => e.Ident));
         if (_rwySig.Length > 0 && sig != _rwySig) { try { FlowChanged(); } catch (Exception ex) { Log("Runway change: " + ex.Message); } }
         _rwySig = sig;
+        // Each aircraft's own checks after it has moved (the restrictions, the real bands, how it flies against real
+        // traffic) on several cores at once at a busy airport (user, 15 Dec: the NAS at 8% with KLAX's work on one core
+        // — "use the cores"); its moving stays one at a time (it shares the runways, the gates and the taxiways).
+        var parChecks = SpreadWork && Flights.Count(x => !x.Done) >= 40;
+        void Checks(Flight f)
+        {
+            CheckPlannedIntercept(f); WatchFlown(f); BandSample(f); CaptureCheck(f);
+            if (!f.OnGround && f.Checks.Count > 0) CheckRestrictions(f);
+            if (!f.OnGround && f.Fixes.Count > 0) CheckFixes(f);
+        }
+        var moved = new List<Flight>(Flights.Count);
         foreach (var f in Flights.ToList())
         {
             if (f.Done) continue;
             if (!f.BrandChecked) { f.BrandChecked = true; try { CheckBrand(f); } catch { } }
-            try { Advance(f, dt); RecordTrail(f); CheckPlannedIntercept(f); WatchFlown(f); BandSample(f); CaptureCheck(f); if (!f.OnGround && f.Checks.Count > 0) CheckRestrictions(f); if (!f.OnGround && f.Fixes.Count > 0) CheckFixes(f); }
+            try { Advance(f, dt); RecordTrail(f); if (!parChecks) Checks(f); else moved.Add(f); }
             catch (Exception ex) { Log($"{f.Callsign}: {ex.Message}; removed"); f.Done = true; }
         }
-        Mark("flying and checks");
+        Mark("flying");
+        if (parChecks)
+        {
+            var bufs = new List<string>?[moved.Count];
+            var failed = new string?[moved.Count];
+            Parallel.For(0, moved.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount - 1) }, i =>
+            {
+                var b = new List<string>();
+                _deferLog = b;
+                try { Checks(moved[i]); }
+                catch (Exception ex) { failed[i] = ex.Message; }
+                finally { _deferLog = null; bufs[i] = b; }
+            });
+            for (var i = 0; i < moved.Count; i++)
+            {
+                if (bufs[i] is { } b) foreach (var line in b) Log(line);
+                if (failed[i] is { } msg) { Log($"{moved[i].Callsign}: {msg}; removed"); moved[i].Done = true; }
+            }
+        }
+        Mark("checks");
         foreach (var f in Flights.Where(f => f.Done && f.Spot is not null)) f.Spot = null;
         foreach (var f in _coneReplan.ToList())
         {
@@ -1560,6 +1595,31 @@ public sealed partial class TrafficWorld
                 // …unless the one behind is already established on the final: then the detour has put the one ahead
                 // behind it, and the only other way out is to break it off (KORD, 19 Nov: UAL770 vectored off for DAL1390
                 // while AAL2740 was on the final 8 nm behind — AAL2740 was broken off "327 s short").
+                // Plainly ahead on the same path (user, 15 Dec, NAS Peak at KLAX: 12 aircraft broken off or sent round
+                // "behind" one they were in front of — SKW5390 was 5.2 nm ahead of AAL3148): more than 1 nm ahead of it
+                // along its way, within 1.5 nm of its line, going its way and fewer flying miles to go, for 15 s — they
+                // swap at once, whatever the timings or a detour (KL1's rule for the user, between any two arrivals).
+                {
+                    var ax = V2.FromBearing(a.Heading);
+                    var rel = b.Pos - a.Pos;
+                    var along = V2.Dot(rel, ax) / Geo2.MPerNm;
+                    var side = Math.Abs(rel.X * ax.Y - rel.Y * ax.X) / Geo2.MPerNm;
+                    // "The same way": b is on a's own path where a will be that far on, and the miles to go agree with it.
+                    var onPath = a.Path is { } apth && (apth.At(Math.Min(a.S + along * Geo2.MPerNm, apth.Length)).p - b.Pos).Length < 1.5 * Geo2.MPerNm;
+                    var plain = along > 3 && side < 1.5 && onPath && da - db > 3 && Math.Abs((da - db) - along) < 2 && db < 40 && db > 5
+                        && Math.Abs(Geo2.Diff(a.Heading, b.Heading)) < 30 && !b.OnGround && !a.OnGround;
+                    if (!plain) { if (b.PlainAheadOf == a) b.PlainAheadOf = null; }
+                    else if (b.PlainAheadOf != a) { b.PlainAheadOf = a; b.PlainSince = Time; }
+                    else if (Time - b.PlainSince >= 15 && (k == 0 || ordered[k - 1] is var bf && (bf.Path is null || (b.ThrS - b.S) - (bf.ThrS - bf.S) > 3 * Geo2.MPerNm)))
+                    {
+                        b.PlainAheadOf = null;
+                        (a.OrderKey, b.OrderKey) = (b.OrderKey, a.OrderKey);
+                        ordered[k] = b; ordered[k + 1] = a;
+                        a.Frozen = true; b.Frozen = true;
+                        Log($"{b.Callsign}: now ahead of {a.Callsign} for {b.Rwy!.Ident} — it's {along:0.0} nm in front on the same way ({db:0} nm to go against {da:0})");
+                        continue;
+                    }
+                }
                 var bOnFinal = db < 15 && b.Rwy is { } brw && Math.Abs(brw.Offset(b.Pos)) < 0.6 * Geo2.MPerNm && brw.Along(b.Pos) < 0;
                 if (!bOnFinal && (Time - a.LastVector < 600 || Time - a.LastTrombone < 60 && !double.IsNaN(a.BaseTurnNm))) continue;
                 // …and it also fits behind the one ahead of them both (AAL1974 swapped ahead of AAL2616 and then had to
@@ -2186,7 +2246,7 @@ public sealed partial class TrafficWorld
     private double RealCaptureNm(RunwayEnd r)
     {
         if (Learned is not { Samples.Count: > 0 } prof) return double.NaN;
-        if (_realCapture.TryGetValue(r.Ident, out var c)) return c;
+        lock (_realCapture) if (_realCapture.TryGetValue(r.Ident, out var c)) return c;
         var l = new List<double>();
         foreach (var smp in prof.Samples)
         {
@@ -2201,7 +2261,9 @@ public sealed partial class TrafficWorld
             }
         }
         l.Sort();
-        return _realCapture[r.Ident] = l.Count >= 10 ? l[l.Count / 2] : double.NaN;
+        var res = l.Count >= 10 ? l[l.Count / 2] : double.NaN;
+        lock (_realCapture) _realCapture[r.Ident] = res;
+        return res;
     }
 
     private string BandReport(Flight f)
@@ -2297,6 +2359,26 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>The traffic level thins the real schedule (the same flights each time).</summary>
+    private List<ScheduleLeg> _deps = new(), _arrs = new();
+    private object? _legsFor; private TrafficLevel _legsLevel;
+    private readonly Dictionary<ScheduleLeg, (double at, NetPos? np)> _npCache = new();
+    private Dictionary<string, List<ScheduleLeg>>? _depsByReg, _depsByCall; private object? _depsIndexFor;
+    /// <summary>This airport's departures of an airframe (by registration) or a flight (by callsign), indexed once.</summary>
+    private List<ScheduleLeg> DepsOf(string key, bool byReg)
+    {
+        if (!ReferenceEquals(_depsIndexFor, _deps))
+        {
+            _depsIndexFor = _deps;
+            _depsByReg = _deps.Where(l => l.Reg.Length > 0).GroupBy(l => l.Reg).ToDictionary(g => g.Key, g => g.ToList());
+            _depsByCall = _deps.GroupBy(l => l.Callsign).ToDictionary(g => g.Key, g => g.ToList());
+        }
+        var d = byReg ? _depsByReg! : _depsByCall!;
+        return d.TryGetValue(key, out var v) ? v : new List<ScheduleLeg>();
+    }
+
+    /// <summary>Room now before the real split on the first plan — built, held back until the rush tests pass with it.</summary>
+    private const bool RoomFirstOnFirstPlan = false;
+
     private bool Keep(ScheduleLeg l) => KeepAirframe(l.Reg.Length > 0 ? l.Reg : l.Callsign);
 
     private bool KeepAirframe(string key) => KeepAtLevel(Level, key);
@@ -2601,8 +2683,15 @@ public sealed partial class TrafficWorld
                 Log($"{me}: traffic level now {Level}: {gone} aircraft the new level leaves out removed; the gates and arrivals refilled for it");
             }
         }
-        var deps = legs.Where(l => l.Dep == me && Keep(l)).ToList();
-        var arrs = legs.Where(l => l.Arr == me && Keep(l)).ToList();
+        // This airport's flights picked out of the schedule once per schedule and level, not four times a second (user,
+        // 15 Dec, NAS Peak at KLAX: "schedule" took 97 ms of the slow updates — the whole week re-read every update).
+        if (!ReferenceEquals(_legsFor, legs) || _legsLevel != Level)
+        {
+            _legsFor = legs; _legsLevel = Level;
+            _deps = legs.Where(l => l.Dep == me && Keep(l)).ToList();
+            _arrs = legs.Where(l => l.Arr == me && Keep(l)).ToList();
+        }
+        var deps = _deps; var arrs = _arrs;
         if (!_schedStarted)
         {
             _schedStarted = true;
@@ -2661,16 +2750,20 @@ public sealed partial class TrafficWorld
         // At the gate only 20 minutes before push-back and 10 minutes after arriving (user, 23 Nov): a departure's aircraft
         // appears at its gate 20 minutes before its time; an aircraft that has landed here stays 10 minutes at its gate,
         // longer only when its next flight pushes back within 20 minutes (a quick turn), then it's taken away.
+        // The airframes here now, once per update (was a search of every aircraft for each scheduled flight) — after the
+        // first fill above, so what it placed counts.
+        var regsHere = new HashSet<string>(Flights.Where(f => !f.Done && f.Reg.Length > 0).Select(f => f.Reg));
+        var parkedCalls = new HashSet<string>(Flights.Where(f => !f.Done && f.Kind == "parked").Select(f => f.Callsign));
         foreach (var l in deps)
         {
             var u = Until(l.DepMin);
             if (u <= 3 || u > GateBeforeMin) continue;
             if (_done.Contains(Key(l, 'D')) || CallsignBusy(l.Callsign) || FlownHere(l.Callsign, 'D') || IsUsersFlight(l.Callsign, l.Dep, l.Arr)) continue;
-            if (l.Reg.Length > 0 && Flights.Any(f => !f.Done && f.Reg == l.Reg)) continue;   // still flying in, or already there
-            if (l.Reg.Length == 0 && Flights.Any(f => !f.Done && f.Kind == "parked" && f.Callsign == l.Callsign)) continue;
+            if (l.Reg.Length > 0 && regsHere.Contains(l.Reg)) continue;   // still flying in, or already there
+            if (l.Reg.Length == 0 && parkedCalls.Contains(l.Callsign)) continue;
             var gate = FindGate(Perf.For(l.Type), l.Operator, l.Airline, l.Callsign);
             if (gate is null) continue;
-            try { var pf = SpawnParked(gate, l); pf.Callsign = l.Callsign; } catch (Exception ex) { Log($"Couldn't park {l.Callsign}: {ex.Message}"); }
+            try { var pf = SpawnParked(gate, l); pf.Callsign = l.Callsign; if (pf.Reg.Length > 0) regsHere.Add(pf.Reg); parkedCalls.Add(pf.Callsign); } catch (Exception ex) { Log($"Couldn't park {l.Callsign}: {ex.Message}"); }
         }
         foreach (var f in Flights)
         {
@@ -2679,8 +2772,7 @@ public sealed partial class TrafficWorld
             // Parked for the night (landed after 23:00 local, user 24 Nov: "after 11PM local time of the airport change
             // arriving aircraft to not despawn"): it stays for its next flight; with none in the next 12 hours, until 06:00.
             var within = f.Overnight ? 720 : GateBeforeMin;
-            var next = deps.Any(l => !_done.Contains(Key(l, 'D')) && Until(l.DepMin) is var ud && ud > -15 && ud <= within
-                && (f.Reg.Length > 0 ? l.Reg == f.Reg : l.Callsign == f.Callsign));
+            var next = (f.Reg.Length > 0 ? DepsOf(f.Reg, true) : DepsOf(f.Callsign, false)).Any(l => !_done.Contains(Key(l, 'D')) && Until(l.DepMin) is var ud && ud > -15 && ud <= within);
             if (next || (f.Overnight && NightNow)) continue;
             f.Done = true; _gateGone++;
         }
@@ -2717,8 +2809,17 @@ public sealed partial class TrafficWorld
         var npAt = new Dictionary<ScheduleLeg, NetPos?>();
         _takeOverSw.Restart();
         double UntilArr(ScheduleLeg l) => Until(l.ArrMin) + (MeterOf?.Invoke(l) ?? 0);   // later by its metering
+        // Where each is on its way, worked out every 5 s, not every update (it moves less than half a mile in that).
+        if (_npCache.Count > 3000) _npCache.Clear();
         var arrOrder = arrs.Where(l => UntilArr(l) is var u0 && u0 <= 100 && u0 >= 1)
-            .Select(l => { var np0 = NetworkPosition(l); npAt[l] = np0; return (l, d: np0 is null ? double.MaxValue : Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np0.Lat, np0.Lon)); })
+            .Select(l =>
+            {
+                NetPos? np0;
+                if (SpreadWork && _npCache.TryGetValue(l, out var c) && Time - c.at < 5) np0 = c.np;
+                else { np0 = NetworkPosition(l); _npCache[l] = (Time, np0); }
+                npAt[l] = np0;
+                return (l, d: np0 is null ? double.MaxValue : Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np0.Lat, np0.Lon));
+            })
             .OrderBy(x => x.d).Select(x => x.l).ToList();
         NetPos? NetPosOf(ScheduleLeg l) => npAt.TryGetValue(l, out var v) ? v : NetworkPosition(l);
         foreach (var l in arrOrder)
@@ -2874,7 +2975,8 @@ public sealed partial class TrafficWorld
     /// <summary>Every loop or unrealistic turn flown in this process (all airports) — for the tests and the scoreboard.</summary>
     public static readonly System.Collections.Concurrent.ConcurrentQueue<string> AllUnrealistic = new();
     /// <summary>Loops and unrealistic turns flown at this airport.</summary>
-    public int UnrealisticCount { get; private set; }
+    public int UnrealisticCount => _unrealCount;
+    private int _unrealCount;
 
     /// <summary>
     /// The flown-path watch (user, 28 Nov: "Even one loop or unrealistic turn is a failure. That's the goal."). Every AI
@@ -2916,7 +3018,7 @@ public sealed partial class TrafficWorld
         var where = (f.Rwy is { } wr ? $"{(f.Pos - wr.Threshold).Length / nm:0} nm from {wr.Ident}" : $"{f.Pos.Length / nm:0} nm from {Apt.Icao}") + $" at {f.AltFt:N0} ft";
         {
             if (!f.FlownFaults.Add(kind)) return;
-            UnrealisticCount++;
+            Interlocked.Increment(ref _unrealCount);
             var line = $"{f.Callsign}: UNREALISTIC — {what} ({where})";
             Log(line);
             var before = _recentLog.Where(l => l.Contains(f.Callsign + ":") && !l.Contains("UNREALISTIC")).TakeLast(6);
@@ -2979,7 +3081,7 @@ public sealed partial class TrafficWorld
                         {
                             Fault("cone", $"outside the real cone {rr:0} nm from {rc.Ident} ({(f.Mgr.Length > 0 ? f.Mgr : "on its way in")}; {f.Route})");
                             // Put back on the real data (once): re-planned onto the real-data path from where it is.
-                            if (!f.ConeReplanned && rr > 12 && f.Phase != "go-around") { f.ConeReplanned = true; _coneReplan.Add(f); }
+                            if (!f.ConeReplanned && rr > 12 && f.Phase != "go-around") { f.ConeReplanned = true; lock (_par) _coneReplan.Add(f); }
                         }
                     }
                 }
@@ -3089,10 +3191,11 @@ public sealed partial class TrafficWorld
         if (!vectored || AssignedIntercept(f, r) is not { } ai) return;
         var limit = ai.joinNm < 7 ? 20 : 30;
         if (ai.deg <= limit + 2 || ai.deg >= 135 || (f.ThrS - f.S) / Geo2.MPerNm < ai.joinNm + 2) return;
-        if (Time - f.InterceptReplanAt < 120 || _coneReplan.Contains(f)) return;
+        bool queued; lock (_par) queued = _coneReplan.Contains(f);
+        if (Time - f.InterceptReplanAt < 120 || queued) return;
         f.InterceptReplanAt = Time;
         Log($"{f.Callsign}: planned a {ai.deg:0}° intercept to {r.Ident} ({ai.joinNm:0.0} nm out; {limit}° at most there) — refused, re-planned onto the real-data path to join where real arrivals join");
-        _coneReplan.Add(f); _coneReplanAt[f] = Time;
+        lock (_par) { _coneReplan.Add(f); _coneReplanAt[f] = Time; }
     }
 
     /// <summary>The angle of the planned leg onto the final (the intercept heading given): the last leg of its path that
@@ -3117,7 +3220,8 @@ public sealed partial class TrafficWorld
     // Real traffic's shape to each runway (TrackShape), from the real tracks LAIA learned here; rebuilt when they change.
     private AirportProfile? _shapeFor;
     private readonly Dictionary<string, TrackReference?> _shapeRef = new();
-    public int ShapeJudged { get; private set; }
+    public int ShapeJudged => _shapeJudged;
+    private int _shapeJudged;
 
     public TrackReference? ShapeReference(string kind, RunwayEnd rwy)
     {
@@ -3155,7 +3259,7 @@ public sealed partial class TrafficWorld
         // After a go-around or a break-off the way back round is its own circuit (the loop rule watches that).
         if (f.WentAround || f.GoAroundCount > 0 || f.BreakOffs > 0) return;
         if (ShapeReference(f.Kind, rwy) is not { } refr) return;
-        ShapeJudged++;
+        Interlocked.Increment(ref _shapeJudged);
         var pts = f.Flown.Select(q => q.p).ToList();
         if (f.Kind == "arrival") pts.Add(f.Pos);
         foreach (var fault in refr.Judge(pts, rwy.Threshold))
@@ -5453,10 +5557,10 @@ public sealed partial class TrafficWorld
             // An "at or above" cancelled by an ATC level-off below it (Climb): not a miss.
             if (!altOk && c.Min > 0 && f.AltFt < c.Min && f.FloorsCancelled.Any(x => Math.Abs(x - c.S) < 30)
                 && (c.Max <= 0 || f.AltFt <= c.Max + 150) && (c.Kt <= 0 || f.Ias <= c.Kt + 10))
-            { f.ChecksCancelled++; _checksTotal++; _checksMet++; continue; }
+            { f.ChecksCancelled++; Interlocked.Increment(ref _checksTotal); Interlocked.Increment(ref _checksMet); continue; }
             bool spdOk = c.Kt <= 0 || f.Ias <= c.Kt + 10;
-            _checksTotal++;
-            if (altOk && spdOk) { f.ChecksMet++; _checksMet++; continue; }
+            Interlocked.Increment(ref _checksTotal);
+            if (altOk && spdOk) { f.ChecksMet++; Interlocked.Increment(ref _checksMet); continue; }
             string Want()
             {
                 var w = new List<string>();
@@ -5470,8 +5574,7 @@ public sealed partial class TrafficWorld
                 (double.IsNaN(f.DescentFloor) ? "" : $", kept above {f.DescentFloor:N0}") + (double.IsNaN(f.UserCeiling) ? "" : $", below the user {f.UserCeiling:N0}") + "]";
             var miss = $"{c.Fix} at {f.AltFt:N0} ft {f.Ias:0} kt (published {Want()}){why}";
             f.ChecksMissed.Add(miss);
-            _recentMisses.Add($"{f.Callsign} {miss}");
-            if (_recentMisses.Count > 5) _recentMisses.RemoveAt(0);
+            lock (_par) { _recentMisses.Add($"{f.Callsign} {miss}"); if (_recentMisses.Count > 5) _recentMisses.RemoveAt(0); }
         }
     }
 
@@ -5509,8 +5612,7 @@ public sealed partial class TrafficWorld
             var fx = f.Fixes[0].Fix; f.Fixes.RemoveAt(0);
             if (f.FixPred10.TryGetValue(fx, out var pred))
             {
-                _errFix.Add(Time - pred);
-                if (_errFix.Count > 200) _errFix.RemoveAt(0);
+                lock (_par) { _errFix.Add(Time - pred); if (_errFix.Count > 200) _errFix.RemoveAt(0); }
             }
         }
     }
@@ -7178,9 +7280,14 @@ public sealed partial class TrafficWorld
     private double RealAltAt(RunwayEnd rwy, V2 q, double dir = double.NaN, string kind = "arrival", double pct = 0.5, int min = 5)
     {
         if (Learned is not { Samples.Count: > 0 } prof) return double.NaN;
-        if (!ReferenceEquals(_altGridFor, prof)) { _altGrid.Clear(); _altGridFor = prof; }
         var nm = Geo2.MPerNm;
-        if (!_altGrid.TryGetValue(kind + "|" + rwy.Ident, out var grid))
+        Dictionary<(int, int), List<(double alt, double brg)>>? grid;
+        lock (_altGrid)
+        {
+            if (!ReferenceEquals(_altGridFor, prof)) { _altGrid.Clear(); _altGridFor = prof; }
+            _altGrid.TryGetValue(kind + "|" + rwy.Ident, out grid);
+        }
+        if (grid is null)
         {
             grid = new();
             foreach (var smp in prof.Samples)
@@ -7200,7 +7307,7 @@ public sealed partial class TrafficWorld
                     l.Add((pt[2], brg));
                 }
             }
-            _altGrid[kind + "|" + rwy.Ident] = grid;
+            lock (_altGrid) _altGrid[kind + "|" + rwy.Ident] = grid;
         }
         var c = ((int)Math.Floor(q.X / nm), (int)Math.Floor(q.Y / nm));
         var alts = new List<double>();
@@ -8913,8 +9020,21 @@ public sealed partial class TrafficWorld
                 return Earliest(r.Runway, Math.Max(eta, nominal), f) - nominal;
             }
             RunwayEnd pick = cur; string why;
+            // Room now first, the real split among the runways that have it (user, 15 Dec, NAS Peak at KLAX: DAL2438 and
+            // UAL556, side by side on SEAVU2, were both moved to 24R at once because 24R was behind its real share — no
+            // room to space them there, they merged and DAL2438 went around; "shouldn't the assessment be what's actually
+            // available in our environment weighted higher than the real split?"): a runway has room when the delay its
+            // landing slot needs can be taken by speed on the way in (about 2.5 s for each mile to go, at least 30 s).
+            var absorb = Math.Max(30, 1.5 * (f.ThrS - f.S) / nm);
+            // …and not beside one of its own stream already going there (within 3 nm — side by side, no room to space the two;
+            // one in trail further back is the sequence's ordinary work).
+            var fKey = StreamKey(f);
+            bool Crowded(RunwayEnd r) => arrs.Any(o => o != f && o.Rwy is { } orr && orr.Runway == r.Runway && StreamKey(o) == fKey
+                && (o.Pos - f.Pos).Length < 3 * nm);
             if (isFirst)
             {
+                string RoomOf(RunwayEnd o, double d) => d > absorb ? $"no room ({d:0} s to lose)" : o.Runway != cur.Runway && Crowded(o) ? "no room (one of its stream beside it is going there)" : "room";
+                bool HasRoom(RunwayEnd o, double d) => d <= absorb && (o.Runway == cur.Runway || !Crowded(o) || Crowded(cur));
                 if (share is not null && share.Values.Sum() > 0)
                 {
                     // The stream's runway furthest behind its real share (this hour's landings and those on their way).
@@ -8931,9 +9051,28 @@ public sealed partial class TrafficWorld
                     var dPick = Delay(pick, out _);
                     // An out, not a new split: a runway already at twice its real share this hour isn't "room" (CI, 14 Dec: a
                     // rush from the north, real split 90/10, went 8/8 through the out and two were broken off).
-                    var room = opts.Where(r => r.Runway != pick.Runway && Used(r) >= 0.05 && counts.GetValueOrDefault(r.Runway) < Used(r) * n * 2 + 1)
+                    bool NotOver(RunwayEnd r) => Used(r) >= 0.05 && counts.GetValueOrDefault(r.Runway) < Used(r) * n * 2 + 1;
+                    var room = opts.Where(r => r.Runway != pick.Runway && NotOver(r))
                         .Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dPick - 120).OrderBy(x => x.d).FirstOrDefault();
-                    if (room.r is not null) { why += $"; {room.r.Ident} has room {dPick - room.d:0} s sooner"; pick = room.r; }
+                    if (room.r is not null) { why += $"; {room.r.Ident} has room {dPick - room.d:0} s sooner"; pick = room.r; dPick = room.d; }
+                    // Room now before the split (user, 15 Dec, NAS Peak at KLAX: DAL2438 and UAL556, side by side on SEAVU2, were
+                    // both put on 24R for the split — no room to space them there; "shouldn't the assessment be what's actually
+                    // available in our environment weighted higher than the real split?"): when the split's runway has no room
+                    // (its delay more than speed on the way in can take — about 1.5 s a mile, 30 s at least — or one of its
+                    // stream beside it is going there) and another runway real traffic from there uses has, that one. When
+                    // none has room, the split stands (the sequence takes the delay as before).
+                    // Judged within 60 nm only: further out the delay is still the metering's and the speeds' to take, and a
+                    // guess at "room" there only scatters the stream (CI, 15 Dec: the 230 nm rush went 12/4 and broke one off).
+                    // HELD BACK in 0.1.378 (CI, 15 Dec): moving the first plan off the split's runway for room made the 110 nm
+                    // rush break two off (DAL613, DAL615 behind DAL612) — the side-by-side guard and the 2-minute out stand.
+                    if (RoomFirstOnFirstPlan && (f.ThrS - f.S) / nm <= 60 && !HasRoom(pick, dPick))
+                    {
+                        var p0 = pick;
+                        var alt = opts.Where(r => r.Runway != p0.Runway && NotOver(r)).Select(r => (r, d: Delay(r, out _)))
+                            .Where(x => HasRoom(x.r, x.d) && x.d <= dPick - 60).OrderByDescending(x => Behind(x.r)).ThenBy(x => x.d).FirstOrDefault();
+                        if (alt.r is not null) { why += $"; room now: {p0.Ident} {RoomOf(p0, dPick)}, {alt.r.Ident} room"; pick = alt.r; }
+                        else why += $"; no runway has room now ({p0.Ident} {RoomOf(p0, dPick)}) — the split stands";
+                    }
                 }
                 else
                 {
@@ -8949,7 +9088,7 @@ public sealed partial class TrafficWorld
                 // At most one change, only for two minutes or more, only to a runway real traffic from there uses.
                 var dCur = Delay(cur, out _);
                 var alt = opts.Where(r => r.Runway != cur.Runway && Used(r) >= 0.05 && !f.LeftRunways.Contains(r.Runway))
-                    .Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dCur - 120).OrderBy(x => x.d).FirstOrDefault();
+                    .Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dCur - 120 && !(Crowded(x.r) && !Crowded(cur))).OrderBy(x => x.d).FirstOrDefault();
                 if (alt.r is null) { Book(f, cur.Runway, f.EtaNominal); continue; }
                 pick = alt.r;
                 why = $"{dCur - alt.d:0} s less delay there; real arrivals from its direction: {string.Join(", ", opts.Select(o => $"{o.Ident} {100 * Used(o):0}%"))}";
@@ -9754,6 +9893,22 @@ public sealed partial class TrafficWorld
                 // inside the cone, and only then break off): down to 40% of the time wanted, in steps.
                 if (smaller < 2 && addSec > 40) return Vector(f, addSec * 0.65, why, rejoinNm, maxOffDeg, smaller + 1);
                 if (f.RefusedNote != "cone") { f.RefusedNote = "cone"; Log($"{f.Callsign}: no vectors for spacing — the dogleg would leave the real cone; speed and the way in take the delay"); }
+                f.LastVector = Time;
+                return false;
+            }
+        }
+        // A turning budget (user, 15 Dec, NAS Peak at KLAX: arrivals to 24R from the northwest fly the real downwind
+        // pattern — about 230° of turning — and then got spacing doglegs on top, 360–400° in all against 258° at most
+        // for real arrivals): not past what real arrivals to this runway turn within 30 nm (98 in 100); speed and a
+        // longer downwind take the delay instead, and the order the rest.
+        if (f != UserArr && ShapeReference("arrival", f.Rwy!) is { N: >= 30 } tref)
+        {
+            var flown = f.Flown.Where(q => (q.p - f.Rwy!.Threshold).Length < TrackShape.RadiusNm * Geo2.MPerNm).Select(q => q.p).ToList();
+            var whole = flown.Concat(pts.Take(thrIndex + 1)).ToList();
+            var turn = whole.Count >= 3 ? TrackShape.Turning(TrackShape.Resample(TrackShape.Inside(whole, f.Rwy!.Threshold, true))) : 0;
+            if (turn > tref.TurnP98)
+            {
+                if (f.RefusedNote != "turns") { f.RefusedNote = "turns"; Log($"{f.Callsign}: no vectors for spacing — it would turn {turn:0}° in all, more than real arrivals to {f.Rwy!.Ident} do ({tref.TurnP98:0}° at most); speed and a longer downwind take the delay"); }
                 f.LastVector = Time;
                 return false;
             }
