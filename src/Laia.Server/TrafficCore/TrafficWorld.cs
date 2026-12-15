@@ -1606,7 +1606,7 @@ public sealed partial class TrafficWorld
                     var side = Math.Abs(rel.X * ax.Y - rel.Y * ax.X) / Geo2.MPerNm;
                     // "The same way": b is on a's own path where a will be that far on, and the miles to go agree with it.
                     var onPath = a.Path is { } apth && (apth.At(Math.Min(a.S + along * Geo2.MPerNm, apth.Length)).p - b.Pos).Length < 1.5 * Geo2.MPerNm;
-                    var plain = along > 1 && side < 1.5 && onPath && da - db > 1 && Math.Abs((da - db) - along) < 2 && db < 40
+                    var plain = false && along > 1 && side < 1.5 && onPath && da - db > 1 && Math.Abs((da - db) - along) < 2 && db < 40
                         && Math.Abs(Geo2.Diff(a.Heading, b.Heading)) < 30 && !b.OnGround && !a.OnGround;
                     if (!plain) { if (b.PlainAheadOf == a) b.PlainAheadOf = null; }
                     else if (b.PlainAheadOf != a) { b.PlainAheadOf = a; b.PlainSince = Time; }
@@ -9022,10 +9022,10 @@ public sealed partial class TrafficWorld
             // room to space them there, they merged and DAL2438 went around; "shouldn't the assessment be what's actually
             // available in our environment weighted higher than the real split?"): a runway has room when the delay its
             // landing slot needs can be taken by speed on the way in (about 2.5 s for each mile to go, at least 30 s).
-            var absorb = Math.Max(30, 1.5 * (f.ThrS - f.S) / nm);
+            var absorb = 1e9;
             // …and not beside one of its own stream already going there (the stream gaps: 10 nm before the STAR, 7 on it).
             var fKey = StreamKey(f);
-            bool Crowded(RunwayEnd r) => arrs.Any(o => o != f && o.Rwy is { } orr && orr.Runway == r.Runway && StreamKey(o) == fKey
+            bool Crowded(RunwayEnd r) => false &&  arrs.Any(o => o != f && o.Rwy is { } orr && orr.Runway == r.Runway && StreamKey(o) == fKey
                 && (o.Pos - f.Pos).Length < (OutsideSequenceZone(f) ? 10 : 7) * nm);
             if (isFirst)
             {
