@@ -9031,7 +9031,7 @@ public sealed partial class TrafficWorld
             if (isFirst)
             {
                 string RoomOf(RunwayEnd o, double d) => d > absorb ? $"no room ({d:0} s to lose)" : o.Runway != cur.Runway && Crowded(o) ? "no room (one of its stream beside it is going there)" : "room";
-                bool HasRoom(RunwayEnd o, double d) => d <= absorb && (o.Runway == cur.Runway || !Crowded(o));
+                bool HasRoom(RunwayEnd o, double d) => d <= absorb && (o.Runway == cur.Runway || !Crowded(o) || Crowded(cur));
                 if (share is not null && share.Values.Sum() > 0)
                 {
                     // The stream's runway furthest behind its real share (this hour's landings and those on their way).
@@ -9064,7 +9064,7 @@ public sealed partial class TrafficWorld
                     {
                         var p0 = pick;
                         var alt = opts.Where(r => r.Runway != p0.Runway && NotOver(r)).Select(r => (r, d: Delay(r, out _)))
-                            .Where(x => HasRoom(x.r, x.d)).OrderByDescending(x => Behind(x.r)).ThenBy(x => x.d).FirstOrDefault();
+                            .Where(x => HasRoom(x.r, x.d) && x.d <= dPick - 60).OrderByDescending(x => Behind(x.r)).ThenBy(x => x.d).FirstOrDefault();
                         if (alt.r is not null) { why += $"; room now: {p0.Ident} {RoomOf(p0, dPick)}, {alt.r.Ident} room"; pick = alt.r; }
                         else why += $"; no runway has room now ({p0.Ident} {RoomOf(p0, dPick)}) — the split stands";
                     }
@@ -9083,7 +9083,7 @@ public sealed partial class TrafficWorld
                 // At most one change, only for two minutes or more, only to a runway real traffic from there uses.
                 var dCur = Delay(cur, out _);
                 var alt = opts.Where(r => r.Runway != cur.Runway && Used(r) >= 0.05 && !f.LeftRunways.Contains(r.Runway))
-                    .Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dCur - 120 && !Crowded(x.r)).OrderBy(x => x.d).FirstOrDefault();
+                    .Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dCur - 120 && !(Crowded(x.r) && !Crowded(cur))).OrderBy(x => x.d).FirstOrDefault();
                 if (alt.r is null) { Book(f, cur.Runway, f.EtaNominal); continue; }
                 pick = alt.r;
                 why = $"{dCur - alt.d:0} s less delay there; real arrivals from its direction: {string.Join(", ", opts.Select(o => $"{o.Ident} {100 * Used(o):0}%"))}";
