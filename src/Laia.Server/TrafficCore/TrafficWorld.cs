@@ -7935,7 +7935,12 @@ public sealed partial class TrafficWorld
         // STAR), until it's lined up on the final as they are.
         var builtBest = cands.Count == 0 ? 0 : cands.Max(c => c.Inside);
         if (f.ConeFollow) cands.Clear();
-        if (f.ConeFollow || builtBest < 0.70)
+        // Tried every time now, not only when nothing built reaches 70% (user, 15 Dec, KLAX: SADDE8 arrivals to 24R left
+        // VTU where real traffic does, then flew LAIA's own downwind shape 15–20° south of the real lane and 2,000–5,000 ft
+        // low — 73% inside, so the real-data path was never looked at; every one left the cone about 30 nm out): the way
+        // real arrivals fly from where it leaves its STAR wins whenever it's more inside; LAIA's own vectors are left
+        // for the sequencing (a longer or shorter way when time has to be made up or lost).
+        if (f.ConeFollow || builtBest < 0.70 || cone is not null)
         {
             var froms = new List<(List<AirPoint> star, V2 from, double hdg)>();
             if (f.ConeFollow && f.Pos.Length > 1) froms.Add((new List<AirPoint>(), f.Pos, f.Heading));
@@ -7945,6 +7950,7 @@ public sealed partial class TrafficWorld
                 {
                     var r = (starPts[k].P - rwy.Threshold).Length / nm;
                     if (r is > 45 or < 12) continue;
+                    if (builtBest >= 0.70 && froms.Count >= 3) break;   // a built way already fits: a few starting points are enough
                     var h = k > 0 ? (starPts[k].P - starPts[k - 1].P).Bearing : (rwy.Threshold - starPts[k].P).Bearing;
                     froms.Add((starPts.Take(k + 1).ToList(), starPts[k].P, h));
                 }
@@ -8928,9 +8934,21 @@ public sealed partial class TrafficWorld
             }
             if (pick.Runway == cur.Runway) { Book(f, cur.Runway, f.EtaNominal); continue; }
             var oldMeet = isFirst ? null : PlannedMeet(f);
+            var curInside = f.ConeInside;
             f.Rwy = pick;
             BuildArrivalPath(f, null, f.Pos);
             f.S = 0;
+            // Only a runway it has a real way into (user, 15 Dec, KLAX: ASA934 on SADDE8 was given 25L for the split — its
+            // best way in was 27% inside the real cone against 65% for 24R; its roundabout way cut in ahead of UAL2368,
+            // which was broken off and sent on a loop): under 70% inside, and the runway it had fits better, it stays.
+            if (!double.IsNaN(f.ConeInside) && !double.IsNaN(curInside) && f.ConeInside < 0.70 && curInside > f.ConeInside)
+            {
+                var pIn = f.ConeInside;
+                f.Rwy = cur; BuildArrivalPath(f, null, f.Pos); f.S = 0; RefreshEta(f);
+                Log($"{f.Callsign}: stays on {cur.Ident} — its way in to {pick.Ident} would be only {pIn:0%} inside where real arrivals fly ({cur.Ident}: {curInside:0%})");
+                Book(f, cur.Runway, f.EtaNominal);
+                continue;
+            }
             // Checked before it's moved: its new way in clear of everyone, the user included, for four minutes (user, 14 Dec:
             // the planner put DAL1757 onto 28 1.3 nm under him and only the separation alarm noticed).
             // Only someone it wouldn't have met anyway (aircraft in a stream are already a few miles apart).
@@ -11063,6 +11081,51 @@ public sealed partial class TrafficWorld
         return seen >= 5;
     }
 
+    /// <summary>
+    /// An arrival joining its own final beside the user joining theirs (user, 15 Dec, KLAX: DAL1131 for 24R was stopped
+    /// at 6,000 ft and then held level 400 ft above the user, who was joining 25L 3 nm away — it reached the runway 940 ft
+    /// high and went around; of 3,102 pairs of real 24R/25L arrivals in the air together, 285 came within 3 nm and
+    /// 1,000 ft, mostly 6–10 nm out at about 3,000 ft while joining): both within 16 nm of their own runways, heading
+    /// within 60° of them, parallel runways 2,500 ft or more apart, and real arrivals to the two seen that close while
+    /// joining five times or more. Then it isn't a conflict; elsewhere the 3 nm / 1,000 ft rule stands.
+    /// </summary>
+    internal bool JoiningBesideUser(Flight o)
+    {
+        if (o.Kind != "arrival" || o.Rwy is not { } r1 || UserPos is not { } u || UserOnGround || UserArr is not { Rwy: { } r2 }) return false;
+        if (!string.Equals(UserDestination, Apt.Icao, StringComparison.OrdinalIgnoreCase) || r1.Runway == r2.Runway) return false;
+        if (Math.Abs(Geo2.Diff(r1.Heading, r2.Heading)) >= 10 || Math.Abs(r2.Offset(r1.Threshold)) < 762) return false;
+        bool Joining(V2 p, double trk, RunwayEnd r) => (p - r.Threshold).Length < 16 * Geo2.MPerNm && r.Along(p) < 0 && Math.Abs(Geo2.Diff(trk, r.Heading)) < 60;
+        if (!Joining(o.Pos, o.Heading, r1) || !Joining(u, UserTrack, r2)) return false;
+        return JoinSeen(r1, r2);
+    }
+
+    /// <summary>Real arrivals to these two runways within 3 nm and 1,000 ft of each other while both within 16 nm of their runways, five times or more.</summary>
+    private bool JoinSeen(RunwayEnd a, RunwayEnd b)
+    {
+        var key = (Math.Min(a.Runway, b.Runway), Math.Max(a.Runway, b.Runway));
+        lock (_joinSeen) if (_joinSeen.TryGetValue(key, out var known)) return known;
+        var seen = 0;
+        if (Learned is { Samples.Count: > 0 } lp)
+        {
+            List<(double t, V2 p, double alt)> Near(RunwayEnd r) => lp.Samples.Where(x => x.Kind == "arrival" && x.Runway == r.Ident)
+                .SelectMany(x => x.Points.Where(q => q.Length >= 4).Select(q => (t: x.T - q[3], p: Apt.Map.ToXY(q[0], q[1]), alt: q[2])))
+                .Where(z => (z.p - r.Threshold).Length < 16 * Geo2.MPerNm).OrderBy(z => z.t).ToList();
+            var la = Near(a); var lb = Near(b);
+            var j = 0;
+            foreach (var x in la)
+            {
+                while (j < lb.Count && lb[j].t < x.t - 10) j++;
+                for (var k = j; k < lb.Count && lb[k].t <= x.t + 10; k++)
+                    if ((lb[k].p - x.p).Length < 3 * Geo2.MPerNm && Math.Abs(lb[k].alt - x.alt) < 1000) { seen++; break; }
+                if (seen >= 5) break;
+            }
+        }
+        lock (_joinSeen) _joinSeen[key] = seen >= 5;
+        Log($"{a.Ident} and {b.Ident}: aircraft joining their own finals side by side {(seen >= 5 ? "allowed (real arrivals seen within 3 nm and 1,000 ft while joining)" : "not allowed (not seen in real traffic): 3 nm / 1,000 ft")}");
+        return seen >= 5;
+    }
+    private readonly Dictionary<(int, int), bool> _joinSeen = new();
+
     /// <summary>Lined up on its own final: behind its runway, within 0.4 nm of the centreline, heading along it, 25 nm or closer.</summary>
     internal bool LinedUp(Flight f) => f.Rwy is { } r && r.Along(f.Pos) < 0 && Math.Abs(r.Offset(f.Pos)) < 0.4 * Geo2.MPerNm
         && Math.Abs(Geo2.Diff(f.Heading, r.Heading)) < 20 && -r.Along(f.Pos) < 25 * Geo2.MPerNm;
@@ -11226,6 +11289,8 @@ public sealed partial class TrafficWorld
             // 15 Nov: DAL2266, behind the user for 08L, "descent stopped at 5,000 ft for DAL1196 (you) below" — it would
             // end up high on the approach).
             if (o.Phase == "user" && UserArr is { Rwy: { } ur } && f.Rwy?.Runway == ur.Runway && string.Equals(UserDestination, Apt.Icao, StringComparison.OrdinalIgnoreCase)) continue;
+            // Nor one joining its own parallel final beside the user joining theirs, where real traffic does (KL5).
+            if (o.Phase == "user" && JoiningBesideUser(f)) continue;
             double highest = double.MinValue; var conflict = false;
             for (var t = 0.0; t <= 120; t += 10)
             {
@@ -11996,6 +12061,7 @@ public sealed partial class TrafficWorld
                 // side there (an approved procedure, e.g. SFO's paired approaches; LAIA can't read waivers).
                 if (o.Kind == "arrival" && o.Rwy is { } pr2 && LinedUp(o) && UserLinedUpOn() is { } ur2 && ur2.Runway != pr2.Runway
                     && Math.Abs(Geo2.Diff(ur2.Heading, pr2.Heading)) < 10 && ParallelFinalsAllowed(ur2, pr2)) continue;
+                if (JoiningBesideUser(o)) continue;
                 ActOnUserLoss(o, up0);
                 var key = (o.Callsign, "you");
                 if (_losSeen.TryGetValue(key, out var at0) && Time - at0 < 120) continue;
