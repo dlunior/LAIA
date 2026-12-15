@@ -8457,8 +8457,10 @@ public sealed partial class TrafficWorld
             && rwy.Offset(o.Threshold) is var oo && (sd > 0 ? oo > offP && oo < offP + 5.5 * nm : oo < offP && oo > offP - 5.5 * nm));
         if (FinalOn(side))
         {
+            // Inside 15 nm: straight ahead and climbing, like a go-around — a circuit on the far side of its own final
+            // crossed its earlier way in at the same height (CI, 14 Dec: DAL613). Further out, the side with no final.
+            if (-rwy.Along(p) < 15 * nm) { GoAround(f, why + (FinalOn(-side) ? " — finals on both sides" : $" — {(side > 0 ? "left" : "right")} is another final") + ", so straight ahead"); return; }
             if (!FinalOn(-side)) side = -side;
-            else if (-rwy.Along(p) < 15 * nm) { GoAround(f, why + " — finals on both sides, so straight ahead"); return; }
         }
         // A second break-off soon after another on the same side goes wider and further out, not to the same spot.
         var wide = Time - _lastBreakoffAt < 120 && _lastBreakoffSide == side;
