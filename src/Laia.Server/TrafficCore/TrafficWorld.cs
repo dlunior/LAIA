@@ -7982,6 +7982,9 @@ public sealed partial class TrafficWorld
                 Add(st, stOff.Count, $" (the real-data path: where real arrivals to {rwy.Ident} fly{(builtBest < 0.70 && !f.ConeFollow ? $"; the built ways were only {builtBest:0%} inside" : "")})", lbl, inside, "vectors", double.NaN);
             }
         }
+        // A built way that fits as well keeps priority (the STAR turn-off where real traffic turns off, the charted way):
+        // the real-data path replaces it only when it's clearly more inside (more than 2%).
+        if (!f.ConeFollow && builtBest >= 0.70) cands.RemoveAll(c => c.Note.Contains("real-data path") && c.Inside <= builtBest + 0.02);
         if (awayRefused > 0 && cands.Count == 0) Log($"{f.Callsign}: {awayRefused} way(s) in to {rwy.Ident} refused — they'd take it more than 5 nm further from the runway than it is");
         if (cands.Count == 0) return null;
         var best = cands.Max(c => c.Inside);
@@ -11207,7 +11210,7 @@ public sealed partial class TrafficWorld
                 // steady at the gap or more is left alone (CI, 14 Dec: a rush 3 nm apart was slowed to 210 kt all round).
                 var gapNow = (lead.Pos - back.Pos).Length / nm;
                 var minGap = MinGap(lead, 1, back, 1);
-                if (minGap >= target || (minGap > gapNow - 0.5 && gapNow >= target)) continue;
+                if (minGap >= target || (minGap > gapNow - 0.5 && gapNow >= 3)) continue;
                 var limit = lead.AltFt < 11500 ? 250.0 : 300.0;
                 var faster = Math.Min(lead.Ias + 20, limit);
                 var clearAhead = !Flights.Any(o => o != lead && o != back && !o.OnGround && !o.Done && o.Kind == "arrival" && Math.Abs(o.AltFt - lead.AltFt) < 1500
