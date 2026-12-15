@@ -10922,10 +10922,14 @@ public sealed partial class TrafficWorld
         double Target(double altA, double altB) => Math.Max(altA, altB) > 18000 ? 7 : 6;
         bool SameStream(Flight a, Flight b) => StreamKey(a) == StreamKey(b) && Math.Abs(Geo2.Diff(a.Heading, b.Heading)) < 60;
         V2 AtT(Flight f, double t, double k = 1) => f.Path!.At(Math.Min(f.Path.Length, f.S + f.Gs * k * Kt * t)).p;
+        // Until either turns onto its own final (12 nm or less to fly): after that their own runways' rules apply, and two
+        // finals that cross or run side by side meet near the field by design (CI, 14 Dec: arrivals for crossing runways 27
+        // and 36 slowed in trail 19 nm apart because their projections met at the airport).
+        bool BeforeFinal(Flight f, double t, double k) => f.ThrS - (f.S + f.Gs * k * Kt * t) > 12 * nm;
         double MinGap(Flight a, double ka, Flight b, double kb)
         {
             var m = double.MaxValue;
-            for (var t = 0.0; t <= 300; t += 20) m = Math.Min(m, (AtT(a, t, ka) - AtT(b, t, kb)).Length);
+            for (var t = 0.0; t <= 300 && BeforeFinal(a, t, ka) && BeforeFinal(b, t, kb); t += 20) m = Math.Min(m, (AtT(a, t, ka) - AtT(b, t, kb)).Length);
             return m / nm;
         }
         // LAIA's own, for different runways.
@@ -10971,7 +10975,7 @@ public sealed partial class TrafficWorld
             double Gap(double ko, double ku)
             {
                 var m = double.MaxValue;
-                for (var t = 0.0; t <= 300; t += 20) m = Math.Min(m, (AtT(o, t, ko) - (up + V2.FromBearing(UserTrack) * (UserGs * ku * Kt * t))).Length);
+                for (var t = 0.0; t <= 300 && BeforeFinal(o, t, ko); t += 20) m = Math.Min(m, (AtT(o, t, ko) - (up + V2.FromBearing(UserTrack) * (UserGs * ku * Kt * t))).Length);
                 return m / nm;
             }
             var nowGap = (o.Pos - up).Length / nm;
