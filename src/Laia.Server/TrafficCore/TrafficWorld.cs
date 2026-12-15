@@ -8763,7 +8763,10 @@ public sealed partial class TrafficWorld
                     // LAIA's out ("if a runway has room"): another runway real traffic from there uses, with room a minute or more
                     // sooner — the first plan isn't a change (changes need two minutes).
                     var dPick = Delay(pick, out _);
-                    var room = opts.Where(r => r.Runway != pick.Runway && Used(r) >= 0.05).Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dPick - 60).OrderBy(x => x.d).FirstOrDefault();
+                    // An out, not a new split: a runway already at twice its real share this hour isn't "room" (CI, 14 Dec: a
+                    // rush from the north, real split 90/10, went 8/8 through the out and two were broken off).
+                    var room = opts.Where(r => r.Runway != pick.Runway && Used(r) >= 0.05 && counts.GetValueOrDefault(r.Runway) < Used(r) * n * 2 + 1)
+                        .Select(r => (r, d: Delay(r, out _))).Where(x => x.d <= dPick - 60).OrderBy(x => x.d).FirstOrDefault();
                     if (room.r is not null) { why += $"; {room.r.Ident} has room {dPick - room.d:0} s sooner"; pick = room.r; }
                 }
                 else
