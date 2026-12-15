@@ -9027,7 +9027,7 @@ public sealed partial class TrafficWorld
             // one in trail further back is the sequence's ordinary work).
             var fKey = StreamKey(f);
             bool Crowded(RunwayEnd r) => arrs.Any(o => o != f && o.Rwy is { } orr && orr.Runway == r.Runway && StreamKey(o) == fKey
-                && (o.Pos - f.Pos).Length < 3 * nm);
+                && (o.Pos - f.Pos).Length < 3 * nm) && false;
             if (isFirst)
             {
                 string RoomOf(RunwayEnd o, double d) => d > absorb ? $"no room ({d:0} s to lose)" : o.Runway != cur.Runway && Crowded(o) ? "no room (one of its stream beside it is going there)" : "room";
