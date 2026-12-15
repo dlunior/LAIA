@@ -168,7 +168,7 @@ app.MapGet("/api/traffic", (TrafficEngine t, RunwayDb r, PerfMonitor pm) =>
 });
 app.MapPost("/api/traffic/level/{level}", (string level, TrafficEngine t) =>
 {
-    t.SetLevel(level);
+    t.SetLevel(level); t.Invalidate();
     var msg = level switch { "off" => "AI traffic off.", "light" => "Light traffic: a quarter of the real schedule.", "busy" => "Busy traffic: three quarters of the real schedule.", "real" => "Real world: the whole real schedule.", "peak" => "Peak stress test: the airport's busiest 3 hours from its real schedule, replayed now in full, no limits.", _ => "Medium traffic: half of the real schedule." };
     return Results.Json(new { ok = true, message = msg }, jsonOpts);
 });
@@ -265,15 +265,15 @@ app.MapPost("/api/traffic/motion/{mode}", (string mode, TrafficEngine t) =>
 app.MapPost("/api/traffic/test/{kind}", (string kind, TrafficEngine t) =>
 {
     if (kind is not ("departure" or "arrival")) return Results.BadRequest();
-    var (ok, message) = t.StartTest(kind);
+    var (ok, message) = t.StartTest(kind); t.Invalidate();
     return Results.Json(new { ok, message }, jsonOpts);
 });
 app.MapPost("/api/traffic/remove/{id}", (string id, TrafficEngine t) =>
 {
-    var (ok, message) = t.RemoveAircraft(id);
+    var (ok, message) = t.RemoveAircraft(id); t.Invalidate();
     return Results.Json(new { ok, message }, jsonOpts);
 });
-app.MapPost("/api/traffic/clear", (TrafficEngine t) => { t.Clear(); return Results.Json(new { ok = true, message = "Traffic removed." }, jsonOpts); });
+app.MapPost("/api/traffic/clear", (TrafficEngine t) => { t.Clear(); t.Invalidate(); return Results.Json(new { ok = true, message = "Traffic removed." }, jsonOpts); });
 
 app.MapPost("/api/simbrief/reload", async (SimBriefService sb) => { await sb.RefreshAsync(); return Results.Json(new { status = sb.Status }, jsonOpts); });
 

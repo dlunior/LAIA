@@ -366,6 +366,10 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     private volatile List<TrafficAircraft>? _snap;
     private DateTime _snapAt;
 
+    /// <summary>Something changed the traffic outside the update (a test aircraft, one removed, a new level): the next fetch
+    /// builds its positions afresh instead of taking the last update's.</summary>
+    public void Invalidate() => _snap = null;
+
     public List<TrafficAircraft> Snapshot()
     {
         if (_snap is { } ready && DateTime.UtcNow - _snapAt < TimeSpan.FromSeconds(1)) return ready;
