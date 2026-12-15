@@ -7959,7 +7959,7 @@ public sealed partial class TrafficWorld
         // low — 73% inside, so the real-data path was never looked at; every one left the cone about 30 nm out): the way
         // real arrivals fly from where it leaves its STAR wins whenever it's more inside; LAIA's own vectors are left
         // for the sequencing (a longer or shorter way when time has to be made up or lost).
-        if (f.ConeFollow || builtBest < 0.70 || cone is not null)
+        if (f.ConeFollow || builtBest < 0.70)
         {
             var froms = new List<(List<AirPoint> star, V2 from, double hdg)>();
             if (f.ConeFollow && f.Pos.Length > 1) froms.Add((new List<AirPoint>(), f.Pos, f.Heading));
