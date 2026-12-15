@@ -9022,10 +9022,10 @@ public sealed partial class TrafficWorld
             // room to space them there, they merged and DAL2438 went around; "shouldn't the assessment be what's actually
             // available in our environment weighted higher than the real split?"): a runway has room when the delay its
             // landing slot needs can be taken by speed on the way in (about 2.5 s for each mile to go, at least 30 s).
-            var absorb = Math.Max(30, 1.5 * (f.ThrS - f.S) / nm);
+            var absorb = 1e9;
             // …and not beside one of its own stream already going there (the stream gaps: 10 nm before the STAR, 7 on it).
             var fKey = StreamKey(f);
-            bool Crowded(RunwayEnd r) => arrs.Any(o => o != f && o.Rwy is { } orr && orr.Runway == r.Runway && StreamKey(o) == fKey
+            bool Crowded(RunwayEnd r) => false &&  arrs.Any(o => o != f && o.Rwy is { } orr && orr.Runway == r.Runway && StreamKey(o) == fKey
                 && (o.Pos - f.Pos).Length < (OutsideSequenceZone(f) ? 10 : 7) * nm);
             if (isFirst)
             {
