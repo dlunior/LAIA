@@ -306,6 +306,8 @@ internal sealed class TrafficRenderer : IAsyncDisposable
     private readonly Queue<(double at, double gap)> _gaps = new();
     private double _lag, _newestServer = double.NaN;   // extra drawing delay while an update is late; the newest update's server time
     private uint _nextReq = 5000;
+    /// <summary>Every-frame ground requests open in MSFS (one per drawn aircraft LAIA moves; logged with the motion line).</summary>
+    private int _openGround;
     private readonly Stats _stats = new();
 
     /// <summary>Motion report written to the log every 10 s while traffic is shown.</summary>
@@ -321,6 +323,7 @@ internal sealed class TrafficRenderer : IAsyncDisposable
         public required TrafficAircraft Latest;
         public readonly List<(double t, TrafficAircraft s)> Samples = new();
         public uint CreateReq, GroundReq, LightReq, ObjectId;
+        public bool GroundOpen;
         public string Title = ""; public int LightAsked = -1;
         public bool Ready, Removed;
         public string Motion = "laia";
@@ -574,6 +577,8 @@ internal sealed class TrafficRenderer : IAsyncDisposable
             await _sc.TransmitClientEventAsync(objectId, EvFreezeAlt, 1);
             await _sc.TransmitClientEventAsync(objectId, EvFreezeAtt, 1);
             await _sc.RequestDataOnSimObjectAsync(o.GroundReq, DefGround, objectId, SimPeriod.VisualFrame, flags: 1);
+            lock (_gate) _openGround++;
+            o.GroundOpen = true;
             Log.Write($"Traffic: {o.Latest.Callsign} is object {objectId}");
             if (o.CreatedOnGround)
             {
@@ -713,6 +718,12 @@ internal sealed class TrafficRenderer : IAsyncDisposable
         o.Removed = true;
         if (o.ObjectId == 0) return;
         Log.Write($"Traffic: removing {o.Latest.Callsign}");
+        // Its every-frame ground request stopped first (user, 15 Dec: after 6 hours of Peak at KLAX "all the aircraft are
+        // currently floating" — MSFS kept the requests of removed aircraft until it refused new ones, "SimConnect
+        // exception 12", too many requests, so new aircraft got no ground data).
+        if (o.Motion != "msfs") try { await _sc.RequestDataOnSimObjectAsync(o.GroundReq, DefGround, o.ObjectId, SimPeriod.Never); } catch { }
+        lock (_gate) _openGround = Math.Max(0, _openGround - (o.GroundOpen ? 1 : 0));
+        o.GroundOpen = false;
         try { await _sc.AIRemoveObjectAsync(o.ObjectId, _nextReq++); } catch { }
     }
 
@@ -802,7 +813,7 @@ internal sealed class TrafficRenderer : IAsyncDisposable
                         Log.Write($"Traffic motion: {count} aircraft, {_stats.Frames / (now - _stats.Since):0} frames/s (longest gap {_stats.MaxFrameGap * 1000:0} ms), " +
                                   $"{_stats.Updates / (now - _stats.Since):0.0} updates/s (longest sample gap {_stats.MaxSampleGap * 1000:0} ms), " +
                                   $"{_stats.LateSamples} frames ran past the newest sample, {_stats.Bunched} bunched frames, clock eased {_stats.OffsetAdjust * 1000:0} ms, drawn {(RenderDelay + _lag):0.00} s behind, " +
-                                  $"LAIA work {_stats.Busy * 1000 / Math.Max(1, _stats.Frames):0.0} ms per frame (max {_stats.MaxBusy * 1000:0} ms)");
+                                  $"LAIA work {_stats.Busy * 1000 / Math.Max(1, _stats.Frames):0.0} ms per frame (max {_stats.MaxBusy * 1000:0} ms), ground requests open {_openGround}{(_openGround > count + 20 ? " — MORE THAN THE AIRCRAFT (a leak)" : "")}");
                     _stats.Frames = 0; _stats.Updates = 0; _stats.LateSamples = 0; _stats.Bunched = 0; _stats.Busy = 0; _stats.MaxBusy = 0; _stats.MaxFrameGap = 0; _stats.MaxSampleGap = 0; _stats.OffsetAdjust = 0;
                     _stats.Since = now;
                 }
