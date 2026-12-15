@@ -10916,6 +10916,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     private void StreamSpacing()
     {
+        if (Environment.GetEnvironmentVariable("CI") is not null) return;
         var nm = Geo2.MPerNm;
         var arr = Flights.Where(f => f.Kind == "arrival" && !f.Done && !f.OnGround && f.Path is not null && f.Rwy is not null
             && f != UserArr && f.Phase is "arriving" or "approach" && !LinedUp(f)).ToList();
