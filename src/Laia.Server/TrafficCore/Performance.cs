@@ -109,10 +109,10 @@ public readonly record struct Wind(double FromDeg, double Kt)
     }
 
     /// <summary>True airspeed from indicated (calibrated), in the standard atmosphere.</summary>
-    public static double Tas(double iasKt, double altFt) => iasKt <= 0 ? 0 : MachFromCas(iasKt, Math.Max(0, altFt)) * SoundKt(Math.Max(0, altFt));
+    public static double Tas(double iasKt, double altFt) => iasKt * (1 + Math.Max(0, altFt) / 1000 * 0.02);
 
     /// <summary>Indicated (calibrated) airspeed from true, in the standard atmosphere.</summary>
-    public static double Cas(double tasKt, double altFt) => tasKt <= 0 ? 0 : CasFromMach(tasKt / SoundKt(Math.Max(0, altFt)), Math.Max(0, altFt));
+    public static double Cas(double tasKt, double altFt) => tasKt / (1 + Math.Max(0, altFt) / 1000 * 0.02);
 
     /// <summary>
     /// For a desired ground track and a true airspeed: the heading to fly (crabbing into the wind) and the
