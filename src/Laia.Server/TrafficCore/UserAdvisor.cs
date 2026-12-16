@@ -1234,6 +1234,31 @@ public sealed partial class TrafficWorld
     /// <summary>For the map: the user's expected taxi route (points) and its words.</summary>
     public (List<double[]> pts, string text)? UserTaxi { get; private set; }
     private double _userTaxiAt = -99;
+    private List<int>? _userRoute;
+
+    /// <summary>An aircraft taxiing towards the user on the stretch of their route just ahead (within 600 m along it,
+    /// within 40 m of it, heading the other way); its callsign, or null.</summary>
+    private string? OncomingOn(List<int> route, int at, V2 u)
+    {
+        var pts = new List<V2> { u };
+        double run = 0;
+        for (var i = at + 1; i < route.Count && run < 600; i++) { var q = Apt.Nodes[route[i]]; run += (q - pts[^1]).Length; pts.Add(q); }
+        if (pts.Count < 2) return null;
+        foreach (var o in Flights)
+        {
+            if (o.Done || !o.OnGround || o.Gs < 3) continue;
+            for (var i = 0; i + 1 < pts.Count; i++)
+            {
+                var a = pts[i]; var ab = pts[i + 1] - a; var len2 = V2.Dot(ab, ab);
+                if (len2 < 1) continue;
+                var t = Math.Clamp(V2.Dot(o.Pos - a, ab) / len2, 0, 1);
+                if ((a + ab * t - o.Pos).Length > 40) continue;
+                if (Math.Abs(Geo2.Diff(o.Heading, ab.Bearing)) > 135) return o.Callsign;
+                break;
+            }
+        }
+        return null;
+    }
     private string _userTaxiFor = "";
 
     /// <summary>The taxiways and runway crossings along a ground route, as said: "SC, M, cross 27L at SC, A".</summary>
@@ -1279,6 +1304,9 @@ public sealed partial class TrafficWorld
             var gate = ProtectedSpot ?? SpotLabelled(UserArrGate)!;
             if ((u - gate.P).Length < gate.RadiusM + 20) { UserTaxi = null; return; }
             to = gate.Access; head = $"Expect gate {gate.Label}"; key = "arr" + gate.Label;
+            // Still on the runway: the exit isn't known yet (user, 16 Dec, KEWR: "via J", then "P3, P, M", then "K" as
+            // each exit went by) — the route comes once the user has turned off.
+            if (Apt.Ends.Any(e => Math.Abs(e.Offset(u)) < e.WidthM / 2 + 5 && e.Along(u) > -30 && e.Along(u) < e.LengthM + 30)) { UserTaxi = null; _userRoute = null; return; }
         }
         else
         {
@@ -1289,9 +1317,34 @@ public sealed partial class TrafficWorld
             to = PickRunwayEntry(dr, out _, u); head = $"Expect runway {dr.Ident}"; key = "dep" + dr.Ident;
         }
         if (to < 0) { UserTaxi = null; return; }
-        // Off the route by more than 60 m (another way), or every 30 s: worked out again from where the user is.
+        // A given route sticks (user, 16 Dec: "if im on a real world taxi, it shouldn't change unless im about to be in a
+        // nose to nose situation" — it was worked out again every 30 s and the traffic changed its pick): as the user
+        // follows it only the part behind them drops off; it's worked out again only when they leave it (more than 60 m
+        // off — another way) or an aircraft is coming at them on the stretch ahead.
         var off = UserTaxi is { } ut && ut.pts.Count > 1 ? ut.pts.Select(q => (Apt.Map.ToXY(q[0], q[1]) - u).Length).Min() : double.MaxValue;
-        if (key == _userTaxiFor && Time - _userTaxiAt < 30 && off < 60) { AddTaxiNotice(arriving, list); return; }
+        string? oncoming = null;
+        if (key == _userTaxiFor && off < 60 && _userRoute is { Count: > 1 } kept)
+        {
+            // Where the user is along it: the nearest of its points; everything before that is behind them.
+            var at = 0; var best = double.MaxValue;
+            for (var i = 0; i < kept.Count; i++) { var d = (Apt.Nodes[kept[i]] - u).Length; if (d < best) { best = d; at = i; } }
+            oncoming = OncomingOn(kept, at, u);
+            if (oncoming is null)
+            {
+                var rest = kept.Skip(at).ToList();
+                if (rest.Count >= 2 && Time - _userTaxiAt >= 3)
+                {
+                    _userTaxiAt = Time;
+                    var w2 = RouteWords(rest);
+                    var t2 = $"{head}{(w2.Length > 0 ? " via " + w2 : "")}{(_flow?.KnowsLines == true ? " (the way real traffic goes)" : "")}";
+                    var p2 = new List<double[]> { Apt.Map.ToLatLon(u) is var q0 ? new[] { q0.lat, q0.lon } : new double[2] };
+                    p2.AddRange(rest.Select(n => Apt.Map.ToLatLon(Apt.Nodes[n])).Select(q => new[] { Math.Round(q.lat, 6), Math.Round(q.lon, 6) }));
+                    UserTaxi = (p2, t2);
+                }
+                AddTaxiNotice(arriving, list);
+                return;
+            }
+        }
         _userTaxiAt = Time;
         var fwd = V2.FromBearing(UserTrack);
         var from = Apt.NearestNode(UserGs > 5 ? u + fwd * Math.Min(250, UserGs * 0.5144 * 15) : u, offRunway: true);
@@ -1302,6 +1355,8 @@ public sealed partial class TrafficWorld
         if (route is null || route.Count < 2) { AddTaxiNotice(arriving, list); return; }
         var words = RouteWords(route);
         var text = $"{head}{(words.Length > 0 ? " via " + words : "")}{(_flow?.KnowsLines == true ? " (the way real traffic goes)" : "")}";
+        if (oncoming is not null) { text = $"Re-routed — {oncoming} coming at you ahead. " + text; Log($"{UserCallsign} (you): taxi route worked out again — {oncoming} coming at you on the way ahead"); }
+        _userRoute = route;
         var pts = new List<double[]> { Apt.Map.ToLatLon(u) is var p0 ? new[] { p0.lat, p0.lon } : new double[2] };
         pts.AddRange(route.Select(n => Apt.Map.ToLatLon(Apt.Nodes[n])).Select(q => new[] { Math.Round(q.lat, 6), Math.Round(q.lon, 6) }));
         var changed = key != _userTaxiFor || UserTaxi?.text != text;

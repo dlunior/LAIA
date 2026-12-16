@@ -416,17 +416,34 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     /// minute the count is logged, with the aircraft that jumped most (user, 14 Dec: "anything near the user has to be
     /// smooth" — measured on every flight).
     /// </summary>
+    private int _smSlowBad, _smGround, _smGroundBad, _smGroundSlow;
+    private long _smPrevStamp, _smLastGap;
+
     private void CheckSmooth(List<TrafficAircraft> list)
     {
+        var stamp = list.Count > 0 ? list[0].TimeMs : 0;
+        _smLastGap = _smPrevStamp > 0 ? stamp - _smPrevStamp : 0;
+        _smPrevStamp = stamp;
         var seen = new HashSet<string>();
         foreach (var a in list)
         {
-            if (a.OnGround) continue;
             seen.Add(a.Id);
             if (_smLast.TryGetValue(a.Id, out var p))
             {
                 var dt = (a.TimeMs - p.t) / 1000.0;
-                if (dt > 0.1 && dt < 2)
+                if (a.OnGround)
+                {
+                    // On the ground too (user, 16 Dec: "the traffic on the ground seems jerky"), moving ones only: a move
+                    // not matching its speed by more than 15 kt or 50%.
+                    if (dt > 0.1 && dt < 2 && (p.gs > 3 || a.GroundSpeed > 3))
+                    {
+                        _smGround++;
+                        var implG = Geo2.DistanceNm(p.lat, p.lon, a.Lat, a.Lon) / (dt / 3600);
+                        var expG = (p.gs + a.GroundSpeed) / 2;
+                        if (Math.Abs(implG - expG) > Math.Max(15, 0.5 * expG)) { _smGroundBad++; if (_smLastGap > 450) _smGroundSlow++; }
+                    }
+                }
+                else if (dt > 0.1 && dt < 2)
                 {
                     _smChecked++;
                     var implied = Geo2.DistanceNm(p.lat, p.lon, a.Lat, a.Lon) / (dt / 3600);
@@ -434,7 +451,11 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     var vsChange = Math.Abs(a.VerticalSpeed - p.vs) / dt;
                     var altRate = (a.AltFt - p.alt) / (dt / 60);
                     if (Math.Abs(implied - expect) > Math.Max(60, 0.25 * expect) || vsChange > 1500 || Math.Abs(altRate - (p.vs + a.VerticalSpeed) / 2) > 2500)
+                    {
                         _smBad[a.Callsign] = _smBad.GetValueOrDefault(a.Callsign) + 1;
+                        // Right after a slow update (the samples more than 0.45 s apart): a freeze, not the way it moves.
+                        if (_smLastGap > 450) _smSlowBad++;
+                    }
                 }
             }
             _smLast[a.Id] = (a.TimeMs, a.Lat, a.Lon, a.AltFt, a.VerticalSpeed, a.GroundSpeed);
@@ -447,10 +468,10 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         {
             var bad = _smBad.Values.Sum();
             var worst = string.Join(", ", _smBad.OrderByDescending(x => x.Value).Take(5).Select(x => $"{x.Key} {x.Value}"));
-            log.LogInformation("Smoothness of the aircraft drawn for you, last minute: {n:N0} moves checked, {bad} jumps in speed or height{w}",
-                _smChecked, bad, bad > 0 ? $" — most: {worst}" : "");
+            log.LogInformation("Smoothness of the aircraft drawn for you, last minute: {n:N0} moves checked, {bad} jumps in speed or height ({slow} right after a slow update, {rest} in how they move){w}; on the ground {gn:N0} moves, {gb} jumps ({gs} after a slow update)",
+                _smChecked, bad, _smSlowBad, bad - _smSlowBad, bad > 0 ? $" — most: {worst}" : "", _smGround, _smGroundBad, _smGroundSlow);
         }
-        _smChecked = 0; _smBad.Clear();
+        _smChecked = 0; _smBad.Clear(); _smSlowBad = 0; _smGround = 0; _smGroundBad = 0; _smGroundSlow = 0;
     }
 
     /// <summary>Most aircraft drawn in the sim at once (MSFS slows down with many AI objects).</summary>
@@ -2102,7 +2123,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             // happen until the location of the user matches their departure field" — MSFS 2024 parks you at Boeing
             // Field while it loads, and KBFI/KSEA were set up before every flight): the plan is read again at once (it
             // may have changed since), and that airport is used only after 2 minutes there.
-            return airports.Nearest(sim.Lat, sim.Lon, 3) is { } here && here.model.Icao == icao && SettledAt(sim, icao, plan);
+            return _hereIcao is { } here && here == icao && SettledAt(sim, icao, plan);
         }
         // No flight plan yet: in the air, give it a minute after the server starts before going by the nearest
         // airport (KMLI, 15 Nov: the server restarted after an update in cruise ORD–MCI and picked Quad City 23 nm
@@ -2146,8 +2167,14 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     private double? _settleLat; private double _settleLon, _settleSince; private bool _settleLogged;
     private readonly HashSet<string> _settleDone = new();
 
+    /// <summary>The airport the user is on the ground at (within 3 nm), worked out once per airport check — not once per
+    /// stored airport (user, 16 Dec: "airport check" took ~428 ms every 5 s on the NAS while parked at KLAX all night:
+    /// for each stored airport, every stored airport was scanned again).</summary>
+    private string? _hereIcao;
+
     private void UpdateWorldCore(AircraftState sim)
     {
+        _hereIcao = sim.OnGround ? airports.Nearest(sim.Lat, sim.Lon, 3)?.model.Icao : null;
         // A traffic airport that's no longer one LAIA may run (the flight plan arrived after it was picked, or
         // changed): in the air, it's let go — its flights finish, nothing new starts.
         if (_world is not null && !sim.OnGround && !MayRun(_world.Apt.Icao, sim))

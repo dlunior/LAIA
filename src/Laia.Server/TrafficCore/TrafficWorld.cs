@@ -89,6 +89,10 @@ public sealed class Flight
     public string? HoldWhy; public bool HoldWhyLogged;
     public double RunwayStopFor, SpeedAt = -1e9;
     public int BreakOffs;
+    /// <summary>Ramp: holding short for this push-back; stopped nose to nose since; when the push first waited.</summary>
+    public string? AlleyHoldFor;
+    public double NoseSince = double.NaN, PushHeldSince = double.NaN;
+    public bool NoseLogged;
     public bool JunctionHeld, GoFirstFailed;
     public HashSet<int> LeftRunways = new();
     public string? LeaderCs;
@@ -1633,6 +1637,12 @@ public sealed partial class TrafficWorld
                         continue;
                     }
                 }
+                // Only where the order is kept (user, 16 Dec, NAS Peak: 7,101 "now ahead of" lines — further out the order is
+                // rebuilt from each one's unhindered time every update, this rule swapped two by their planned times, and
+                // the next update swapped them back; SWA4391/ASA721 457 times). Further out the order simply follows the
+                // predicted times; here a swap sticks.
+                bool Kept(Flight x, double dx) => x.InSeq || dx <= 60;
+                if (!Kept(a, da) || !Kept(b, db)) continue;
                 var bOnFinal = db < 15 && b.Rwy is { } brw && Math.Abs(brw.Offset(b.Pos)) < 0.6 * Geo2.MPerNm && brw.Along(b.Pos) < 0;
                 if (!bOnFinal && (Time - a.LastVector < 600 || Time - a.LastTrombone < 60 && !double.IsNaN(a.BaseTurnNm))) continue;
                 // …and it also fits behind the one ahead of them both (AAL1974 swapped ahead of AAL2616 and then had to
@@ -1643,6 +1653,7 @@ public sealed partial class TrafficWorld
                 {
                     (a.OrderKey, b.OrderKey) = (b.OrderKey, a.OrderKey);
                     ordered[k] = b; ordered[k + 1] = a;
+                    a.Frozen = true; b.Frozen = true;
                     Log($"{b.Callsign}: now ahead of {a.Callsign} for {b.Rwy!.Ident} ({db:0} nm to go against {da:0})");
                 }
             }
@@ -2582,6 +2593,16 @@ public sealed partial class TrafficWorld
         return true;
     }
 
+    /// <summary>A neighbouring field's departure may roll: no arrival to its runway within 2 nm of the threshold (one in the
+    /// flare or rolling out doesn't count — it's removed as it slows), wake spacing done, its way clear in the air.</summary>
+    private bool NeighbourMayRoll(Flight f)
+    {
+        var r = f.Rwy!;
+        var close = Flights.Any(o => o != f && !o.Done && o.Kind == "arrival" && !o.OnGround && o.Rwy?.Runway == r.Runway && o.Phase != "go-around"
+            && o.ThrS - o.S is var d && d > 300 && d < 2 * Geo2.MPerNm);
+        return !close && WakeRemaining(f) <= 0 && GoAroundAhead(f) is null && DepartureConflict(f) is null && CrossingRunwayClearForTakeoff(f, 10);
+    }
+
     /// <summary>Lets queued departures go (lined up, rolling within seconds) when each can; returns how many went.</summary>
     private int ReleaseQueue(int room)
     {
@@ -2602,14 +2623,16 @@ public sealed partial class TrafficWorld
             // One at a time per runway, in order.
             if (_depQueue.Where(q => q.f.Rwy?.Runway == rwy.Runway).MinBy(q => q.since).f != f) continue;
             if (_lastRelease.TryGetValue(rwy.Runway, out var lr) && Time - lr < RealCadenceSec(rwy)) continue;
-            if (Flights.Any(o => !o.Done && o.Rwy?.Runway == rwy.Runway && o.OnGround) || OppositeArrival(rwy) is not null || UserOnRunway(rwy.Runway)) continue;
+            if (OppositeArrival(rwy) is not null || UserOnRunway(rwy.Runway)) continue;
             f.Pos = rwy.Threshold + rwy.Dir * 60;
             f.Heading = rwy.Heading;
             f.AltFt = rwy.ElevationFt;
             f.OnGround = true;
             f.SetPhase("lined up", Time);
-            // It must be able to go within the few seconds after it appears (the line-up time added).
-            if (ArrivalEta(rwy.Runway) < TimeToClearForArrival(f) + 15 || !CrossingRunwayClearForTakeoff(f, 10) || WakeRemaining(f) > 0 || GoAroundAhead(f) is not null || DepartureConflict(f) is not null) continue;
+            // It must be able to go within the few seconds after it appears: by what can be seen in the air only — the
+            // next arrival 2 nm out or more, wake, its way clear (user, 16 Dec: runway occupancy at a neighbouring field
+            // doesn't matter; KSAN had 402 "runway not clear" go-arounds behind departures released into a landing flare).
+            if (!NeighbourMayRoll(f)) continue;
             f.Timer = 3 + Rng.NextDouble() * 3;
             f.Lights = Nav | Beacon | Logo | Strobes | Landing | Taxi;
             Flights.Add(f);
@@ -3315,7 +3338,22 @@ public sealed partial class TrafficWorld
         var pts = f.Flown.Select(q => q.p).ToList();
         if (f.Kind == "arrival") pts.Add(f.Pos);
         foreach (var fault in refr.Judge(pts, rwy.Threshold))
-            FlownFault(f, fault.StartsWith("crooked") ? "crooked" : "strayed", fault);
+        {
+            // A crooked way in says what added the turning (user, 16 Dec: 36 crooked arrivals to 24R at 318–561°, the
+            // spacing doglegs already refused 360 times — what else turned them?).
+            var why = fault;
+            if (fault.StartsWith("crooked"))
+            {
+                var parts = new List<string>();
+                if (f.RwySwitches > 0) parts.Add($"{f.RwySwitches} runway change{(f.RwySwitches > 1 ? "s" : "")}");
+                if (f.LastOrbit > -999) parts.Add("a 360");
+                if (f.TromboneAdd > 0 || f.LastTrombone > -999) parts.Add($"downwind extended{(f.TromboneAdd > 0 ? $" ({f.TromboneAdd / Geo2.MPerNm:0} nm)" : "")}");
+                if (f.LastVector > -999) parts.Add("spacing vectors");
+                if (f.DetourSec > 0) parts.Add($"a longer way in ({f.DetourSec:0} s)");
+                why += parts.Count > 0 ? $" — turning added by: {string.Join(", ", parts)}" : " — the way in as built (no vectors, extensions or 360s)";
+            }
+            FlownFault(f, fault.StartsWith("crooked") ? "crooked" : "strayed", why);
+        }
     }
 
     private void RecordTrail(Flight f)
@@ -3597,12 +3635,15 @@ public sealed partial class TrafficWorld
         return (exitS - o.S) / Math.Max(6, v * 0.6) + 4;
     }
 
+    /// <summary>The real one-way flow of the taxilanes, where real ground tracks show it.</summary>
+    private Func<int, int, bool>? FlowAgainst => _flow is { KnowsLines: true } fl ? fl.Against : null;
+
     private void StartPushback(Flight f)
     {
         var s = f.Spot!;
         var hold = PickRunwayEntry(f.Rwy!, out var entry, s.P);
         _pushPlanner ??= new PushbackPlanner(Apt);
-        var plan = _pushPlanner.Plan(s, f.P, hold);
+        var plan = _pushPlanner.Plan(s, f.P, hold, FlowAgainst);
         f.Path = new PathGeom(plan.Points, _ => plan.Radius, 0.5);
         f.PullPath = plan.Pull; f.PullRadius = plan.Radius;
         f.S = 0;
@@ -3873,7 +3914,7 @@ public sealed partial class TrafficWorld
         if (f.Rwy is not null)
         {
             _pushPlanner ??= new PushbackPlanner(Apt);
-            var plan = _pushPlanner.Plan(s, f.P, PickRunwayEntry(f.Rwy, out _, s.P));
+            var plan = _pushPlanner.Plan(s, f.P, PickRunwayEntry(f.Rwy, out _, s.P), FlowAgainst);
             var pg = new PathGeom(plan.Points, _ => plan.Radius, 0.5);
             var pushPts = new List<V2>();
             for (var d = 0.0; d <= pg.Length; d += 10) pushPts.Add(pg.At(d).p);
@@ -3891,12 +3932,19 @@ public sealed partial class TrafficWorld
                     if (ums < 0.5) break;
                 }
             }
+            // Arrivals on their way in look further ahead — the rest of their way to the gate (user, 16 Dec, KLAX: AAL27 pushed
+            // into the lane AAL2690 was taxiing into for Gate 151 and the two ended nose to nose; "could LAIA hold the one
+            // aircraft short of the alley if it knew it was gonna push someone back?"). Whoever would wait less goes first:
+            // a push already held three minutes or more looks only 400 m ahead, and the arrival holds short instead.
+            if (double.IsNaN(f.PushHeldSince)) f.PushHeldSince = Time;
+            var longWait = Time - f.PushHeldSince > 180;
             foreach (var o in Flights)
             {
                 if (o == f || o.Done || !o.OnGround || o.Path is null || !(o.Phase is "pushback" or "taxi" or "taxi in" or "landing roll")) continue;
                 if (o.BlockedBy == f || (o.Gs < 0.5 && o.StuckFor > 60)) continue;   // waiting for this one, or not going anywhere soon
-                if ((o.Pos - s.P).Length > 1500) continue;
-                for (var d = 0.0; d <= 400; d += 15)
+                if ((o.Pos - s.P).Length > 2500) continue;
+                var look = o.Kind == "arrival" && !longWait ? Math.Min(2500, o.Path.Length - o.S) : 400;
+                for (var d = 0.0; d <= look; d += 15)
                 {
                     var q = o.Path.At(Math.Min(o.Path.Length, o.S + (o.Reverse ? -d : d))).p;
                     if (pushPts.Any(pp => (pp - q).Length < 45)) return false;
@@ -8626,8 +8674,9 @@ public sealed partial class TrafficWorld
             if (f.WentAround) v = Math.Min(v, 200);
             var alt = Profile(f.Rwy!, d);
             if (f.CruiseFt > 0) alt = Math.Min(alt, f.CruiseFt);
-            // Its Mach above the crossover, as it will fly it (the timing and the flying agree).
-            
+            // Its Mach above the crossover, as it's flown (user, 16 Dec — predictions at 280 kt indicated high up, flown at
+            // M.75–.77): at the height the profile has it there, never above where it is now.
+            if (f.P.CruiseMach > 0) v = Math.Min(v, Wind.CasFromMach(f.P.CruiseMach, Math.Max(0, Math.Min(alt, f.AltFt))));
             double gs;
             if (Aloft is not null && f.Path is { } fp && f.Rwy is not null)
             {
@@ -8889,9 +8938,34 @@ public sealed partial class TrafficWorld
         return true;
     }
 
+    /// <summary>
+    /// A neighbouring field's arrival never goes around (user, 16 Dec: "no go around either, but i dont want to see two
+    /// plane less than 2nm apart into a neighboring field"): it lands whatever is on the runway; only if it would be under
+    /// 2 nm behind the arrival ahead is it quietly removed (the user: "most users will be focused on their own landing").
+    /// Returns true when the go-around (or a break-off on the final) is replaced.
+    /// </summary>
+    private bool NeighbourKeepsLanding(Flight f, string why)
+    {
+        if (f.Rwy is not { } r || f.Path is null) return false;
+        var ahead = Flights.Where(o => o != f && !o.Done && o.Kind == "arrival" && !o.OnGround && o.Rwy?.Runway == r.Runway && o.Path is not null
+                && o.ThrS - o.S < f.ThrS - f.S && o.Phase != "go-around")
+            .OrderByDescending(o => o.ThrS - o.S).FirstOrDefault();
+        var gap = ahead is null ? double.PositiveInfinity : (ahead.Pos - f.Pos).Length / Geo2.MPerNm;
+        if (gap < 2)
+        {
+            f.Done = true;
+            Log($"{f.Callsign}: removed on the final to {r.Ident} — {gap:0.0} nm behind {ahead!.Callsign} (a neighbouring field: no go-arounds; under 2 nm it's taken away) [{why}]");
+        }
+        else Log($"{f.Callsign}: lands on {r.Ident} instead of going around (a neighbouring field: runway occupancy and stability aren't checked) [{why}]");
+        return true;
+    }
+
     private void BreakOff(Flight f, string why)
     {
         var rwy = f.Rwy!;
+        // A neighbouring field: break-offs only before the final (outside 10 nm); on it, it lands (or, under 2 nm behind
+        // the one ahead, is removed).
+        if (RunwayOnly && !f.Test && f.Path is not null && -rwy.Along(f.Path.At(f.S).p) < 10 * Geo2.MPerNm && NeighbourKeepsLanding(f, why)) return;
         var (p, dir, _) = f.Path!.At(f.S);
         var nm = Geo2.MPerNm;
         var left = new V2(-rwy.Dir.Y, rwy.Dir.X);
@@ -9040,6 +9114,7 @@ public sealed partial class TrafficWorld
 
     internal void GoAround(Flight f, string why)
     {
+        if (RunwayOnly && f.Kind == "arrival" && !f.Test && NeighbourKeepsLanding(f, why)) return;
         Log($"{f.Callsign}: going around ({why})");
         var rwy = f.Rwy!;
         f.Frozen = false; f.Rejoin = true;   // re-sequenced behind those nearer in: the arrivals behind no longer space on it
@@ -9149,6 +9224,8 @@ public sealed partial class TrafficWorld
     ///   included) for the next four minutes.
     /// Without real data for the stream: the least delay, with the same limits.
     /// </summary>
+    private readonly Dictionary<(string id, int rwy), double> _rwyNo = new();
+
     private void PlanRunways()
     {
         if (!Planner || ArrRwys.Count < 2) return;
@@ -9184,6 +9261,10 @@ public sealed partial class TrafficWorld
         if (UserArr is { Rwy: { } urw } u && book.ContainsKey(urw.Runway) && !double.IsNaN(u.EtaNominal)) Book(u, urw.Runway, u.EtaNominal);
         var firstPlan = arrs.Where(x => !x.Planned).ToHashSet();
         foreach (var f in arrs) f.Planned = true;
+        // Path building is the costly part (user, 16 Dec, NAS Peak at KLAX: runway planning averaged ~600 ms when it showed,
+        // up to 1.9 s — each move builds the new way in, and a rejected one builds the old one again). Live, one move per
+        // run: the rest wait for the next update (a first plan) or the next run (a change).
+        var builds = 0;
         foreach (var f in arrs.Where(Movable).OrderBy(x => x.EtaNominal - x.DetourSec))
         {
             var isFirst = firstPlan.Contains(f);
@@ -9276,6 +9357,10 @@ public sealed partial class TrafficWorld
                 why = $"{dCur - alt.d:0} s less delay there; real arrivals from its direction: {string.Join(", ", opts.Select(o => $"{o.Ident} {100 * Used(o):0}%"))}";
             }
             if (pick.Runway == cur.Runway) { Book(f, cur.Runway, f.EtaNominal); continue; }
+            // A move found wrong in the last two minutes isn't built again.
+            if (_rwyNo.TryGetValue((f.Id, pick.Runway), out var noAt) && Time - noAt < 120) { Book(f, cur.Runway, f.EtaNominal); continue; }
+            if (SpreadWork && builds >= 1) { if (isFirst) f.Planned = false; Book(f, cur.Runway, f.EtaNominal); continue; }
+            builds++;
             var oldMeet = isFirst ? null : PlannedMeet(f);
             var curInside = f.ConeInside;
             f.Rwy = pick;
@@ -9287,6 +9372,7 @@ public sealed partial class TrafficWorld
             if (!double.IsNaN(f.ConeInside) && !double.IsNaN(curInside) && f.ConeInside < 0.70 && curInside > f.ConeInside)
             {
                 var pIn = f.ConeInside;
+                _rwyNo[(f.Id, pick.Runway)] = Time;
                 f.Rwy = cur; BuildArrivalPath(f, null, f.Pos); f.S = 0; RefreshEta(f);
                 Log($"{f.Callsign}: stays on {cur.Ident} — its way in to {pick.Ident} would be only {pIn:0%} inside where real arrivals fly ({cur.Ident}: {curInside:0%})");
                 Book(f, cur.Runway, f.EtaNominal);
@@ -9298,6 +9384,7 @@ public sealed partial class TrafficWorld
             static string Who(string? m) => m is null ? "" : m.Split(" in ")[0];
             if (!isFirst && PlannedMeet(f) is { } meet && Who(meet) != Who(oldMeet))
             {
+                _rwyNo[(f.Id, pick.Runway)] = Time;
                 f.Rwy = cur; BuildArrivalPath(f, null, f.Pos); f.S = 0; RefreshEta(f);
                 Log($"{f.Callsign}: stays on {cur.Ident} — runway {pick.Ident} would meet {meet}");
                 Book(f, cur.Runway, f.EtaNominal);
@@ -10711,6 +10798,24 @@ public sealed partial class TrafficWorld
             case "lined up":
                 f.Lights = Nav | Beacon | Logo | Taxi | Strobes | Landing;
                 f.Timer -= dt;
+                if (RunwayOnly && f.Timer <= 0)
+                {
+                    // A neighbouring field: only the illusion matters (user, 16 Dec: "besides the final and departure into a
+                    // non destination or arrival field, i dont care about runway incursions"). It rolls now if the air
+                    // allows it — the next arrival 2 nm out or more, its way clear — or it goes back into the hidden
+                    // queue unseen: never left standing on the runway in front of an arrival.
+                    if (f.Test || NeighbourMayRoll(f)) StartTakeoff(f);
+                    else
+                    {
+                        f.Done = true;
+                        _depQueue.Add((new Flight
+                        {
+                            Id = NewId(), Callsign = f.Callsign, Airline = f.Airline, Type = f.Type, Other = f.Other, Kind = "departure",
+                            P = f.P, Reg = f.Reg, Title = f.Title, Brand = f.Brand, Rwy = f.Rwy,
+                        }, Time - 1));
+                    }
+                    break;
+                }
                 if (f.Timer <= 0 && (f.Test || TakeoffAllowed(f))) StartTakeoff(f);
                 else if (f.Timer <= 0 && Time - f.PhaseTime > 45 && (!f.LinedUpWaitLogged || Time - f.LinedUpWaitAt > 90))
                 {
@@ -11220,11 +11325,63 @@ public sealed partial class TrafficWorld
         return null;
     }
 
+    /// <summary>
+    /// An arrival taxiing in holds short of a push-back in its way (user, 16 Dec: "could LAIA hold the one aircraft short
+    /// of the alley if it knew it was gonna push someone back?"): an aircraft pushing back, or just pushed and still near
+    /// its stand, within 45 m of the arrival's way 60–350 m ahead — it waits there, before the lane, until that one is
+    /// moving away. Not when it's already within 60 m (then the usual nose-to-nose rules apply).
+    /// </summary>
+    private Flight? PushInTheWay(Flight f)
+    {
+        if (f.Phase != "taxi in" || f.Path is null) return null;
+        foreach (var o in Flights)
+        {
+            if (o == f || o.Done || !o.OnGround || o.Kind != "departure") continue;
+            var pushing = o.Phase == "pushback" || (o.Phase is "taxi" or "engine start" or "pushed" && Time - o.PhaseTime < 90 && o.Gs < 3);
+            if (!pushing || (o.Pos - f.Pos).Length > 500 || (o.Pos - f.Pos).Length < 60) continue;
+            for (var d = 60.0; d <= 350; d += 15)
+            {
+                var q = f.Path.At(Math.Min(f.Path.Length, f.S + d)).p;
+                if ((q - o.Pos).Length < 45) return o;
+            }
+        }
+        return null;
+    }
+
     private bool Blocked(Flight f, double v)
     {
         var mdir = V2.FromBearing(f.Reverse ? Geo2.Norm(f.Heading + 180) : f.Heading);
         Flight? by = null;
         var userBlock = false;
+        if (PushInTheWay(f) is { } pw)
+        {
+            if (f.AlleyHoldFor != pw.Callsign) { f.AlleyHoldFor = pw.Callsign; Log($"{f.Callsign}: holding short — {pw.Callsign} pushing back ahead"); }
+            f.BlockedBy = null; f.BlockedFor = 0;
+            return true;
+        }
+        f.AlleyHoldFor = null;
+        // Two stopped nose to nose for long (the safety net): logged by name; the arrival looks for another way, and after
+        // two minutes, with none, it's taken to its gate.
+        if (f.Phase == "taxi in" && f.Gs < 0.5)
+        {
+            var face = Flights.FirstOrDefault(o => o != f && !o.Done && o.OnGround && o.Gs < 0.5 && (o.Pos - f.Pos).Length < 120
+                && Math.Abs(Geo2.Diff(o.Heading, f.Heading)) > 135 && V2.Dot(o.Pos - f.Pos, V2.FromBearing(f.Heading)) > 0);
+            if (face is null) f.NoseSince = double.NaN;
+            else
+            {
+                if (double.IsNaN(f.NoseSince)) f.NoseSince = Time;
+                var held = Time - f.NoseSince;
+                if (held > 30 && !f.NoseLogged) { f.NoseLogged = true; Log($"{f.Callsign}: nose to nose with {face.Callsign} for {held:0} s — looking for another way"); f.RerouteTime = Time; if (Reroute(f, face)) { f.NoseSince = double.NaN; f.NoseLogged = false; return false; } }
+                if (held > 120)
+                {
+                    Log($"{f.Callsign}: still nose to nose with {face.Callsign} after {held:0} s and no other way — taken to its gate");
+                    if (f.Spot is { } sp) { f.Pos = sp.P; f.Heading = sp.Heading; f.Gs = 0; f.SetPhase("at gate", Time); }
+                    else f.Done = true;
+                    f.NoseSince = double.NaN; f.NoseLogged = false;
+                    return true;
+                }
+            }
+        }
         // Waiting at a junction for traffic on a single taxiway: a block like any other, so a ring of aircraft waiting
         // for each other is found and broken (MCO: SWA6325 waited for ASA301 to come off the single lane while ASA301
         // waited behind SWA6325 — both sat 5 minutes until SWA6325 was removed).
