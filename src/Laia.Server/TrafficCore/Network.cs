@@ -185,7 +185,7 @@ public static class NetworkModel
         if (!l.Located || l.DistNm < 15) return null;
         var clock = weekMin;
         weekMin -= l.MeterMin + l.SepLagMin + l.AdoptMin + SepExtra(l, clock);
-        var block = l.BlockMin;
+        double block = l.BlockMin;
         if (block < 10) return null;
         var e = ((weekMin - l.DepMin) % 10080 + 10080) % 10080;
         if (e > block + 60) return null;
