@@ -1453,8 +1453,13 @@ public sealed partial class TrafficWorld
         {
             if (f.Done) continue;
             if (!f.BrandChecked) { f.BrandChecked = true; try { CheckBrand(f); } catch { } }
+            var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             try { Advance(f, dt); RecordTrail(f); if (!parChecks) Checks(f); else moved.Add(f); }
             catch (Exception ex) { Log($"{f.Callsign}: {ex.Message}; removed"); f.Done = true; }
+            // One aircraft's move taking long is named (user, 15 Dec: "flying" froze KEWR 4.4 s and KJFK 2.5 s, once each,
+            // with nothing to say which aircraft or what it was doing).
+            var ms = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+            if (ms > 150) Log($"Slow move: {f.Callsign} ({f.Kind}, {f.Phase}, {(f.OnGround ? "on the ground" : $"{f.AltFt:0} ft")}) took {ms:0} ms to move this update");
         }
         Mark("flying");
         if (parChecks)
@@ -2055,10 +2060,15 @@ public sealed partial class TrafficWorld
     /// Takes over a scheduled arrival from the whole sky where it is now (position, level): it flies direct to its
     /// STAR, descends from its cruise level at the top of descent, and then the STAR, approach and landing as usual.
     /// </summary>
+    private string _takeWhy = "";
+    private readonly Dictionary<string, int> _takeFails = new();
+    private readonly Dictionary<string, string> _takeWhyLast = new();
+
     internal Flight? SpawnFromNetwork(ScheduleLeg l, NetPos np)
     {
         // Never taken over just off the ground far away (it would be flown on from there at that height).
-        if (np.AltFt < 3000 && Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon) > 25) return null;
+        _takeWhy = "";
+        if (np.AltFt < 3000 && Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon) > 25) { _takeWhy = $"only {np.AltFt:0} ft that far out"; return null; }
         var plan = RoutePlan(Key(l, 'A')) ?? PlanArrival(l.Dep, l.Type);
         var f = SpawnArrival(0, false, l, plan, entry: (Apt.Map.ToXY(np.Lat, np.Lon), np.AltFt, np.CruiseFt), via: FiledAhead(l, np));
         // The whole sky flies every leg on its own, so two arrivals can be almost on top of each other when they're
@@ -2119,10 +2129,11 @@ public sealed partial class TrafficWorld
                 var d = mine;
                 var why = SameRunway(f) || SameStream(f) || near is not null ? "" : $"its landing would be {shortSec:0} s more than speed can take behind the traffic for {plan.rwy.Ident}";
                 var stepNm = why.Length > 0 ? shortSec / 12 + 1 : 0;   // about 300 kt behind: 12 s a mile
-                for (var tries = 0; tries < 8; tries++)
+                var maxTries = SpreadWork && _takeFails.GetValueOrDefault(Key(l, 'A')) > 0 ? 3 : 8;
+                for (var tries = 0; tries < maxTries; tries++)
                 {
                     d = ArrivalSlot(tries == 0 ? d + stepNm : d + Math.Max(stepNm > 0 ? stepNm : need(d), stepNm > 0 ? 1 : 0), plan.rwy, before ? mine + 80 : Math.Max(60, mine + 40), need);
-                    if (d < 0) return null;
+                    if (d < 0) { _takeWhy = $"no free slot for {plan.rwy.Ident} within reach{(tries > 0 ? $" after {tries} tries" : "")}"; return null; }
                     Flight? g;
                     if (before)
                     {
@@ -2131,7 +2142,7 @@ public sealed partial class TrafficWorld
                         g = SpawnArrival(0, false, l, plan, entry: (at + at.Unit * ((d - mine + 0.3 + tries * 0.5) * Geo2.MPerNm), np.AltFt, np.CruiseFt), via: FiledAhead(l, np));
                     }
                     else g = SpawnArrival(d, false, l, plan);
-                    if (g is null) return null;
+                    if (g is null) { _takeWhy = "its way in from further back couldn't be built"; return null; }
                     var near2 = OtherField(g);
                     var short2 = near2 is null && !SameRunway(g) && !SameStream(g) ? SlotShort(g) : 0;
                     if (near2 is null && !SameRunway(g) && !SameStream(g) && short2 <= 0)
@@ -2145,9 +2156,11 @@ public sealed partial class TrafficWorld
                     d = Math.Max(d, (g.ThrS - g.S) / Geo2.MPerNm);
                     Flights.Remove(g);
                 }
+                _takeWhy = $"no place in the sequence for {plan.rwy.Ident} in {maxTries} tries ({(why.Length > 0 ? why : $"too close to {(near is not null ? $"{near.Callsign} ({near.Airport})" : "the traffic ahead")}")})";
                 return null;
             }
         }
+        if (f is null && _takeWhy.Length == 0) _takeWhy = "its way in couldn't be built";
         if (f is not null) Log($"{f.Callsign}: taken over from the whole sky {Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon):0} nm out at {np.AltFt:0} ft ({np.Phase}), {f.Route} for runway {f.Rwy?.Ident}");
         if (f is not null) RoomToDescend(f);
         return f;
@@ -2846,8 +2859,25 @@ public sealed partial class TrafficWorld
                 {
                     if (_retryAt.TryGetValue(Key(l, 'A'), out var ra) && Time < ra) continue;
                     if (TakeOverBudgetOut()) break;
-                    if (SpawnFromNetwork(l, np) is not null) { _done.Add(Key(l, 'A')); Movements++; }
-                    else _retryAt[Key(l, 'A')] = Time + 20;     // no slot yet: try again shortly
+                    var tk = Key(l, 'A');
+                    var ts0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    var took = SpawnFromNetwork(l, np);
+                    var tms = System.Diagnostics.Stopwatch.GetElapsedTime(ts0).TotalMilliseconds;
+                    if (tms > 300) Log($"Slow take-over: {l.Callsign} took {tms:0} ms ({(took is null ? "didn't fit: " + _takeWhy : "taken over")})");
+                    if (took is not null) { _done.Add(tk); Movements++; _takeFails.Remove(tk); }
+                    else
+                    {
+                        // No slot yet: try again — sooner at first, then less often (user, 15 Dec, KEWR on the NAS: one
+                        // arrival that never fitted was tried every 20 s, and each try — its whole way in built up to nine
+                        // times — froze the airport for ~1.2 s, three times a minute). Each failure is logged once with why.
+                        var nFail = _takeFails.GetValueOrDefault(tk) + 1;
+                        _takeFails[tk] = nFail;
+                        var wait = !SpreadWork ? 20 : nFail switch { 1 => 20, 2 => 60, _ => 180 };
+                        _retryAt[tk] = Time + wait;
+                        if (nFail <= 3 || _takeWhy != _takeWhyLast.GetValueOrDefault(tk))
+                            Log($"{l.Callsign}: not taken over yet, {dist:0} nm out ({_takeWhy}) — try {nFail}, again in {wait:0} s");
+                        _takeWhyLast[tk] = _takeWhy;
+                    }
                     continue;
                 }
             }
