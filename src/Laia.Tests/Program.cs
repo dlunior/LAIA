@@ -3390,7 +3390,7 @@ Console.WriteLine("== En-route separation of the whole-sky flights (RVSM: 1,000 
     }
     // A faster flight catching a slower one up on the same route and level.
     var slow = Leg("N1", "100", 600, 700);
-    var fast = Leg("N2", "200", 615, 690);
+    var fast = Leg("N2", "200", 605, 695);   // a timetable it can fly at its type's speed (0.1.380: never faster than that)
     var w0 = Worst(new() { slow, fast }, new(), 600, 700, out var n0, out var ev0);
     foreach (var e in ev0.Take(3)) Console.WriteLine("  " + e);
     Console.WriteLine($"  catching up at the same level: closest {w0:N0} ft within 5 nm, {n0} limits given");

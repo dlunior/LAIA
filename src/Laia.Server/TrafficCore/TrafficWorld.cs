@@ -8626,6 +8626,8 @@ public sealed partial class TrafficWorld
             if (f.WentAround) v = Math.Min(v, 200);
             var alt = Profile(f.Rwy!, d);
             if (f.CruiseFt > 0) alt = Math.Min(alt, f.CruiseFt);
+            // Its Mach above the crossover, as it will fly it (the timing and the flying agree).
+            if (f.P.CruiseMach > 0) v = Math.Min(v, Wind.CasFromMach(f.P.CruiseMach, Math.Max(0, alt)));
             double gs;
             if (Aloft is not null && f.Path is { } fp && f.Rwy is not null)
             {
