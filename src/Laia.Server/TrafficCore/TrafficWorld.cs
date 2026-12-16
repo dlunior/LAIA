@@ -8515,7 +8515,7 @@ public sealed partial class TrafficWorld
         if (f.P.CruiseMach <= 0 || f.OnGround) return 999;
         var boosted = !double.IsNaN(f.BoostKt) && Time < f.BoostUntil;
         var m = max || boosted ? f.P.MaxMach - 0.01 : f.P.CruiseMach;
-        return Wind.IasForMach(m, f.AltFt);
+        return Wind.CasFromMach(m, Math.Max(0, f.AltFt));
     }
 
     /// <summary>
@@ -8627,7 +8627,7 @@ public sealed partial class TrafficWorld
             var alt = Profile(f.Rwy!, d);
             if (f.CruiseFt > 0) alt = Math.Min(alt, f.CruiseFt);
             // Its Mach above the crossover, as it will fly it (the timing and the flying agree).
-            if (f.P.CruiseMach > 0) v = Math.Min(v, Wind.IasForMach(f.P.CruiseMach, alt));
+            
             double gs;
             if (Aloft is not null && f.Path is { } fp && f.Rwy is not null)
             {
