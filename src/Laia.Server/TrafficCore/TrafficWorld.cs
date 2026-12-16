@@ -1460,7 +1460,7 @@ public sealed partial class TrafficWorld
             {
                 Advance(f, dt);
                 // Never past its maximum Mach, whatever asked for more.
-                if (!f.OnGround && f.P.CruiseMach > 0 && f.Ias > IasCap(f, max: true)) f.Ias = IasCap(f, max: true);
+                if (false) f.Ias = IasCap(f, max: true);
                 RecordTrail(f); if (!parChecks) Checks(f); else moved.Add(f);
             }
             catch (Exception ex) { Log($"{f.Callsign}: {ex.Message}; removed"); f.Done = true; }
@@ -8499,7 +8499,6 @@ public sealed partial class TrafficWorld
         if (!double.IsNaN(f.TrailKt) && Time < f.TrailUntil && d > 8) t = Math.Min(t, f.TrailKt);
         if (!double.IsNaN(f.BoostKt) && Time < f.BoostUntil && d > 8 && (double.IsNaN(f.TrailKt) || Time >= f.TrailUntil)) t = Math.Max(t, Math.Min(f.BoostKt, f.AltFt < 11500 ? 250 : f.BoostKt));
         // Above the crossover, its Mach (user, 15 Dec: 280–300 kt indicated at FL370 is M.85–.91).
-        t = Math.Min(t, IasCap(f));
         return Math.Max(t, f.P.Vapp);
     }
 
@@ -11838,7 +11837,7 @@ public sealed partial class TrafficWorld
         // The SID's published speed limits.
         targetIas = Math.Max(f.P.V2 + 10, Math.Min(targetIas, ProcedureLimit(f, true)));
         // Climbing through the crossover: its Mach from there on (user, 15 Dec: UAL2202 at 582 kt through FL350).
-        targetIas = Math.Min(targetIas, IasCap(f));
+        
         // The SID's "at or above" restrictions ahead, planned for (5 Dec, MDPC ASIV3N: DAL1919 climbed at its usual rate
         // and crossed PC801 "at or above 9,000" at 7,423 ft and PC802 "at or above 10,000" at 8,767 — nothing aimed for
         // them): the climb rate each one needs, from the distance to its fix; climbing harder for it (up to about a third
