@@ -162,6 +162,8 @@ public sealed class Flight
     public string RealBandNote = "";
     public double BandAt = -99;
     public int BandN, BandHigh, BandLow, SpdN, SpdFast, SpdSlow;
+    /// <summary>Beyond 45 nm, against the real flights between its two airports (their median height ± 1,000 ft).</summary>
+    public int FarN, FarHigh, FarLow;
     public double BandWorstFt;
     public double CaptureNm = double.NaN, CaptureFt;
     /// <summary>The procedure restrictions still to be crossed (fix, altitude window, speed limit), to check they are met.</summary>
@@ -973,7 +975,7 @@ public sealed partial class TrafficWorld
         }
         if (minR == double.MaxValue) return double.MaxValue;
         var tasKt = Math.Sqrt(G * Math.Tan(28 * Math.PI / 180) * minR) / Kt;
-        return tasKt * 100 / Math.Max(100, Wind.Tas(100, f.AltFt));
+        return Math.Min(tasKt, Wind.Cas(tasKt, f.AltFt));
     }
 
     private static bool SegmentsCross(V2 a0, V2 a1, V2 b0, V2 b1)
@@ -1454,7 +1456,13 @@ public sealed partial class TrafficWorld
             if (f.Done) continue;
             if (!f.BrandChecked) { f.BrandChecked = true; try { CheckBrand(f); } catch { } }
             var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            try { Advance(f, dt); RecordTrail(f); if (!parChecks) Checks(f); else moved.Add(f); }
+            try
+            {
+                Advance(f, dt);
+                // Never past its maximum Mach, whatever asked for more.
+                if (!f.OnGround && f.P.CruiseMach > 0 && f.Ias > IasCap(f, max: true)) f.Ias = IasCap(f, max: true);
+                RecordTrail(f); if (!parChecks) Checks(f); else moved.Add(f);
+            }
             catch (Exception ex) { Log($"{f.Callsign}: {ex.Message}; removed"); f.Done = true; }
             // One aircraft's move taking long is named (user, 15 Dec: "flying" froze KEWR 4.4 s and KJFK 2.5 s, once each,
             // with nothing to say which aircraft or what it was doing).
@@ -2192,7 +2200,20 @@ public sealed partial class TrafficWorld
         }
         if (f.Kind != "arrival" || f.OnGround || f.Rwy is not { } rwy || f.Path is null || f.Test || Time - f.BandAt < 30) return;
         var toGo = (f.ThrS - f.S) / Geo2.MPerNm;
-        if (toGo < 8 || f.Pos.Length > 45 * Geo2.MPerNm) return;
+        if (toGo < 8) return;
+        if (f.Pos.Length > 45 * Geo2.MPerNm)
+        {
+            // The whole descent is judged (user, 15 Dec): beyond 45 nm against the real flights between its two airports,
+            // once they're coming down (their median under its cruise level).
+            f.BandAt = Time;
+            var pm = PairAltAt(f, f.Pos);
+            if (!double.IsNaN(pm) && pm < (f.CruiseFt > 0 ? f.CruiseFt : f.AltFt) - 500)
+            {
+                f.FarN++;
+                if (f.AltFt > pm + 1000) f.FarHigh++; else if (f.AltFt < pm - 1000) f.FarLow++;
+            }
+            return;
+        }
         f.BandAt = Time;
         var dir = f.Path.At(Math.Min(f.Path.Length, f.S)).dir;
         var lo = RealAltAt(rwy, f.Pos, dir, "arrival", 0.25, 10);
@@ -2287,6 +2308,7 @@ public sealed partial class TrafficWorld
             var real = RealCaptureNm(cr);
             parts.Add($"onto the glideslope {f.CaptureNm:0.0} nm out at {f.CaptureFt:N0} ft{(double.IsNaN(real) ? "" : $" (real arrivals: {real:0.0} nm, half of them)")}");
         }
+        if (f.FarN > 0) parts.Add($"beyond 45 nm within 1,000 ft of the real flights from {f.Other} {f.FarN - f.FarHigh - f.FarLow} of {f.FarN} times ({f.FarHigh} above, {f.FarLow} below)");
         if (f.BandN > 0) parts.Add($"height in the real middle half {f.BandN - f.BandHigh - f.BandLow} of {f.BandN} times{(f.BandHigh + f.BandLow > 0 ? $" ({f.BandHigh} above, {f.BandLow} below, at most {f.BandWorstFt:0} ft out)" : "")}");
         if (f.RealBandNote.Length > 0) parts.Add("last plan's " + f.RealBandNote);
         if (f.SpdN > 0) parts.Add($"speed {f.SpdN - f.SpdFast - f.SpdSlow} of {f.SpdN}{(f.SpdFast + f.SpdSlow > 0 ? $" ({f.SpdFast} faster, {f.SpdSlow} slower)" : "")}");
@@ -3500,6 +3522,53 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>For the log: a route that turns more than a full circle in its first 25 nm is a loop to look into.</summary>
+    /// <summary>Total turning along a path in its first so many nm (150 m steps, as CheckLoops measures it).</summary>
+    private static double PathTurn(PathGeom p, double nm)
+    {
+        double total = 0, prev = double.NaN;
+        var max = Math.Min(p.Length, nm * Geo2.MPerNm);
+        for (var s2 = 0.0; s2 < max; s2 += 150)
+        {
+            var d = p.At(s2).dir;
+            if (!double.IsNaN(prev)) total += Math.Abs(Geo2.Diff(d, prev));
+            prev = d;
+        }
+        return total;
+    }
+
+    private readonly Dictionary<DepRefSet, double> _depTurnP90 = new(ReferenceEqualityComparer.Instance as IEqualityComparer<DepRefSet>);
+
+    /// <summary>How much 90% of the real departures in a reference set turn at most in their first 25 nm (their points
+    /// half a mile apart or more, so ADS-B jitter isn't counted as turning); NaN with fewer than 10.</summary>
+    private double DepTurnP90(DepRefSet set)
+    {
+        lock (_depTurnP90) if (_depTurnP90.TryGetValue(set, out var v)) return v;
+        var turns = new List<double>();
+        foreach (var t in set.Tracks)
+        {
+            var pts = t.Points.Select(q => Apt.Map.ToXY(q[0], q[1])).ToList();
+            double tot = 0, prev = double.NaN; V2? last = null; var run = 0.0;
+            foreach (var q in pts)
+            {
+                if (last is { } lq)
+                {
+                    var seg = q - lq;
+                    if (seg.Length < 0.5 * Geo2.MPerNm) continue;
+                    run += seg.Length;
+                    if (run > 25 * Geo2.MPerNm) break;
+                    if (!double.IsNaN(prev)) tot += Math.Abs(Geo2.Diff(seg.Bearing, prev));
+                    prev = seg.Bearing;
+                }
+                last = q;
+            }
+            turns.Add(tot);
+        }
+        var res = double.NaN;
+        if (turns.Count >= 10) { turns.Sort(); res = turns[(int)(turns.Count * 0.9)]; }
+        lock (_depTurnP90) _depTurnP90[set] = res;
+        return res;
+    }
+
     private void CheckLoops(Flight f, string what)
     {
         if (f.Path is null || f.Test || f.Phase == "go-around") return;
@@ -4321,6 +4390,9 @@ public sealed partial class TrafficWorld
         if (!Released(f)) { f.HoldWhy = "waiting for its release (traffic on its departure route)"; return false; }
         // Only line up if the takeoff can follow without delaying the next arrival.
         var eta = ArrivalEta(r);
+        // A close parallel (under 2,500 ft) where real traffic doesn't depart beside its arrivals: its arrivals count too.
+        foreach (var cp in CloseParallels(f.Rwy))
+            if (!DepArrTogether(f.Rwy, cp)) eta = Math.Min(eta, ArrivalEta(cp.Runway));
         // Lining up (its own way onto the centreline at about 4 m/s, and a few seconds before the roll), overlapping the
         // wait for a landing ahead to turn off or the wake behind a departure; then the roll until it's airborne and
         // 6,000 ft down the runway, before the next arrival crosses the threshold (3-10-3); and 10 s to spare.
@@ -4928,7 +5000,7 @@ public sealed partial class TrafficWorld
                         var gs = 3600 / dt;   // a point every nm
                         var alt = (d.Points[k][2] + d.Points[k + 1][2]) / 2;
                         if (gs is < 100 or > 650) continue;
-                        ias.Add(gs * 100 / Wind.Tas(100, Math.Max(0, alt)));
+                        ias.Add(Wind.Cas(gs, Math.Max(0, alt)));
                     }
                     ias.Sort();
                     if (ias.Count >= 5) { ilo[k] = ias[ias.Count / 4]; imid[k] = ias[ias.Count / 2]; ihi[k] = ias[ias.Count * 3 / 4]; }
@@ -5382,6 +5454,32 @@ public sealed partial class TrafficWorld
         var last = pts[^1].P; var prev = pts[^2].P;
         pts.Add(new AirPoint(last + (last - prev).Unit * (30 * Geo2.MPerNm), ""));
         f.Path = DeparturePath(pts.Select(p => p.P).ToList(), out var depMap, rwy);
+        // A turning budget from the real departures it's flown like (user, 15 Dec, KEWR 04L: 16 of 17 departures turned
+        // 312–612° in their first 25 nm and came back within 2–4.6 nm of the field at 7,500–10,700 ft; of 800 real 04L
+        // departures the middle turned 195°, 90% under 318°, and 8% came back like that): turning more than 90% of them
+        // do, it flies their typical path instead (logged); whichever turns less is kept.
+        if (f.DepRef is { } drb && !f.Test && DepTurnP90(drb) is var p90 && !double.IsNaN(p90))
+        {
+            var built = PathTurn(f.Path, 25);
+            if (built > Math.Max(p90, 200))
+            {
+                var tp = new List<AirPoint> { new(f.Pos, ""), new(rwy.FarEnd, ""), new(rwy.FarEnd + rwy.Dir * Geo2.MPerNm, "") };
+                tp.AddRange(Simplify(drb.Typical, 0.3 * Geo2.MPerNm).Where(q => rwy.Along(q) > rwy.LengthM + Geo2.MPerNm).Select(q => new AirPoint(q, "")));
+                if (tp.Count > 3)
+                {
+                    var l2 = tp[^1].P; var p2 = tp[^2].P;
+                    tp.Add(new AirPoint(l2 + (l2 - p2).Unit * (30 * Geo2.MPerNm), ""));
+                    var alt = DeparturePath(tp.Select(q => q.P).ToList(), out var altMap, rwy);
+                    var altTurn = PathTurn(alt, 25);
+                    if (altTurn < built)
+                    {
+                        Log($"{f.Callsign}: departure as built turns {built:0}° in its first 25 nm — more than 90% of real departures ({p90:0}°, {drb.How}); flying their typical path instead ({altTurn:0}°)");
+                        f.Path = alt; depMap = altMap; pts = tp;
+                        f.Route = f.DepRoute = (f.DepRoute.Length > 0 ? f.DepRoute + " " : "") + "(as real departures fly it)";
+                    }
+                }
+            }
+        }
         CheckLoops(f, "departure route");
         SetSpeedLimits(f, pts, depMap);
         if (f.DepRef is { } dr2) RealClimbBand(f, rwy, dr2); else RealClimbCeilings(f, rwy);
@@ -5413,7 +5511,7 @@ public sealed partial class TrafficWorld
         if (Learned is not { Samples.Count: > 0 } || f.Path is null) return;
         var published = f.AltLimits.ToList();
         var nmR = Geo2.MPerNm;
-        int ceilings = 0, floors = 0;
+        int ceilings = 0, floors = 0, pairUsed = 0;
         // Every mile, aimed at the real median (user, 10 Dec, BGR–ORD: limits 300 ft outside the middle half were ridden at
         // their edges — 3,500 ft, the floor, was the commonest "too low" height — and checked only every 3 nm, late
         // descents stayed 600–900 ft high from 40 to 23 nm out): no higher than the median + 100–150 ft (never above the
@@ -5423,7 +5521,25 @@ public sealed partial class TrafficWorld
         {
             var at = f.Path.At(sR);
             var hi = RealAltAt(rwy, at.p, at.dir, "arrival", 0.75, 5);
-            if (double.IsNaN(hi)) continue;
+            if (double.IsNaN(hi))
+            {
+                // Beyond the real arrivals (they're learned within 45 nm): the real flights between its two airports — their
+                // median height along their route (user, 15 Dec, KEWR: UAL1659, taken over 310 nm out, came down by
+                // LAIA's own 3-to-1 rule while the real FQM3 traffic starts down earlier). Their median ± a margin, only
+                // where they're already coming down (at cruise its level is the direction level's); published limits win.
+                var pmd = PairAltAt(f, at.p);
+                if (double.IsNaN(pmd) || pmd > (f.CruiseFt > 0 ? f.CruiseFt : f.AltFt) - 500 || (at.p - rwy.Threshold).Length / nmR < 40) continue;
+                if (published.Any(c => Math.Abs(c.S - sR) < 2 * nmR && (c.Max > 0 || c.Min > 0))) continue;
+                var pceil = Math.Ceiling((pmd + 500) / 100) * 100;
+                var pfloorAhead = published.Where(c => c.S >= sR && c.Min > 0).Select(c => c.Min).DefaultIfEmpty(0).Max();
+                f.AltLimits.Add((sR, 0, Math.Max(pceil, pfloorAhead))); ceilings++; pairUsed++;
+                var pfloor = Math.Floor((pmd - 1500) / 100) * 100;
+                var pcap = published.Where(c => c.S >= sR && c.Max > 0).Select(c => c.Max + (c.S - sR) / nmR * 300).DefaultIfEmpty(double.MaxValue).Min();
+                var preach = rwy.ElevationFt + (f.ThrS - sR) / nmR * 340 - 500;
+                pfloor = Math.Min(pfloor, Math.Min(pcap, preach));
+                if (pfloor > rwy.ElevationFt + 1500 && pfloor < f.AltFt + 100) { f.AltLimits.Add((sR, pfloor, 0)); floors++; }
+                continue;
+            }
             var md = RealAltAt(rwy, at.p, at.dir, "arrival", 0.5, 5);
             var lo = RealAltAt(rwy, at.p, at.dir, "arrival", 0.25, 10);
             if (!double.IsNaN(lo)) lo = Math.Min(lo, md - 100);
@@ -5452,10 +5568,27 @@ public sealed partial class TrafficWorld
             }
         }
         f.AltLimits.Sort((x, y) => x.S.CompareTo(y.S));
-        f.RealBandNote = ceilings + floors > 0 ? $"real heights: {ceilings} ceilings, {floors} floors"
+        f.RealBandNote = ceilings + floors > 0 ? $"real heights: {ceilings} ceilings, {floors} floors{(pairUsed > 0 ? $" ({pairUsed} of the ceilings from the real flights {f.Other}–{Apt.Icao} beyond 40 nm)" : "")}"
             : f.ThrS - f.S < 9 * nmR ? "real heights: re-planned inside 8 nm — nothing left to apply them to"
             : "real heights: too few real arrivals here — LAIA's own descent";
     }
+
+    /// <summary>The real flights between this arrival's two airports (the LAIA Collector's pair route): their median height
+    /// at the route point nearest a place, when the route passes within 15 nm of it; NaN otherwise.</summary>
+    private double PairAltAt(Flight f, V2 p)
+    {
+        if (string.IsNullOrEmpty(f.Other) || PairRoutes.Get(f.Other, Apt.Icao) is not { } rt || rt.Lat.Length < 3) return double.NaN;
+        if (!_pairPts.TryGetValue(rt, out var pts))
+        {
+            pts = new V2[rt.Lat.Length];
+            for (var i = 0; i < pts.Length; i++) pts[i] = Apt.Map.ToXY(rt.Lat[i], rt.Lon[i]);
+            lock (_pairPts) _pairPts[rt] = pts;
+        }
+        var best = double.MaxValue; var bi = -1;
+        for (var i = 0; i < pts.Length; i++) { var d = (pts[i] - p).Length; if (d < best) { best = d; bi = i; } }
+        return bi >= 0 && best <= 15 * Geo2.MPerNm ? rt.Alt[bi] : double.NaN;
+    }
+    private readonly Dictionary<PairRoutes.Route, V2[]> _pairPts = new(ReferenceEqualityComparer.Instance as IEqualityComparer<PairRoutes.Route>);
 
     /// <summary>
     /// The real height band applied again to the way in as it now is (user, 13 Dec, KORD–KSEA: a downwind extension or
@@ -8365,7 +8498,24 @@ public sealed partial class TrafficWorld
         // In trail on the same STAR, slowed for the one ahead.
         if (!double.IsNaN(f.TrailKt) && Time < f.TrailUntil && d > 8) t = Math.Min(t, f.TrailKt);
         if (!double.IsNaN(f.BoostKt) && Time < f.BoostUntil && d > 8 && (double.IsNaN(f.TrailKt) || Time >= f.TrailUntil)) t = Math.Max(t, Math.Min(f.BoostKt, f.AltFt < 11500 ? 250 : f.BoostKt));
+        // Above the crossover, its Mach (user, 15 Dec: 280–300 kt indicated at FL370 is M.85–.91).
+        t = Math.Min(t, IasCap(f));
         return Math.Max(t, f.P.Vapp);
+    }
+
+    /// <summary>
+    /// The fastest indicated speed it flies at its height: its normal cruise Mach above the crossover (where that Mach
+    /// is less than the indicated speed) — the type's maximum Mach, a little under, while sped up for spacing (user,
+    /// 15 Dec, KLAX–KEWR: AMX410 (737 MAX 8) at 624 kt and JBU1506 (A320) at 621 kt over the ground at FL350–370 —
+    /// LAIA held 280–300 kt indicated all the way up; "I have to question if they are going beyond the rated speed of
+    /// their aircraft"). Turboprops have no Mach limit here (their indicated speeds keep them well under).
+    /// </summary>
+    private double IasCap(Flight f, bool max = false)
+    {
+        if (f.P.CruiseMach <= 0 || f.OnGround) return 999;
+        var boosted = !double.IsNaN(f.BoostKt) && Time < f.BoostUntil;
+        var m = max || boosted ? f.P.MaxMach - 0.01 : f.P.CruiseMach;
+        return Wind.CasFromMach(m, Math.Max(0, f.AltFt));
     }
 
     /// <summary>
@@ -8441,7 +8591,7 @@ public sealed partial class TrafficWorld
                         var gs = dNm / dt * 3600;
                         var alt = (a[2] + b[2]) / 2;
                         if (gs < 100 || gs > 650 || alt <= 0) continue;
-                        var ias = gs * 100 / Wind.Tas(100, alt);
+                        var ias = Wind.Cas(gs, alt);
                         var key = (int)(toGo / 2);
                         if (!bands.TryGetValue(key, out var l)) bands[key] = l = new();
                         l.Add(ias);
@@ -11254,6 +11404,51 @@ public sealed partial class TrafficWorld
     }
 
     private readonly Dictionary<(int, int), bool> _sideBySide = new();
+    private readonly Dictionary<(string, string), bool> _depArr = new();
+
+    /// <summary>
+    /// Departures off one runway lifting off while arrivals land on a parallel beside it (user, 15 Dec, KEWR: UAL1784 off
+    /// 04L 1.9 nm from the user at 485 ft on 04R final — logged as a loss; of 500 real 04L departures, about 1 in 3 lifted
+    /// off with a 04R arrival 2–3 nm out, the timings spread evenly — the two run side by side): 2,500 ft or more apart,
+    /// always; closer, where real departures off the one lifted off within 30 s of real arrivals reaching the other's short
+    /// final twenty times or more (one in twenty of the departures or more). Logged once per pair.
+    /// </summary>
+    internal bool DepArrTogether(RunwayEnd dep, RunwayEnd arr)
+    {
+        if (Math.Abs(dep.Offset(arr.Threshold)) >= 762) return true;
+        var key = (dep.Ident, arr.Ident);
+        if (_depArr.TryGetValue(key, out var known)) return known;
+        int pairs = 0, deps = 0;
+        if (Learned is { Samples.Count: > 0 } lp)
+        {
+            var at = lp.Samples.Where(x => x.Kind == "arrival" && x.Runway == arr.Ident).Select(x => x.T).OrderBy(t => t).ToList();
+            var dt = lp.Samples.Where(x => x.Kind == "departure" && x.Runway == dep.Ident).Select(x => x.T).ToList();
+            deps = dt.Count;
+            foreach (var t in dt)
+            {
+                var i = at.BinarySearch(t - 30); if (i < 0) i = ~i;
+                if (i < at.Count && at[i] <= t + 30) pairs++;
+            }
+        }
+        // Too few real departures there to tell: as before (side by side), logged as LAIA's fallback.
+        var thin = deps < 40;
+        var ok = thin || (pairs >= 20 && pairs * 20 >= deps);
+        lock (_depArr) _depArr[key] = ok;
+        Log($"{dep.Ident} departures with {arr.Ident} arrivals: {Math.Abs(dep.Offset(arr.Threshold)) * 3.281:N0} ft apart — {(thin ? $"too few real departures to tell ({deps}) — side by side as before (LAIA's fallback)" : ok ? $"allowed together ({pairs} of {deps} real departures lifted off within 30 s of a real arrival's short final)" : $"not together ({pairs} of {deps} real departures did) — a departure waits for that runway's arrivals too")}");
+        return ok;
+    }
+
+    /// <summary>The departure's way 3 nm on is no nearer the other runway's centreline than it is now.</summary>
+    private bool TurnsAwayFrom(Flight d, RunwayEnd other)
+    {
+        if (d.Path is null) return false;
+        var ahead = d.Path.At(Math.Min(d.Path.Length, d.S + 3 * Geo2.MPerNm)).p;
+        return Math.Abs(other.Offset(ahead)) >= Math.Abs(other.Offset(d.Pos)) - 50;
+    }
+
+    /// <summary>The runways parallel to this one (within 10°) closer than 2,500 ft — run as one unless real traffic shows otherwise.</summary>
+    private IEnumerable<RunwayEnd> CloseParallels(RunwayEnd r) =>
+        Apt.Ends.Where(e => e.Runway != r.Runway && Math.Abs(Geo2.Diff(e.Heading, r.Heading)) < 10 && Math.Abs(r.Offset(e.Threshold)) < 762);
 
     /// <summary>
     /// Side-by-side finals allowed (user, 14 Dec: "side by side arrivals aren't a conflict, IF the runways are greater than
@@ -11642,6 +11837,8 @@ public sealed partial class TrafficWorld
         if (agl <= 2500 && f.Pos.Length < 4 * Geo2.MPerNm && Airspace.Has200KnotArea(Apt.Icao)) targetIas = Math.Min(targetIas, 200);
         // The SID's published speed limits.
         targetIas = Math.Max(f.P.V2 + 10, Math.Min(targetIas, ProcedureLimit(f, true)));
+        // Climbing through the crossover: its Mach from there on (user, 15 Dec: UAL2202 at 582 kt through FL350).
+        targetIas = Math.Min(targetIas, IasCap(f));
         // The SID's "at or above" restrictions ahead, planned for (5 Dec, MDPC ASIV3N: DAL1919 climbed at its usual rate
         // and crossed PC801 "at or above 9,000" at 7,423 ft and PC802 "at or above 10,000" at 8,767 — nothing aimed for
         // them): the climb rate each one needs, from the distance to its fix; climbing harder for it (up to about a third
@@ -12282,6 +12479,18 @@ public sealed partial class TrafficWorld
                 if (o.Kind == "arrival" && o.Rwy is { } pr2 && LinedUp(o) && UserLinedUpOn() is { } ur2 && ur2.Runway != pr2.Runway
                     && Math.Abs(Geo2.Diff(ur2.Heading, pr2.Heading)) < 10 && ParallelFinalsAllowed(ur2, pr2)) continue;
                 if (JoiningBesideUser(o)) continue;
+                // A departure off a close parallel while the user lands (or the user departing while an arrival lands on the
+                // parallel): where real traffic does exactly that, and the departure's way turns away from the other
+                // runway, it isn't a loss.
+                {
+                    var userLand = UserArr?.Rwy ?? UserLinedUpOn();
+                    var userDep = UserDepartedFrom(up0);
+                    if (o.Kind == "departure" && o.Rwy is { } dr1 && userLand is { } ul && ul.Runway != dr1.Runway && Math.Abs(Geo2.Diff(ul.Heading, dr1.Heading)) < 10
+                        && o.Pos.Length < 4 * Geo2.MPerNm && up0.Length < 4 * Geo2.MPerNm && DepArrTogether(dr1, ul) && TurnsAwayFrom(o, ul)) continue;
+                    if (o.Kind == "arrival" && o.Rwy is { } ar1 && userDep is { } ud && ud.Runway != ar1.Runway && Math.Abs(Geo2.Diff(ud.Heading, ar1.Heading)) < 10
+                        && o.Pos.Length < 4 * Geo2.MPerNm && up0.Length < 4 * Geo2.MPerNm && DepArrTogether(ud, ar1)
+                        && Math.Abs(ar1.Offset(up0 + V2.FromBearing(UserTrack, 2 * Geo2.MPerNm))) >= Math.Abs(ar1.Offset(up0)) - 50) continue;
+                }
                 // Departing side by side (KK1, user, 14 Dec, KATL: DAL1348 off 27R and the user off 26L 2.8 nm apart; of real
                 // 26L/27R departures, 324 pairs came within 3 nm and 1,000 ft, half within 1.2 nm of the field): each off its
                 // own runway, parallel and 2,500 ft or more apart, within about 5 nm of the field and not converging — as

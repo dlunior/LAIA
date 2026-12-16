@@ -980,7 +980,7 @@ public sealed partial class TrafficWorld
                 // speed only on the final), and what it gains worked out with the time it takes to slow: about 1 kt a
                 // second level, half that descending. The largest one that keeps the spacing; else the slowest that's
                 // realistic ("as slow as it's worth going").
-                var iasNow = Math.Max(120, UserGs + WindAt(UserAltFt).Headwind(UserTrack)) / Wind.Tas(1, UserAltFt);
+                var iasNow = Wind.Cas(Math.Max(120, UserGs + WindAt(UserAltFt).Headwind(UserTrack)), UserAltFt);
                 double floor = UserAltFt > 10500 ? 250 : toGoNm > 20 ? 210 : toGoNm > 12 ? 180 : 170;
                 floor = Math.Max(floor, Math.Round((me.P.Vapp + 25) / 10) * 10);
                 var rate = UserVs < -500 ? 0.5 : 1.0;
@@ -1089,7 +1089,7 @@ public sealed partial class TrafficWorld
             var tas = Math.Max(150, UserGs + WindAt(UserAltFt).Headwind(UserTrack));
             now = tas / (38.967854 * Math.Sqrt(tK));
         }
-        else now = Math.Max(150, UserGs + WindAt(UserAltFt).Headwind(UserTrack)) / Wind.Tas(1, UserAltFt);
+        else now = Wind.Cas(Math.Max(150, UserGs + WindAt(UserAltFt).Headwind(UserTrack)), UserAltFt);
         var ok = _advMach ? now <= _advVal + 0.01 : now <= _advVal + 10;
         Log($"{me.Callsign} (you): speed advice {(_advMach ? $"Mach {_advVal:.00}" : $"{_advVal:0} kt")} behind {_advFor} — {(ok ? "followed" : $"not followed (about {(_advMach ? $"Mach {now:.00}" : $"{now:0} kt")} after 90 s); the traffic is spaced around you as you fly")}");
     }

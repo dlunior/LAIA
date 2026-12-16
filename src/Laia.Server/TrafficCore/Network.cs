@@ -188,11 +188,26 @@ public static class NetworkModel
         var block = l.BlockMin;
         if (block < 10) return null;
         var e = ((weekMin - l.DepMin) % 10080 + 10080) % 10080;
-        if (e > block) return null;
+        if (e > block + 60) return null;
         // Taxi times: about 12 out and 6 in, but never more than 30% of a short flight.
         var taxiOut = Math.Min(12, block * 0.2);
         var taxiIn = Math.Min(6, block * 0.1);
         var t = block - taxiOut - taxiIn;           // airborne minutes
+        // Never faster than its type (user, 15 Dec: whole-sky A319/A321 at 555 kt over the ground — with too little time in
+        // the timetable for its route, a flight sped up to arrive on time): a short block is taken from its taxi times
+        // first (down to 3 minutes out, 2 in); if that isn't enough it lands late rather than flying too fast.
+        {
+            var nom0 = Math.Max(0.6 * CruiseGsKt(l.Type), CruiseGsKt(l.Type) + TailwindKt(l)) / 60;
+            var cr0 = CruiseFt(l);
+            var jet0 = Perf.For(l.Type).Family != "turboprop";
+            var c1 = Math.Min((cr0 - l.DepElev) / (jet0 ? 2000 : 1300), 0.45 * t);
+            var d1 = Math.Min((cr0 - l.ArrElev) / (jet0 ? 2200 : 1400), 0.45 * t);
+            var need = l.PathNm / nom0 + 0.3 * (c1 + d1);
+            if (t < need) { var take = Math.Min(need - t, Math.Max(0, taxiOut - 3)); taxiOut -= take; t += take; }
+            if (t < need) { var take = Math.Min(need - t, Math.Max(0, taxiIn - 2)); taxiIn -= take; t += take; }
+            if (t < need) { block += need - t; t = need; }
+        }
+        if (e > block) return null;
         if (e < taxiOut || e > block - taxiIn)
         {
             if (!includeGround) return null;

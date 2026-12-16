@@ -58,6 +58,12 @@ public sealed record Perf(
     }
 
     /// <summary>Runway length this family is happy with (metres), so heavies don't get sent to short runways.</summary>
+    /// <summary>The Mach number the type normally cruises (and descends) at above the crossover; 0 for turboprops (they
+    /// fly indicated speeds only).</summary>
+    public double CruiseMach => Family switch { "turboprop" => 0, "regional jet" => 0.74, "large regional" => 0.77, "757" => 0.80, "widebody" => 0.84, "heavy" => 0.85, _ => 0.78 };
+    /// <summary>The Mach number the type never goes above (its maximum operating Mach, a little under).</summary>
+    public double MaxMach => Family switch { "turboprop" => 0, "regional jet" => 0.78, "large regional" => 0.82, "757" => 0.86, "widebody" => 0.86, "heavy" => 0.87, _ => 0.82 };
+
     public double MinRunwayM => Family switch { "turboprop" => 1200, "regional jet" => 1500, "large regional" => 1700, "heavy" => 2800, "widebody" => 2500, _ => 1900 };
 }
 
@@ -67,8 +73,46 @@ public readonly record struct Wind(double FromDeg, double Kt)
     /// <summary>Wind velocity vector in knots (pointing where the air moves to).</summary>
     public V2 Vector => V2.FromBearing(FromDeg + 180, Kt);
 
-    /// <summary>True airspeed from indicated: about 2% more per 1,000 ft (standard atmosphere approximation).</summary>
-    public static double Tas(double iasKt, double altFt) => iasKt * (1 + Math.Max(0, altFt) / 1000 * 0.02);
+    // The standard atmosphere (ICAO): sea level 15 °C and 1013.25 hPa, 1.98 °C colder per 1,000 ft up to 36,089 ft, then
+    // constant. Speeds are calibrated (indicated) airspeed, Mach and true airspeed by the compressible-flow formulas
+    // (user, 15 Dec: aircraft at FL370 flying M.85–.91 — the old "2% per 1,000 ft" rule held indicated speed all the way up
+    // and understated true airspeed high; airliners fly Mach above the crossover).
+    private const double A0 = 661.4786;      // speed of sound at sea level, knots
+    private const double P0 = 1013.25;       // hPa
+
+    /// <summary>Speed of sound at a height in the standard atmosphere, knots.</summary>
+    public static double SoundKt(double altFt)
+    {
+        var h = Math.Clamp(altFt, -2000, 60000);
+        var t = h < 36089 ? 288.15 - 0.0019812 * h : 216.65;
+        return A0 * Math.Sqrt(t / 288.15);
+    }
+
+    private static double Pressure(double altFt)
+    {
+        var h = Math.Clamp(altFt, -2000, 60000);
+        return h < 36089 ? P0 * Math.Pow(1 - 6.8755856e-6 * h, 5.2558797) : 226.32 * Math.Exp(-4.806346e-5 * (h - 36089));
+    }
+
+    /// <summary>Mach number from calibrated (indicated) airspeed at a height.</summary>
+    public static double MachFromCas(double casKt, double altFt)
+    {
+        var qc = P0 * (Math.Pow(1 + 0.2 * Math.Pow(Math.Max(0, casKt) / A0, 2), 3.5) - 1);
+        return Math.Sqrt(5 * (Math.Pow(qc / Pressure(altFt) + 1, 2.0 / 7) - 1));
+    }
+
+    /// <summary>Calibrated (indicated) airspeed for a Mach number at a height.</summary>
+    public static double CasFromMach(double mach, double altFt)
+    {
+        var qc = Pressure(altFt) * (Math.Pow(1 + 0.2 * mach * mach, 3.5) - 1);
+        return A0 * Math.Sqrt(5 * (Math.Pow(qc / P0 + 1, 2.0 / 7) - 1));
+    }
+
+    /// <summary>True airspeed from indicated (calibrated), in the standard atmosphere.</summary>
+    public static double Tas(double iasKt, double altFt) => iasKt <= 0 ? 0 : MachFromCas(iasKt, Math.Max(0, altFt)) * SoundKt(Math.Max(0, altFt));
+
+    /// <summary>Indicated (calibrated) airspeed from true, in the standard atmosphere.</summary>
+    public static double Cas(double tasKt, double altFt) => tasKt <= 0 ? 0 : CasFromMach(tasKt / SoundKt(Math.Max(0, altFt)), Math.Max(0, altFt));
 
     /// <summary>
     /// For a desired ground track and a true airspeed: the heading to fly (crabbing into the wind) and the
