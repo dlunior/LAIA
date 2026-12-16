@@ -146,52 +146,42 @@ public sealed partial class TrafficWorld
             }
             return null;
         }
-        // Beyond 45 nm: the real routes into this airport near the user, going the same way.
+        // Beyond 45 nm: the real routes into this airport near the user, going the same way. What doesn't depend on where
+        // the user is — each route's points on the map, its legs, where it first comes within 45 nm and the real arrivals'
+        // miles and seconds from there — is worked out once per route and runway and kept (user, 15 Dec, KEWR on the NAS:
+        // "your arrival" took ~128 ms every 5 s — every route's points converted and the real arrivals searched each time).
         var cands = new List<(double nm, double sec, double w)>();
         var flights = 0;
+        var wantDir = UserTrack;
         foreach (var rt in PairRoutes.Into(Apt.Icao))
         {
-            var n = rt.Lat.Length;
-            if (n < 3) continue;
-            var pts = new V2[n];
-            for (var i = 0; i < n; i++) pts[i] = Apt.Map.ToXY(rt.Lat[i], rt.Lon[i]);
-            // Nearest point on the route to the user, on a leg heading within 45° of the user's track.
+            var rc = RouteToGo(rt, r);
+            if (rc is null) continue;
+            // Quick reject: the user more than 15 nm outside the route's box.
+            if (u.X < rc.MinX - 15 * nmM || u.X > rc.MaxX + 15 * nmM || u.Y < rc.MinY - 15 * nmM || u.Y > rc.MaxY + 15 * nmM) continue;
+            var pts = rc.Pts;
             var bestD = double.MaxValue; var bi = -1; var bt = 0.0;
-            for (var i = 0; i + 1 < n; i++)
+            for (var i = 0; i + 1 < pts.Length && i < rc.Entry; i++)
             {
-                var a = pts[i]; var b = pts[i + 1]; var ab = b - a; var len2 = V2.Dot(ab, ab);
+                var a = pts[i]; var ab = pts[i + 1] - a; var len2 = V2.Dot(ab, ab);
                 if (len2 < 1) continue;
-                if (Math.Abs(Geo2.Diff(ab.Bearing, UserTrack)) > 45) continue;
+                if (Math.Abs(Geo2.Diff(rc.LegDir[i], wantDir)) > 45) continue;
                 var t = Math.Clamp(V2.Dot(u - a, ab) / len2, 0, 1);
                 var dd = (a + ab * t - u).Length;
                 if (dd < bestD) { bestD = dd; bi = i; bt = t; }
             }
             if (bi < 0 || bestD > 15 * nmM) continue;
-            // Along the route from there to where it first comes within 45 nm of the runway.
-            double nmTo = 0, sec = 0; V2 cur = pts[bi] + (pts[bi + 1] - pts[bi]) * bt; var entry = (V2?)null;
-            for (var i = bi + 1; i < n; i++)
+            // Along the route from there to where it first comes within 45 nm of the runway (legs kept with their length).
+            double nmTo = 0, sec = 0;
+            for (var i = bi; i < rc.Entry; i++)
             {
-                var nxt = pts[i];
-                var seg = (nxt - cur).Length;
-                var inside = (nxt - r.Threshold).Length / nmM <= 45;
-                if (inside)
-                {
-                    // Cut the leg where it crosses 45 nm.
-                    var lo = 0.0; var hi = 1.0;
-                    for (var k = 0; k < 20; k++) { var mid = (lo + hi) / 2; if (((cur + (nxt - cur) * mid) - r.Threshold).Length / nmM > 45) lo = mid; else hi = mid; }
-                    seg *= hi; nxt = cur + (nxt - cur) * hi; entry = nxt;
-                }
-                var alt = rt.Alt[Math.Min(i, n - 1)];
-                double gs = rt.Gs[Math.Min(i, n - 1)] > 100 ? rt.Gs[Math.Min(i, n - 1)] : 300;
+                var segNm = rc.LegNm[i] * (i == bi ? 1 - bt : 1);
+                var gs = rc.LegGs[i];
                 // At cruise, the user's own groundspeed (theirs differs from the real median in the wind they have).
-                if (alt > 25000 && UserAltFt > 25000 && UserGs > 200) gs = UserGs;
-                nmTo += seg / nmM; sec += seg / nmM / gs * 3600;
-                cur = nxt;
-                if (inside) break;
+                if (rc.LegAlt[i] > 25000 && UserAltFt > 25000 && UserGs > 200) gs = UserGs;
+                nmTo += segNm; sec += segNm / gs * 3600;
             }
-            if (entry is not { } e) continue;
-            if (NearRealArrivals(r, e, (r.Threshold - e).Bearing) is not { } rest) continue;
-            cands.Add((bestD / nmM + nmTo + rest.nm, sec + rest.sec, Math.Max(1, rt.Flights)));
+            cands.Add((bestD / nmM + nmTo + rc.RestNm, sec + rc.RestSec, Math.Max(1, rt.Flights)));
             flights += Math.Max(1, rt.Flights);
         }
         if (cands.Count == 0 || flights < 5) return null;
@@ -202,6 +192,54 @@ public sealed partial class TrafficWorld
             return sel(l[^1]);
         }
         return (WMedian(c => c.nm), WMedian(c => c.sec), flights, $"the real average of {flights} flights on {cands.Count} real route(s) into {Apt.Icao} near you");
+    }
+
+    /// <summary>A real route into this airport, ready for working out the user's miles to go: its points on this airport's
+    /// map, each leg's direction, length, height and real ground speed, up to where it first comes within 45 nm of the
+    /// runway (the last leg cut there), and the real arrivals' median miles and seconds from that point. Null when the
+    /// route never comes within 45 nm or too few real arrivals passed there.</summary>
+    private sealed record RouteCache(V2[] Pts, double[] LegDir, double[] LegNm, double[] LegAlt, double[] LegGs, int Entry,
+        double RestNm, double RestSec, double MinX, double MaxX, double MinY, double MaxY);
+    private readonly Dictionary<(PairRoutes.Route rt, string rwy), RouteCache?> _routeToGo = new();
+    private object? _routeToGoFor;
+
+    private RouteCache? RouteToGo(PairRoutes.Route rt, RunwayEnd r)
+    {
+        if (!ReferenceEquals(_routeToGoFor, Learned)) { _routeToGo.Clear(); _routeToGoFor = Learned; }
+        if (_routeToGo.TryGetValue((rt, r.Ident), out var have)) return have;
+        RouteCache? res = null;
+        var n = rt.Lat.Length;
+        if (n >= 3)
+        {
+            var nmM = Geo2.MPerNm;
+            var pts = new List<V2>(n);
+            for (var i = 0; i < n; i++) pts.Add(Apt.Map.ToXY(rt.Lat[i], rt.Lon[i]));
+            var entry = -1;
+            for (var i = 1; i < n; i++)
+            {
+                if ((pts[i] - r.Threshold).Length / nmM > 45) continue;
+                // Cut the leg where it crosses 45 nm.
+                var a = pts[i - 1]; var b = pts[i]; var lo = 0.0; var hi = 1.0;
+                for (var k = 0; k < 20; k++) { var mid = (lo + hi) / 2; if (((a + (b - a) * mid) - r.Threshold).Length / nmM > 45) lo = mid; else hi = mid; }
+                pts[i] = a + (b - a) * hi; entry = i; break;
+            }
+            if (entry > 0 && NearRealArrivals(r, pts[entry], (r.Threshold - pts[entry]).Bearing) is { } rest)
+            {
+                var dir = new double[entry]; var len = new double[entry]; var alt = new double[entry]; var gs = new double[entry];
+                for (var i = 0; i < entry; i++)
+                {
+                    var ab = pts[i + 1] - pts[i];
+                    dir[i] = ab.Bearing; len[i] = ab.Length / nmM;
+                    alt[i] = rt.Alt[Math.Min(i + 1, n - 1)];
+                    gs[i] = rt.Gs[Math.Min(i + 1, n - 1)] > 100 ? rt.Gs[Math.Min(i + 1, n - 1)] : 300;
+                }
+                var used = pts.Take(entry + 1).ToArray();
+                res = new RouteCache(used, dir, len, alt, gs, entry, rest.nm, rest.sec,
+                    used.Min(p => p.X), used.Max(p => p.X), used.Min(p => p.Y), used.Max(p => p.Y));
+            }
+        }
+        _routeToGo[(rt, r.Ident)] = res;
+        return res;
     }
 
     private readonly Dictionary<string, List<(double[][] pts, double[] cumNm, string fam)>> _realArrPts = new();
@@ -942,7 +980,7 @@ public sealed partial class TrafficWorld
                 // speed only on the final), and what it gains worked out with the time it takes to slow: about 1 kt a
                 // second level, half that descending. The largest one that keeps the spacing; else the slowest that's
                 // realistic ("as slow as it's worth going").
-                var iasNow = Math.Max(120, UserGs + WindAt(UserAltFt).Headwind(UserTrack)) / Wind.Tas(1, UserAltFt);
+                var iasNow = Wind.Cas(Math.Max(120, UserGs + WindAt(UserAltFt).Headwind(UserTrack)), UserAltFt);
                 double floor = UserAltFt > 10500 ? 250 : toGoNm > 20 ? 210 : toGoNm > 12 ? 180 : 170;
                 floor = Math.Max(floor, Math.Round((me.P.Vapp + 25) / 10) * 10);
                 var rate = UserVs < -500 ? 0.5 : 1.0;
@@ -1051,7 +1089,7 @@ public sealed partial class TrafficWorld
             var tas = Math.Max(150, UserGs + WindAt(UserAltFt).Headwind(UserTrack));
             now = tas / (38.967854 * Math.Sqrt(tK));
         }
-        else now = Math.Max(150, UserGs + WindAt(UserAltFt).Headwind(UserTrack)) / Wind.Tas(1, UserAltFt);
+        else now = Wind.Cas(Math.Max(150, UserGs + WindAt(UserAltFt).Headwind(UserTrack)), UserAltFt);
         var ok = _advMach ? now <= _advVal + 0.01 : now <= _advVal + 10;
         Log($"{me.Callsign} (you): speed advice {(_advMach ? $"Mach {_advVal:.00}" : $"{_advVal:0} kt")} behind {_advFor} — {(ok ? "followed" : $"not followed (about {(_advMach ? $"Mach {now:.00}" : $"{now:0} kt")} after 90 s); the traffic is spaced around you as you fly")}");
     }

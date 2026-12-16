@@ -174,7 +174,7 @@ public static class TechniqueMiner
                     if (double.IsNaN(p.Gs)) continue;
                     var j = i; while (j + 1 < fl.Count && fl[j + 1].T - p.T <= 60) j++;
                     if (j == i || double.IsNaN(fl[j].Gs)) continue;
-                    double Ias(Tp q) => q.Gs / (1 + 0.02 * Math.Max(0, q.Alt) / 1000);
+                    double Ias(Tp q) => Wind.Cas(q.Gs, Math.Max(0, q.Alt));
                     var cut = Ias(p) - Ias(fl[j]);
                     if (cut < 20 || p.Alt - elev < 1500) continue;
                     Row(TechKind.SpeedCut, 1, id, p, cut, Ias(p));

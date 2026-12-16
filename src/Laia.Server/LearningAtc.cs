@@ -142,7 +142,7 @@ public sealed partial class LearningService
                                 // Indicated speed from the ground speed: the wind along its track (the surface wind,
                                 // stronger with height) and true airspeed about 2 % above indicated per 1,000 ft.
                                 var hw = w is null ? 0 : w[2] * Math.Cos((w[1] - a.Pts[i][4]) * Math.PI / 180) * (1 + 0.6 * Math.Clamp(agl, 0, 10000) / 10000);
-                                var ias = (gs + hw) / (1 + 0.02 * Math.Max(0, alt[i]) / 1000);
+                                var ias = Laia.Server.TrafficCore.Wind.Cas(gs + hw, Math.Max(0, alt[i]));
                                 Row(sw, ai, held, cls, dtg[i], agl, gs, ias, tRem, load, gapLeader);
                                 nSpeed++;
                             }
