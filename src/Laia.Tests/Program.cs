@@ -3082,9 +3082,9 @@ Console.WriteLine("== Hand-over spacing: two arrivals the whole sky has on top o
     };
     var log = new List<string>(); world.Log = s2 => log.Add(s2);
     world.SelectRunways(true);
-    Laia.Common.Airports.ScheduleLeg Leg(int dep, string fl, string reg) => new() { Airline = "DAL", Operator = "DAL", Type = "B738", Reg = reg, Flight = fl, Dep = "KFAR", Arr = "TEST", DepMin = dep, ArrMin = dep + 60 };
+    Laia.Common.Airports.ScheduleLeg Leg(int dep, string fl, string reg) => new() { Airline = "DAL", Operator = "DAL", Type = "B738", Reg = reg, Flight = fl, Dep = "KFAR", Arr = "TEST", DepMin = dep, ArrMin = dep + 120 };
     NetPos? np = null; int depMin = 0;
-    for (var dep = 2000 - 70; dep <= 2000; dep++)
+    for (var dep = 2000 - 130; dep <= 2000; dep++)
     {
         var p = world.NetworkPosition(Leg(dep, "1", "N1"));
         if (p is not null && Geo2.DistanceNm(data.Lat, data.Lon, p.Lat, p.Lon) is > 28 and < 40) { np = p; depMin = dep; break; }
@@ -3217,10 +3217,10 @@ Console.WriteLine("== The whole sky flies the filed route string (airways), then
         Automatic = false, Wind = new Wind(270, 10), WeekMinute = 2000, Locate = c => c is "KFAR" or "FAR" ? origin : null, Routes = routes, NavData = nav,
     };
     world.SelectRunways(true);
-    Laia.Common.Airports.ScheduleLeg Leg(int dep) => new() { Airline = "DAL", Operator = "DAL", Type = "B738", Reg = "N66", Flight = "66", Dep = "KFAR", Arr = "TEST", DepMin = dep, ArrMin = dep + 60 };
+    Laia.Common.Airports.ScheduleLeg Leg(int dep) => new() { Airline = "DAL", Operator = "DAL", Type = "B738", Reg = "N66", Flight = "66", Dep = "KFAR", Arr = "TEST", DepMin = dep, ArrMin = dep + 120 };
     // Halfway: the great circle would be due east of the field; the filed route is far to the south, near WAYPB.
     NetPos? np = null;
-    for (var dep = 2000 - 60; dep <= 2000; dep++)
+    for (var dep = 2000 - 130; dep <= 2000; dep++)
     {
         var p = world.NetworkPosition(Leg(dep));
         if (p is not null && p.FlownNm / p.Leg.DistNm is > 0.45 and < 0.6) { np = p; break; }
@@ -3826,9 +3826,9 @@ Console.WriteLine("== Start-up by landing slot: arrivals taken over on top of ea
     };
     var log = new List<string>(); world.Log = s2 => log.Add(s2);
     world.SelectRunways(true);
-    Laia.Common.Airports.ScheduleLeg Leg(int dep, string fl, string reg) => new() { Airline = "DAL", Operator = "DAL", Type = "A321", Reg = reg, Flight = fl, Dep = "KFAR", Arr = "TEST", DepMin = dep, ArrMin = dep + 60 };
+    Laia.Common.Airports.ScheduleLeg Leg(int dep, string fl, string reg) => new() { Airline = "DAL", Operator = "DAL", Type = "A321", Reg = reg, Flight = fl, Dep = "KFAR", Arr = "TEST", DepMin = dep, ArrMin = dep + 120 };
     NetPos? np = null;
-    for (var dep = 2000 - 90; dep <= 2000; dep++)
+    for (var dep = 2000 - 130; dep <= 2000; dep++)
     {
         var p = world.NetworkPosition(Leg(dep, "1", "N1"));
         if (p is not null && Geo2.DistanceNm(data.Lat, data.Lon, p.Lat, p.Lon) is > 45 and < 60) { np = p; break; }
