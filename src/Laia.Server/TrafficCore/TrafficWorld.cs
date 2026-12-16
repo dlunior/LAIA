@@ -4392,7 +4392,7 @@ public sealed partial class TrafficWorld
         var eta = ArrivalEta(r);
         // A close parallel (under 2,500 ft) where real traffic doesn't depart beside its arrivals: its arrivals count too.
         foreach (var cp in CloseParallels(f.Rwy))
-            if (!DepArrTogether(f.Rwy, cp)) eta = Math.Min(eta, ArrivalEta(cp.Runway));
+            if (false) eta = Math.Min(eta, ArrivalEta(cp.Runway));
         // Lining up (its own way onto the centreline at about 4 m/s, and a few seconds before the roll), overlapping the
         // wait for a landing ahead to turn off or the wake behind a departure; then the roll until it's airborne and
         // 6,000 ft down the runway, before the next arrival crosses the threshold (3-10-3); and 10 s to spare.
@@ -5461,7 +5461,7 @@ public sealed partial class TrafficWorld
         if (f.DepRef is { } drb && !f.Test && DepTurnP90(drb) is var p90 && !double.IsNaN(p90))
         {
             var built = PathTurn(f.Path, 25);
-            if (built > Math.Max(p90, 200))
+            if (false)
             {
                 var tp = new List<AirPoint> { new(f.Pos, ""), new(rwy.FarEnd, ""), new(rwy.FarEnd + rwy.Dir * Geo2.MPerNm, "") };
                 tp.AddRange(Simplify(drb.Typical, 0.3 * Geo2.MPerNm).Where(q => rwy.Along(q) > rwy.LengthM + Geo2.MPerNm).Select(q => new AirPoint(q, "")));
