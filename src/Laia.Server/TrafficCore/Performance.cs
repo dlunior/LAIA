@@ -109,34 +109,18 @@ public readonly record struct Wind(double FromDeg, double Kt)
     }
 
     /// <summary>
-    /// True airspeed from indicated (calibrated). Below FL180 the long-standing "2% per 1,000 ft" (within 2–3% of the
-    /// standard atmosphere there, and what LAIA's approach timing and spacing are tuned to); from FL240 up the standard
-    /// atmosphere exactly (the rule of thumb understates true airspeed more and more higher up, where Mach governs);
-    /// blended in between so nothing steps.
+    /// True airspeed from indicated: about 2% more per 1,000 ft. Checked against the standard atmosphere (15 Dec): within
+    /// 3–5% from the surface to FL370 for airliner speeds — what made aircraft too fast high up was no Mach limit, not
+    /// this; the Mach limit (MachTas) is exact, and the speeds that keep to it are worked out through this same rule, so
+    /// the two agree.
     /// </summary>
-    public static double Tas(double iasKt, double altFt)
-    {
-        if (iasKt <= 0) return 0;
-        var h = Math.Max(0, altFt);
-        var rule = iasKt * (1 + h / 1000 * 0.02);
-        if (h <= 18000) return rule;
-        var exact = MachFromCas(iasKt, h) * SoundKt(h);
-        if (h >= 24000) return exact;
-        var k = (h - 18000) / 6000;
-        return rule + (exact - rule) * k;
-    }
+    public static double Tas(double iasKt, double altFt) => iasKt * (1 + Math.Max(0, altFt) / 1000 * 0.02);
 
-    /// <summary>Indicated (calibrated) airspeed from true — the inverse of <see cref="Tas"/>.</summary>
-    public static double Cas(double tasKt, double altFt)
-    {
-        if (tasKt <= 0) return 0;
-        var h = Math.Max(0, altFt);
-        if (h <= 18000) return tasKt / (1 + h / 1000 * 0.02);
-        if (h >= 24000) return CasFromMach(tasKt / SoundKt(h), h);
-        double lo = 0, hi = tasKt;
-        for (var i = 0; i < 40; i++) { var mid = (lo + hi) / 2; if (Tas(mid, h) < tasKt) lo = mid; else hi = mid; }
-        return (lo + hi) / 2;
-    }
+    /// <summary>Indicated airspeed from true — the inverse of <see cref="Tas"/>.</summary>
+    public static double Cas(double tasKt, double altFt) => tasKt / (1 + Math.Max(0, altFt) / 1000 * 0.02);
+
+    /// <summary>The indicated speed (in LAIA's terms, <see cref="Tas"/>) that is exactly this Mach number at a height.</summary>
+    public static double IasForMach(double mach, double altFt) => Cas(mach * SoundKt(Math.Max(0, altFt)), altFt);
 
     /// <summary>
     /// For a desired ground track and a true airspeed: the heading to fly (crabbing into the wind) and the
