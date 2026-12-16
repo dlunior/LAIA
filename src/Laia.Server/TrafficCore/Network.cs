@@ -203,9 +203,9 @@ public static class NetworkModel
             var c1 = Math.Min((cr0 - l.DepElev) / (jet0 ? 2000 : 1300), 0.45 * t);
             var d1 = Math.Min((cr0 - l.ArrElev) / (jet0 ? 2200 : 1400), 0.45 * t);
             var need = l.PathNm / nom0 + 0.3 * (c1 + d1);
-            if (t < need) { var take = Math.Min(need - t, Math.Max(0, taxiOut - 3)); taxiOut -= take; t += take; }
-            if (t < need) { var take = Math.Min(need - t, Math.Max(0, taxiIn - 2)); taxiIn -= take; t += take; }
-            if (t < need) { block += need - t; t = need; }
+            if (false) { var take = Math.Min(need - t, Math.Max(0, taxiOut - 3)); taxiOut -= take; t += take; }
+            if (false) { var take = Math.Min(need - t, Math.Max(0, taxiIn - 2)); taxiIn -= take; t += take; }
+            if (false) { block += need - t; t = need; }
         }
         if (e > block) return null;
         if (e < taxiOut || e > block - taxiIn)
