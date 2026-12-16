@@ -8,6 +8,7 @@ public sealed class PushPlan
     public required V2 End;
     public required double EndHeading;    // where the nose points at the end
     public int EndNode = -1;              // taxi node ahead of the nose, where the taxi route starts
+    public int BackNode = -1;             // the line's node behind the nose at the end
     public string Kind = "plain";         // plain | straight | lead-in | push-pull | fallback
     /// <summary>A push then a pull forward (user, 13 Nov: "a plane can push then pull forward"): after the push, the
     /// tug tows the aircraft forward along these points (null for a plain push).</summary>
@@ -31,7 +32,7 @@ public sealed class PushPlan
 /// </summary>
 public sealed class PushbackPlanner(AirportModel apt)
 {
-    public PushPlan Plan(AirportModel.ParkingSpot spot, Perf perf, int targetNode)
+    public PushPlan Plan(AirportModel.ParkingSpot spot, Perf perf, int targetNode, Func<int, int, bool>? against = null)
     {
         var face = V2.FromBearing(spot.Heading);
         var back = face * -1;
@@ -79,7 +80,7 @@ public sealed class PushbackPlanner(AirportModel apt)
                     {
                         var end = corner + m1 * (t + l2);
                         if (!WithinLine(end, a, b, u, 3)) continue;
-                        var p = new PushPlan { Points = new() { s0, corner, end }, Radius = r, End = end, EndHeading = h.Bearing, EndNode = aheadNode, TurnStart = l1 };
+                        var p = new PushPlan { Points = new() { s0, corner, end }, Radius = r, End = end, EndHeading = h.Bearing, EndNode = aheadNode, BackNode = dir > 0 ? line.A : line.B, TurnStart = l1 };
                         cands.Add(Score(p, spot, perf, roadDist, wingDist, rcomf, rmin, Math.Abs(turn), r * Math.Abs(turn) * Math.PI / 180 + l2));
                         break; // the longest final straight that fits is enough for this radius
                     }
@@ -95,6 +96,9 @@ public sealed class PushbackPlanner(AirportModel apt)
         foreach (var c in shortlist)
         {
             CheckRoute(c, targetNode); CheckPavement(c, perf, paved);
+            // Facing the way real traffic leaves that taxilane (user, 16 Dec, KLAX: AAL27 pushed facing an arrival coming in
+            // the other way, nose to nose): ending against the real one-way flow is a problem when another way isn't.
+            if (against is not null && c.BackNode >= 0 && c.EndNode >= 0 && against(c.BackNode, c.EndNode)) c.Problems.Add("faces against the real one-way flow");
             if (c.Pull is { } pl && c.Problems.Count == 0)
             {
                 var tow = new PushPlan { Points = pl, Radius = c.Radius, End = c.End, EndHeading = c.EndHeading };

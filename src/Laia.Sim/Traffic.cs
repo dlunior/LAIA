@@ -293,6 +293,7 @@ internal sealed class TrafficRenderer : IAsyncDisposable
     // aircraft movement" — 160–460 frames every 10 s ran past the newest sample and were guessed ahead, then snapped back
     // when the late update came): drawn a little further behind, a late update is still in hand when it's needed.
     private const double RenderDelay = 1.0;
+    private const double GroundExtra = 1.2;
     private readonly SimConnectClient _sc;
     private readonly AigCatalog _catalog;
     private readonly object _gate = new();
@@ -322,6 +323,8 @@ internal sealed class TrafficRenderer : IAsyncDisposable
     {
         public required TrafficAircraft Latest;
         public readonly List<(double t, TrafficAircraft s)> Samples = new();
+        /// <summary>Extra drawing delay for this aircraft: up to GroundExtra on the ground, eased in and out.</summary>
+        public double Extra;
         public uint CreateReq, GroundReq, LightReq, ObjectId;
         public bool GroundOpen;
         public string Title = ""; public int LightAsked = -1;
@@ -434,14 +437,14 @@ internal sealed class TrafficRenderer : IAsyncDisposable
                 var ts = t.TimeMs > 0 ? t.TimeMs / 1000.0 : serverTimeSec;
                 if (!_objs.TryGetValue(t.Id, out var o))
                 {
-                    o = new Obj { Latest = t, CreateReq = _nextReq++, GroundReq = _nextReq++, LightReq = _nextReq++, Motion = Motion };
+                    o = new Obj { Latest = t, CreateReq = _nextReq++, GroundReq = _nextReq++, LightReq = _nextReq++, Motion = Motion, Extra = t.OnGround ? GroundExtra : 0 };
                     _objs[t.Id] = o;
                     toCreate.Add(o);
                 }
                 o.Latest = t;
                 if (o.Samples.Count > 0 && ts > o.Samples[^1].t) _stats.MaxSampleGap = Math.Max(_stats.MaxSampleGap, ts - o.Samples[^1].t);
                 if (o.Samples.Count == 0 || ts > o.Samples[^1].t) o.Samples.Add((ts, t));
-                if (o.Samples.Count > 12) o.Samples.RemoveAt(0);
+                if (o.Samples.Count > 24) o.Samples.RemoveAt(0);   // ~6 s kept: ground traffic is drawn further behind
             }
             foreach (var (id, o) in _objs.ToList())
             {
@@ -860,10 +863,17 @@ internal sealed class TrafficRenderer : IAsyncDisposable
                         continue;
                     }
                     (double lat, double lon, double alt, double agl, double hdg, double pitch, double bank, bool ground) p;
+                    // On the ground, drawn further behind (user, 16 Dec, KLAX on the NAS: "the traffic on the ground seems
+                    // jerky" — updates up to 1.46 s apart against 1.31 s of delay; ground traffic moves slowly and nothing
+                    // needs it sooner): 1.2 s more, eased in after landing and out on the take-off roll (0.1 s a second,
+                    // so the change is a tenth faster or slower for a few seconds — not seen).
+                    var wantExtra = o.Latest.OnGround ? GroundExtra : 0;
+                    o.Extra = wantExtra > o.Extra ? Math.Min(wantExtra, o.Extra + frameDt * 0.1) : Math.Max(wantExtra, o.Extra - frameDt * 0.1);
+                    var rto = rt - o.Extra;
                     lock (_gate)
                     {
-                        if (rt > o.Samples[^1].t) _stats.LateSamples++;
-                        p = Sample(o, rt);
+                        if (rto > o.Samples[^1].t) _stats.LateSamples++;
+                        p = Sample(o, rto);
                     }
 
                     // Near the ground, height comes from the sim's own terrain under the aircraft, so the
