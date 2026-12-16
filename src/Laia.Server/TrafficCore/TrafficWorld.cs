@@ -5527,7 +5527,7 @@ public sealed partial class TrafficWorld
                 // median height along their route (user, 15 Dec, KEWR: UAL1659, taken over 310 nm out, came down by
                 // LAIA's own 3-to-1 rule while the real FQM3 traffic starts down earlier). Their median ± a margin, only
                 // where they're already coming down (at cruise its level is the direction level's); published limits win.
-                var pmd = PairAltAt(f, at.p);
+                var pmd = double.NaN;
                 if (double.IsNaN(pmd) || pmd > (f.CruiseFt > 0 ? f.CruiseFt : f.AltFt) - 500 || (at.p - rwy.Threshold).Length / nmR < 40) continue;
                 if (published.Any(c => Math.Abs(c.S - sR) < 2 * nmR && (c.Max > 0 || c.Min > 0))) continue;
                 var pceil = Math.Ceiling((pmd + 500) / 100) * 100;
