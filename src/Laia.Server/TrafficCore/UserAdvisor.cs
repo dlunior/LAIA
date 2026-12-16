@@ -1234,7 +1234,7 @@ public sealed partial class TrafficWorld
     /// <summary>For the map: the user's expected taxi route (points) and its words.</summary>
     public (List<double[]> pts, string text)? UserTaxi { get; private set; }
     private double _userTaxiAt = -99;
-    private List<int>? _userRoute;
+    private List<int>? _userTaxiRoute;
 
     /// <summary>An aircraft taxiing towards the user on the stretch of their route just ahead (within 600 m along it,
     /// within 40 m of it, heading the other way); its callsign, or null.</summary>
@@ -1306,7 +1306,7 @@ public sealed partial class TrafficWorld
             to = gate.Access; head = $"Expect gate {gate.Label}"; key = "arr" + gate.Label;
             // Still on the runway: the exit isn't known yet (user, 16 Dec, KEWR: "via J", then "P3, P, M", then "K" as
             // each exit went by) — the route comes once the user has turned off.
-            if (Apt.Ends.Any(e => Math.Abs(e.Offset(u)) < e.WidthM / 2 + 5 && e.Along(u) > -30 && e.Along(u) < e.LengthM + 30)) { UserTaxi = null; _userRoute = null; return; }
+            if (Apt.Ends.Any(e => Math.Abs(e.Offset(u)) < e.WidthM / 2 + 5 && e.Along(u) > -30 && e.Along(u) < e.LengthM + 30)) { UserTaxi = null; _userTaxiRoute = null; return; }
         }
         else
         {
@@ -1323,7 +1323,7 @@ public sealed partial class TrafficWorld
         // off — another way) or an aircraft is coming at them on the stretch ahead.
         var off = UserTaxi is { } ut && ut.pts.Count > 1 ? ut.pts.Select(q => (Apt.Map.ToXY(q[0], q[1]) - u).Length).Min() : double.MaxValue;
         string? oncoming = null;
-        if (key == _userTaxiFor && off < 60 && _userRoute is { Count: > 1 } kept)
+        if (key == _userTaxiFor && off < 60 && _userTaxiRoute is { Count: > 1 } kept)
         {
             // Where the user is along it: the nearest of its points; everything before that is behind them.
             var at = 0; var best = double.MaxValue;
@@ -1356,7 +1356,7 @@ public sealed partial class TrafficWorld
         var words = RouteWords(route);
         var text = $"{head}{(words.Length > 0 ? " via " + words : "")}{(_flow?.KnowsLines == true ? " (the way real traffic goes)" : "")}";
         if (oncoming is not null) { text = $"Re-routed — {oncoming} coming at you ahead. " + text; Log($"{UserCallsign} (you): taxi route worked out again — {oncoming} coming at you on the way ahead"); }
-        _userRoute = route;
+        _userTaxiRoute = route;
         var pts = new List<double[]> { Apt.Map.ToLatLon(u) is var p0 ? new[] { p0.lat, p0.lon } : new double[2] };
         pts.AddRange(route.Select(n => Apt.Map.ToLatLon(Apt.Nodes[n])).Select(q => new[] { Math.Round(q.lat, 6), Math.Round(q.lon, 6) }));
         var changed = key != _userTaxiFor || UserTaxi?.text != text;
