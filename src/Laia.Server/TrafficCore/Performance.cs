@@ -108,11 +108,35 @@ public readonly record struct Wind(double FromDeg, double Kt)
         return A0 * Math.Sqrt(5 * (Math.Pow(qc / P0 + 1, 2.0 / 7) - 1));
     }
 
-    /// <summary>True airspeed from indicated (calibrated), in the standard atmosphere.</summary>
-    public static double Tas(double iasKt, double altFt) => iasKt <= 0 ? 0 : MachFromCas(iasKt, Math.Max(0, altFt)) * SoundKt(Math.Max(0, altFt));
+    /// <summary>
+    /// True airspeed from indicated (calibrated). Below FL180 the long-standing "2% per 1,000 ft" (within 2–3% of the
+    /// standard atmosphere there, and what LAIA's approach timing and spacing are tuned to); from FL240 up the standard
+    /// atmosphere exactly (the rule of thumb understates true airspeed more and more higher up, where Mach governs);
+    /// blended in between so nothing steps.
+    /// </summary>
+    public static double Tas(double iasKt, double altFt)
+    {
+        if (iasKt <= 0) return 0;
+        var h = Math.Max(0, altFt);
+        var rule = iasKt * (1 + h / 1000 * 0.02);
+        if (h <= 18000) return rule;
+        var exact = MachFromCas(iasKt, h) * SoundKt(h);
+        if (h >= 24000) return exact;
+        var k = (h - 18000) / 6000;
+        return rule + (exact - rule) * k;
+    }
 
-    /// <summary>Indicated (calibrated) airspeed from true, in the standard atmosphere.</summary>
-    public static double Cas(double tasKt, double altFt) => tasKt <= 0 ? 0 : CasFromMach(tasKt / SoundKt(Math.Max(0, altFt)), Math.Max(0, altFt));
+    /// <summary>Indicated (calibrated) airspeed from true — the inverse of <see cref="Tas"/>.</summary>
+    public static double Cas(double tasKt, double altFt)
+    {
+        if (tasKt <= 0) return 0;
+        var h = Math.Max(0, altFt);
+        if (h <= 18000) return tasKt / (1 + h / 1000 * 0.02);
+        if (h >= 24000) return CasFromMach(tasKt / SoundKt(h), h);
+        double lo = 0, hi = tasKt;
+        for (var i = 0; i < 40; i++) { var mid = (lo + hi) / 2; if (Tas(mid, h) < tasKt) lo = mid; else hi = mid; }
+        return (lo + hi) / 2;
+    }
 
     /// <summary>
     /// For a desired ground track and a true airspeed: the heading to fly (crabbing into the wind) and the
