@@ -10934,7 +10934,7 @@ public sealed partial class TrafficWorld
                     // 24 departures lined up with no arrival due and sat a median 47 s): onto the centreline and straight into
                     // the roll. Line up and wait only for a reason — wake or spacing behind the departure ahead, a landing still
                     // on the runway, crossing traffic, an arrival, its departure route.
-                    if (!RunwayOnly && !f.Test && TakeoffAllowed(f) && !CrossersWaiting(f.Rwy!.Runway).Any(c => CrossingBlock(c.st, c.f) is null))
+                    if (false && !RunwayOnly && !f.Test && TakeoffAllowed(f) && !CrossersWaiting(f.Rwy!.Runway).Any(c => CrossingBlock(c.st, c.f) is null))
                     {
                         _rollingTakeoffs++;
                         StartTakeoff(f);
