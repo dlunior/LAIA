@@ -125,10 +125,24 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
             Airline = l.Airline, Operator = l.Operator, Type = l.Type, Reg = l.Reg.Length > 0 ? l.Reg : "X" + l.Callsign, Flight = l.Flight,
             Dep = l.Dep, Arr = l.Arr, Title = l.Title, DepMin = l.DepMin, ArrMin = l.ArrMin,
         }).ToList();
+        // The new whole sky is put together and placed before it's swapped in (user, 24 Dec: done while the traffic waited,
+        // the next update spent ~0.9 s placing 470,000 flights).
+        List<NetLeg> aigNow;
+        lock (_gate) aigNow = _aig;
+        var merged = good.Count == 0 ? aigNow
+            : aigNow.Where(l => !good.Contains(l.Dep) && !good.Contains(l.Arr)).Concat(net.Where(l => good.Contains(l.Dep) || good.Contains(l.Arr))).ToList();
+        var worldCount = world.Count;
+        var located = NetworkModel.Locate(merged, world.Find);
         lock (_gate)
         {
             _ttGood = good; _ttLegs = net;
-            Merge();
+            if (ReferenceEquals(aigNow, _aig) && worldCount == world.Count)
+            {
+                _legs = merged; _legsVersion++;
+                _located = located; _locatedWith = worldCount;
+                Status = $"{_legs.Count:N0} flights a week, {_located:N0} placeable; {world.Status}";
+            }
+            else Merge();
             log.LogInformation("Whole sky: {aig:N0} AIG flights a week, {tt:N0} of them replaced by the real timetable's {n:N0} at {g} airports — {all:N0} in all",
                 _aig.Count, _aig.Count(l => good.Contains(l.Dep) || good.Contains(l.Arr)), net.Count(l => good.Contains(l.Dep) || good.Contains(l.Arr)), good.Count, _legs.Count);
         }
@@ -198,14 +212,20 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
     private int _pairsFor = -1;
     public void ApplyRoutes(PreferredRoutes pr, TrafficCore.NavDb nav)
     {
+        // Worked out without holding the schedule (or the traffic) while it runs (user, 24 Dec: inside the traffic update, every
+        // 3 hours, it froze all the traffic for 2.1–2.4 s); each flight's new route is swapped in whole.
+        List<NetLeg> legsNow;
         lock (_gate)
         {
             EnsureLocated();
             if (_routedFor == _legsVersion && _pairsFor == TrafficCore.PairRoutes.Version) return;
             _routedFor = _legsVersion; _pairsFor = TrafficCore.PairRoutes.Version;
+            legsNow = _legs;
+        }
+        {
             var cache = new Dictionary<(string, string, bool), List<(double lat, double lon)>?>();
             int routed = 0, pairs = 0, real = 0, realPairs = 0;
-            foreach (var l in _legs)
+            foreach (var l in legsNow)
             {
                 if (!l.Located || l.DistNm < 80) continue;
                 var jet = TrafficCore.Perf.For(l.Type).Family != "turboprop";

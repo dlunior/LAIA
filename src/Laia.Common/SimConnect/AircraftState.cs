@@ -37,6 +37,9 @@ public sealed class AircraftState
     public double WindSpeed { get; set; }       // knots
     /// <summary>The simulator's UTC time as minutes into the week (Monday 00:00 = 0); -1 if unknown.</summary>
     public double ZuluWeekMinute { get; set; } = -1;
+    /// <summary>When the pilot last pressed "Ready to resume" in LAIA Sim (Unix ms; 0: never) — paused in the air, LAIA
+    /// gets the traffic ready for them before they unpause (user, 24 Dec).</summary>
+    public long ResumeRequestMs { get; set; }
 
     public AircraftState Clone() => (AircraftState)MemberwiseClone();
 

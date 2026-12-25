@@ -88,6 +88,7 @@ internal sealed class TrayApp : ApplicationContext
         var ui = SynchronizationContext.Current;
         _sim.StatusChanged += st => ui?.Post(_ => _simItem.Text = st, null);
         _ = _notices.Handle;   // so notices can be posted to it before it's first shown
+        _notices.ResumeClicked += () => _sim.RequestResume();
         _sim.NoticesChanged += OnNotices;
         _sim.Start();
 
@@ -388,7 +389,8 @@ internal sealed class TrayApp : ApplicationContext
         {
             _notices.BeginInvoke(() =>
             {
-                if (_settings.ShowNotices && list.Count > 0 && !_notices.Visible) _notices.Show();
+                // The "Ready to resume" button is shown even with notices turned off (paused in the air, user 24 Dec).
+                if ((_settings.ShowNotices && list.Count > 0 || list.Any(n => n.Action == "resume")) && !_notices.Visible) _notices.Show();
                 _notices.Show(list);
                 if (_settings.SpeakNotices)
                 {

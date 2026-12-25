@@ -124,6 +124,8 @@ public sealed class Flight
     public int CrossYields; public double CrossYieldGapEnd = double.NegativeInfinity;
     /// <summary>Waiting for the user on the taxiways (13 Dec), and whether that was logged.</summary>
     public bool HeadOnHold, HeadOnLogged;
+    /// <summary>When it started holding for the user (NaN: not holding), and when it last went first after both had waited.</summary>
+    public double HeadOnSince = double.NaN, UserGoFirstAt = -1e9;
     /// <summary>Why it waits at a hold line to cross (for the logs and tests).</summary>
     public string CrossWhy = "";
     public object? InterceptCheckedPath; public double InterceptReplanAt = double.NegativeInfinity;
@@ -2083,12 +2085,64 @@ public sealed partial class TrafficWorld
     private readonly Dictionary<string, int> _takeFails = new();
     private readonly Dictionary<string, string> _takeWhyLast = new();
 
+    /// <summary>
+    /// A take-over still being placed in the sequence, one try per update (user, 24 Dec, KFLL on the NAS: a take-over that
+    /// needed several tries built its way in up to four times in one update — ~0.55 s each, up to 2.2 s while all the
+    /// traffic waited). Live, each update builds its way in at most once; the next try follows on the next update.
+    /// </summary>
+    private sealed class TakeResume
+    {
+        public (RunwayEnd? rwy, (Procedure p, Transition? t)? star) Plan;
+        public NetPos Np = null!;
+        public Func<double, double> Need = null!;
+        public bool Before;
+        public double Mine, D, StepNm, StartedAt;
+        public string Why = "";
+        public Foreign? Near;
+        public int Tries, MaxTries;
+    }
+    private readonly Dictionary<string, TakeResume> _takeResume = new();
+    /// <summary>True when the last SpawnFromNetwork call left its take-over for the next update (not a failure).</summary>
+    private bool _takePending;
+
+    private bool TakeSameRunway(Flight g, RunwayEnd rwy, Func<double, double> need)
+    {
+        var gd = (g.ThrS - g.S) / Geo2.MPerNm;
+        return Flights.Any(o => o != g && !o.Done && o.Kind == "arrival" && !o.OnGround && o.Rwy?.Runway == rwy.Runway
+            && (o.Phase == "go-around" ? 12.0 : (o.ThrS - o.S) / Geo2.MPerNm) is var od && Math.Abs(od - gd) < need(Math.Max(od, gd)));
+    }
+    // On the same STAR or stream, whatever its runway (user, 14 Dec, KLAX: JBU2501 for 24R and AAL2902 for 25L were
+    // taken over in the same second at the same spot on SEAVU2 — each checked only against its own runway — and
+    // flew side by side for 15 minutes in front of him): the 19 Nov gaps (10 nm before the STAR, 7 on it, 5 on the
+    // approach) as a straight line from every arrival on the same stream, the ones taken over this moment included.
+    private bool TakeSameStream(Flight g, RunwayEnd rwy, Func<double, double> need)
+    {
+        var key = StreamKey(g);
+        var gd = (g.ThrS - g.S) / Geo2.MPerNm;
+        return Flights.Any(o => o != g && !o.Done && o.Kind == "arrival" && !o.OnGround && o.Rwy is { } orr && orr.Runway != rwy.Runway
+            && StreamKey(o) == key && (o.Pos - g.Pos).Length < need(Math.Max(gd, (o.ThrS - o.S) / Geo2.MPerNm)) * Geo2.MPerNm);
+    }
+    private Foreign? TakeOtherField(Flight g, Func<double, double> need)
+    {
+        var gd = (g.ThrS - g.S) / Geo2.MPerNm;
+        return Others.FirstOrDefault(o => o.Kind == "arrival" && o.Phase != "user" && o.AltFt > 500 && Math.Abs(o.AltFt - g.AltFt) < 1000
+            && (o.Pos - g.Pos).Length < need(gd) * Geo2.MPerNm);
+    }
+
     internal Flight? SpawnFromNetwork(ScheduleLeg l, NetPos np)
     {
+        _takePending = false;
+        var tkey = Key(l, 'A');
+        // A take-over already being placed: its next try (one build), from where the last one left off.
+        if (_takeResume.TryGetValue(tkey, out var rs))
+        {
+            if (Time - rs.StartedAt > 120) { _takeResume.Remove(tkey); }
+            else return TakeTry(l, tkey, rs);
+        }
         // Never taken over just off the ground far away (it would be flown on from there at that height).
         _takeWhy = "";
         if (np.AltFt < 3000 && Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon) > 25) { _takeWhy = $"only {np.AltFt:0} ft that far out"; return null; }
-        var plan = RoutePlan(Key(l, 'A')) ?? PlanArrival(l.Dep, l.Type);
+        var plan = RoutePlan(tkey) ?? PlanArrival(l.Dep, l.Type);
         var f = SpawnArrival(0, false, l, plan, entry: (Apt.Map.ToXY(np.Lat, np.Lon), np.AltFt, np.CruiseFt), via: FiledAhead(l, np));
         // The whole sky flies every leg on its own, so two arrivals can be almost on top of each other when they're
         // taken over (most at the start, when everything within 200 nm appears at once). Far out the arrival manager
@@ -2103,29 +2157,6 @@ public sealed partial class TrafficWorld
             var mine = f.ThrS / Geo2.MPerNm;
             var need = InjectGap(f.AppNm, f.StarNm);
             var starNm = f.StarNm;
-            bool SameRunway(Flight g)
-            {
-                var gd = (g.ThrS - g.S) / Geo2.MPerNm;
-                return Flights.Any(o => o != g && !o.Done && o.Kind == "arrival" && !o.OnGround && o.Rwy?.Runway == plan.rwy.Runway
-                    && (o.Phase == "go-around" ? 12.0 : (o.ThrS - o.S) / Geo2.MPerNm) is var od && Math.Abs(od - gd) < need(Math.Max(od, gd)));
-            }
-            // On the same STAR or stream, whatever its runway (user, 14 Dec, KLAX: JBU2501 for 24R and AAL2902 for 25L were
-            // taken over in the same second at the same spot on SEAVU2 — each checked only against its own runway — and
-            // flew side by side for 15 minutes in front of him): the 19 Nov gaps (10 nm before the STAR, 7 on it, 5 on the
-            // approach) as a straight line from every arrival on the same stream, the ones taken over this moment included.
-            bool SameStream(Flight g)
-            {
-                var key = StreamKey(g);
-                var gd = (g.ThrS - g.S) / Geo2.MPerNm;
-                return Flights.Any(o => o != g && !o.Done && o.Kind == "arrival" && !o.OnGround && o.Rwy is { } orr && orr.Runway != plan.rwy.Runway
-                    && StreamKey(o) == key && (o.Pos - g.Pos).Length < need(Math.Max(gd, (o.ThrS - o.S) / Geo2.MPerNm)) * Geo2.MPerNm);
-            }
-            Foreign? OtherField(Flight g)
-            {
-                var gd = (g.ThrS - g.S) / Geo2.MPerNm;
-                return Others.FirstOrDefault(o => o.Kind == "arrival" && o.Phase != "user" && o.AltFt > 500 && Math.Abs(o.AltFt - g.AltFt) < 1000
-                    && (o.Pos - g.Pos).Length < need(gd) * Geo2.MPerNm);
-            }
             // A route that loops from the start (KJFK Peak, 24 Nov: AAL1049 and JBU168 on CAMRN5 for 31L turned 437° and
             // 332° in their first 25 nm): started on its own way in at the same distance instead, when that doesn't.
             if (Turned(f, 25) > 300 && !f.Test)
@@ -2136,53 +2167,84 @@ public sealed partial class TrafficWorld
                 if (alt is not null && Turned(alt, 25) <= 300) { Log($"{alt.Callsign}: its way in from where it was turns {turned:0}° in the first 25 nm — started on {alt.Route} {mine:0} track nm out instead"); f = alt; }
                 else { if (alt is not null) Flights.Remove(alt); Flights.Add(f); }
             }
-            var near = OtherField(f);
+            var near = TakeOtherField(f, need);
             // Placed by its landing slot as well (user, 24 Nov: "Sim traffic should be added already sequenced without
             // looping"): where it starts, its predicted landing must fit between the others' with the gap needed, or
             // be late by no more than speed can still take before 20 nm — no delay vectors or loops to fix the start.
             var shortSec = SlotShort(f);
-            if (SameRunway(f) || SameStream(f) || near is not null || shortSec > 0)
+            var clashRwy = TakeSameRunway(f, plan.rwy, need); var clashStream = TakeSameStream(f, plan.rwy, need);
+            if (clashRwy || clashStream || near is not null || shortSec > 0)
             {
                 Flights.Remove(f);
-                var before = mine > starNm + 0.5;
-                var d = mine;
-                var why = SameRunway(f) || SameStream(f) || near is not null ? "" : $"its landing would be {shortSec:0} s more than speed can take behind the traffic for {plan.rwy.Ident}";
-                var stepNm = why.Length > 0 ? shortSec / 12 + 1 : 0;   // about 300 kt behind: 12 s a mile
-                var maxTries = SpreadWork && _takeFails.GetValueOrDefault(Key(l, 'A')) > 0 ? 3 : 8;
-                for (var tries = 0; tries < maxTries; tries++)
+                var why = clashRwy || clashStream || near is not null ? "" : $"its landing would be {shortSec:0} s more than speed can take behind the traffic for {plan.rwy.Ident}";
+                var st = new TakeResume
                 {
-                    d = ArrivalSlot(tries == 0 ? d + stepNm : d + Math.Max(stepNm > 0 ? stepNm : need(d), stepNm > 0 ? 1 : 0), plan.rwy, before ? mine + 80 : Math.Max(60, mine + 40), need);
-                    if (d < 0) { _takeWhy = $"no free slot for {plan.rwy.Ident} within reach{(tries > 0 ? $" after {tries} tries" : "")}"; return null; }
-                    Flight? g;
-                    if (before)
-                    {
-                        // Still before its STAR: taken over further back on its way in, at the same level.
-                        var at = Apt.Map.ToXY(np.Lat, np.Lon);
-                        g = SpawnArrival(0, false, l, plan, entry: (at + at.Unit * ((d - mine + 0.3 + tries * 0.5) * Geo2.MPerNm), np.AltFt, np.CruiseFt), via: FiledAhead(l, np));
-                    }
-                    else g = SpawnArrival(d, false, l, plan);
-                    if (g is null) { _takeWhy = "its way in from further back couldn't be built"; return null; }
-                    var near2 = OtherField(g);
-                    var short2 = near2 is null && !SameRunway(g) && !SameStream(g) ? SlotShort(g) : 0;
-                    if (near2 is null && !SameRunway(g) && !SameStream(g) && short2 <= 0)
-                    {
-                        Log($"{g.Callsign}: taken over from the whole sky, sequenced: starts {(g.ThrS - g.S) / Geo2.MPerNm:0} track nm out (it was {mine:0}, {(why.Length > 0 ? why : $"too close to {(near is not null ? $"{near.Callsign} ({near.Airport})" : "the traffic ahead")}")}), {g.Route} for runway {g.Rwy?.Ident}");
-                        RoomToDescend(g);
-                        return g;
-                    }
-                    stepNm = short2 > 0 ? short2 / 12 + 1 : 0;
-                    near = near2 ?? near;
-                    d = Math.Max(d, (g.ThrS - g.S) / Geo2.MPerNm);
-                    Flights.Remove(g);
+                    Plan = plan, Np = np, Need = need, Before = mine > starNm + 0.5, Mine = mine, D = mine, Why = why,
+                    StepNm = why.Length > 0 ? shortSec / 12 + 1 : 0,   // about 300 kt behind: 12 s a mile
+                    Near = near, Tries = 0, StartedAt = Time,
+                    MaxTries = SpreadWork && _takeFails.GetValueOrDefault(tkey) > 0 ? 3 : 8,
+                };
+                if (SpreadWork)
+                {
+                    // Live: the tries follow one per update.
+                    _takeResume[tkey] = st;
+                    _takePending = true; _takeWhy = "being placed in the sequence, a try per update";
+                    return null;
                 }
-                _takeWhy = $"no place in the sequence for {plan.rwy.Ident} in {maxTries} tries ({(why.Length > 0 ? why : $"too close to {(near is not null ? $"{near.Callsign} ({near.Airport})" : "the traffic ahead")}")})";
-                return null;
+                while (true)
+                {
+                    var g = TakeTry(l, tkey, st);
+                    if (g is not null || !_takePending) return g;
+                }
             }
         }
         if (f is null && _takeWhy.Length == 0) _takeWhy = "its way in couldn't be built";
         if (f is not null) Log($"{f.Callsign}: taken over from the whole sky {Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon):0} nm out at {np.AltFt:0} ft ({np.Phase}), {f.Route} for runway {f.Rwy?.Ident}");
         if (f is not null) RoomToDescend(f);
         return f;
+    }
+
+    /// <summary>One try at placing a clashing take-over further back (one way in built). Returns the flight once it fits;
+    /// null with _takePending when another try is due, or null with _takeWhy when it can't be placed.</summary>
+    private Flight? TakeTry(ScheduleLeg l, string tkey, TakeResume st)
+    {
+        _takePending = false; _takeWhy = "";
+        var plan = st.Plan; var rwy = plan.rwy!; var np = st.Np; var need = st.Need;
+        var tries = st.Tries;
+        if (tries >= st.MaxTries)
+        {
+            _takeResume.Remove(tkey);
+            _takeWhy = $"no place in the sequence for {rwy.Ident} in {st.MaxTries} tries ({(st.Why.Length > 0 ? st.Why : $"too close to {(st.Near is not null ? $"{st.Near.Callsign} ({st.Near.Airport})" : "the traffic ahead")}")})";
+            return null;
+        }
+        var d = ArrivalSlot(tries == 0 ? st.D + st.StepNm : st.D + Math.Max(st.StepNm > 0 ? st.StepNm : need(st.D), st.StepNm > 0 ? 1 : 0), rwy, st.Before ? st.Mine + 80 : Math.Max(60, st.Mine + 40), need);
+        if (d < 0) { _takeResume.Remove(tkey); _takeWhy = $"no free slot for {rwy.Ident} within reach{(tries > 0 ? $" after {tries} tries" : "")}"; return null; }
+        Flight? g;
+        if (st.Before)
+        {
+            // Still before its STAR: taken over further back on its way in, at the same level.
+            var at = Apt.Map.ToXY(np.Lat, np.Lon);
+            g = SpawnArrival(0, false, l, plan, entry: (at + at.Unit * ((d - st.Mine + 0.3 + tries * 0.5) * Geo2.MPerNm), np.AltFt, np.CruiseFt), via: FiledAhead(l, np));
+        }
+        else g = SpawnArrival(d, false, l, plan);
+        if (g is null) { _takeResume.Remove(tkey); _takeWhy = "its way in from further back couldn't be built"; return null; }
+        var near2 = TakeOtherField(g, need);
+        var rw2 = TakeSameRunway(g, rwy, need); var sm2 = TakeSameStream(g, rwy, need);
+        var short2 = near2 is null && !rw2 && !sm2 ? SlotShort(g) : 0;
+        if (near2 is null && !rw2 && !sm2 && short2 <= 0)
+        {
+            _takeResume.Remove(tkey);
+            Log($"{g.Callsign}: taken over from the whole sky, sequenced: starts {(g.ThrS - g.S) / Geo2.MPerNm:0} track nm out (it was {st.Mine:0}, {(st.Why.Length > 0 ? st.Why : $"too close to {(st.Near is not null ? $"{st.Near.Callsign} ({st.Near.Airport})" : "the traffic ahead")}")}), {g.Route} for runway {g.Rwy?.Ident}");
+            RoomToDescend(g);
+            return g;
+        }
+        st.StepNm = short2 > 0 ? short2 / 12 + 1 : 0;
+        st.Near = near2 ?? st.Near;
+        st.D = Math.Max(d, (g.ThrS - g.S) / Geo2.MPerNm);
+        st.Tries = tries + 1;
+        Flights.Remove(g);
+        _takePending = true; _takeWhy = "being placed in the sequence, a try per update";
+        return null;
     }
 
     /// <summary>
@@ -2561,6 +2623,7 @@ public sealed partial class TrafficWorld
                 if (dist > 12 && TakeOverBudgetOut()) break;
                 _done.Add(Key(l, 'A'));
                 if (dist > 12 && SpawnFromNetwork(l, np) is not null) { active++; Movements++; }
+                else if (_takePending) { _done.Remove(Key(l, 'A')); break; }   // its next try on the next update
             }
         }
     }
@@ -2908,8 +2971,9 @@ public sealed partial class TrafficWorld
                     var ts0 = System.Diagnostics.Stopwatch.GetTimestamp();
                     var took = SpawnFromNetwork(l, np);
                     var tms = System.Diagnostics.Stopwatch.GetElapsedTime(ts0).TotalMilliseconds;
-                    if (tms > 300) Log($"Slow take-over: {l.Callsign} took {tms:0} ms ({(took is null ? "didn't fit: " + _takeWhy : "taken over")})");
+                    if (tms > 300) Log($"Slow take-over: {l.Callsign} took {tms:0} ms ({(took is not null ? "taken over" : _takePending ? "one try of placing it, the next on the next update" : "didn't fit: " + _takeWhy)})");
                     if (took is not null) { _done.Add(tk); Movements++; _takeFails.Remove(tk); }
+                    else if (_takePending) { _retryAt[tk] = Time; break; }   // one build per update: its next try on the next update
                     else
                     {
                         // No slot yet: try again — sooner at first, then less often (user, 15 Dec, KEWR on the NAS: one
@@ -9228,6 +9292,10 @@ public sealed partial class TrafficWorld
 
     private void PlanRunways()
     {
+        // A neighbouring field is there for the look of its traffic (user, 24 Dec, KMIA on the NAS: its runway planning took
+        // ~0.5 s a run): its arrivals keep the runway they were given when taken over — the one real traffic is using —
+        // with no re-planning.
+        if (RunwayOnly) { foreach (var f in Flights) if (f.Kind == "arrival") f.Planned = true; return; }
         if (!Planner || ArrRwys.Count < 2) return;
         var nm = Geo2.MPerNm;
         var arrs = Flights.Where(f => f.Kind == "arrival" && !f.OnGround && !f.Done && f.Rwy is not null && f.Path is not null
@@ -9884,6 +9952,17 @@ public sealed partial class TrafficWorld
                 }
                 else o.UserPlainSince = double.NaN;
             }
+            // Behind you on paper but landing first (user, 24 Dec, KFLL: JBU579 was "behind you" — the 20 nm freeze kept it
+            // so — while it flew in 1.5 minutes ahead of him, and he was told "Number 1, nobody ahead" until he landed):
+            // more than 3 flying nm closer to the runway than you, on its final or inside 15 nm, it can no longer be kept
+            // behind — it's put ahead of you, and you're told to follow it.
+            if (behind && d < du - 3 && (oFinal || d < 15))
+            {
+                o.UserSwapSince = double.NaN; o.UserPlainSince = double.NaN; o.UserSwaps++;
+                o.BehindUser = false; o.BehindUserReleased = Time; o.OrderKey = Math.Min(o.EtaNominal, me.OrderKey - 0.5);
+                Log($"{o.Callsign}: ahead of {me.Callsign} (you) after all — {(oFinal ? "on its final" : "")}{(oFinal ? ", " : "")}{du - d:0} flying nm closer to the runway ({d:0} against {du:0}); you follow it — change {o.UserSwaps} for it");
+                continue;
+            }
             var frozen = d < FrozenNm || du < FrozenNm;
             var other = behind ? d < du - SwapNm : d > du + SwapNm;
             if (!other || frozen) o.UserSwapSince = double.NaN;
@@ -9905,7 +9984,18 @@ public sealed partial class TrafficWorld
         }
         // The order follows the decisions: the user behind every one decided ahead, every one decided behind after the user.
         foreach (var o in g) if (o != me && o.UserSideKnown && !o.BehindUser && !o.Rejoin && !o.WentAround && o.Path is not null && o.OrderKey > me.OrderKey) me.OrderKey = o.OrderKey + 0.5;
-        foreach (var o in g) if (o != me && o.BehindUser && o.OrderKey <= me.OrderKey) o.OrderKey = me.OrderKey + 1;
+        // Those behind you keep their own order behind you (user, 24 Dec, KFLL: JBU579, SWA3115 and JBU326 were all given the
+        // same place, "just after you", every update — tied, they swapped back and forth every few seconds, 26 "now ahead of"
+        // lines in 17 minutes, each swap new speeds and turns): in their order (then the nearer the runway first), each
+        // at least a place after the one before.
+        {
+            var prevKey = me.OrderKey;
+            foreach (var o in g.Where(o => o != me && o.BehindUser).OrderBy(o => o.OrderKey).ThenBy(o => o.ThrS - o.S))
+            {
+                if (o.OrderKey <= prevKey) o.OrderKey = prevKey + 1;
+                prevKey = o.OrderKey;
+            }
+        }
         // The one directly ahead.
         var ahead = g.Where(o => o != me && !o.BehindUser && o.OrderKey <= me.OrderKey && o.Path is not null && !o.Rejoin && !o.WentAround)
             .OrderByDescending(o => o.OrderKey).FirstOrDefault();
@@ -11077,8 +11167,20 @@ public sealed partial class TrafficWorld
     /// </summary>
     private bool GiveWayToUser(Flight f, V2 u)
     {
+        var wasHolding = f.HeadOnHold;
         f.HeadOnHold = false;
-        if (f.Phase is not ("engine start" or "taxi" or "taxi in") || f.Path is not { } path || f.Reverse) return false;
+        if (f.Phase is not ("engine start" or "taxi" or "taxi in") || f.Path is not { } path || f.Reverse) { f.HeadOnSince = double.NaN; return false; }
+        // Both waiting for each other (user, 24 Dec, CYUL: TSC45 held for him while he was told to give way to it, ~2 minutes
+        // until he removed it): after 30 s with the user stopped too, it goes round another way if it can, else it goes
+        // first (the user is told to give way), and doesn't hold for the user again for 2 minutes.
+        if (Time - f.UserGoFirstAt < 120) { f.HeadOnSince = double.NaN; return false; }
+        if (wasHolding && !double.IsNaN(f.HeadOnSince) && Time - f.HeadOnSince > 30 && UserGs < 1)
+        {
+            f.HeadOnSince = double.NaN; f.UserGoFirstAt = Time; f.HeadOnLogged = false;
+            if (Time - f.RerouteTime > 30) { f.RerouteTime = Time; if (Reroute(f, u, "your aircraft (both waiting)")) { Log($"{f.Callsign}: you and it both waited 30 s — it goes round another way"); return false; } }
+            Log($"{f.Callsign}: you and it both waited 30 s — it goes first");
+            return false;
+        }
         if ((u - f.Pos).Length > 700) return false;
         // The user parked on a stand is part of the scenery (UserInTheWay covers it).
         if (UserGs < 2 && Apt.Spots.Any(sp => (sp.P - u).Length < sp.RadiusM + 5)) return false;
@@ -11104,10 +11206,11 @@ public sealed partial class TrafficWorld
                 if (Reroute(f, at.p, $"your aircraft coming the other way", realOnly: true)) return false;
             }
             f.HeadOnHold = true;
+            if (double.IsNaN(f.HeadOnSince)) f.HeadOnSince = Time;
             if (!f.HeadOnLogged) { f.HeadOnLogged = true; Log($"{f.Callsign}: holding for your aircraft — its way ahead {(against ? "runs against" : "joins")} yours {d:0} m on ({f.Phase})"); }
             return true;
         }
-        f.HeadOnLogged = false;
+        f.HeadOnLogged = false; f.HeadOnSince = double.NaN;
         return false;
     }
 
