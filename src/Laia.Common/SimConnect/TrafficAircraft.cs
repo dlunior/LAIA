@@ -58,4 +58,6 @@ public sealed class NoticeDto
     public bool Warning { get; set; }
     /// <summary>An all-clear (green): "Clear — continue taxi", "Runway 27C clear — safe to take off".</summary>
     public bool Clear { get; set; }
+    /// <summary>A button shown with the notice: "resume" — "Ready to resume", for a pilot paused in the air.</summary>
+    public string? Action { get; set; }
 }

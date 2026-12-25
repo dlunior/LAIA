@@ -156,23 +156,34 @@ internal sealed class NoticesForm : Form
     }
 
     private string _shown = "";
+    /// <summary>"Ready to resume" pressed (paused in the air).</summary>
+    public event Action? ResumeClicked;
 
     public void Show(List<Laia.Common.SimConnect.NoticeDto> notices)
     {
         if (IsDisposed) return;
-        var key = string.Join("|", notices.Select(n => n.Id + n.Text));
+        var key = string.Join("|", notices.Select(n => n.Id + n.Text + n.Action));
         if (key == _shown) return;
         _shown = key;
         _list.SuspendLayout();
         _list.Controls.Clear();
         if (notices.Count == 0) _list.Controls.Add(_empty);
         foreach (var n in notices)
+        {
             _list.Controls.Add(new Label
             {
                 Text = n.Text, AutoSize = true, MaximumSize = new Size(Math.Max(200, _list.ClientSize.Width - 24), 0),
                 ForeColor = n.Clear ? Color.FromArgb(52, 211, 120) : n.Warning ? Color.FromArgb(245, 165, 36) : Color.FromArgb(76, 195, 255),
                 Font = new Font("Segoe UI", 11.5f, FontStyle.Bold), Margin = new Padding(4, 4, 4, 6),
             });
+            // Paused in the air (user, 24 Dec): the pilot tells LAIA they're about to come back, so the traffic is ready.
+            if (n.Action == "resume")
+            {
+                var b = new Button { Text = "Ready to resume", AutoSize = true, Font = new Font("Segoe UI", 10.5f, FontStyle.Bold), Margin = new Padding(4, 0, 4, 8), FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(37, 99, 235) };
+                b.Click += (_, _) => { b.Enabled = false; b.Text = "Getting ready…"; ResumeClicked?.Invoke(); };
+                _list.Controls.Add(b);
+            }
+        }
         _list.ResumeLayout();
     }
 }

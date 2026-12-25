@@ -545,17 +545,21 @@ public sealed partial class TrafficWorld
         // lands, leaves the user's way or the order changes.
         const double TieNm = 5;
         var ok = all.Where(c => !behindYou.Contains(c.cs) && c.nm > TieNm).ToList();
-        _closeMerging = all.Where(c => !behindYou.Contains(c.cs) && c.merging && Math.Abs(c.nm) <= TieNm).Select(c => (c.cs, c.type, c.vert, c.p)).ToList();
+        // Traffic joining the user's arrival from another way, close at the merge (user, 24 Dec: "I don't need those notices
+        // unless my STAR merges with another STAR, and if the merge is going to be spaced more than 10 miles apart... I don't
+        // think the user will care"): within 10 nm of the user where the ways meet, ahead or behind.
+        _closeMerging = all.Where(c => c.merging && Math.Abs(c.nm) <= MergeCallNm).Select(c => (c.cs, c.type, c.vert, c.p, c.nm)).ToList();
         (string cs, string type, double nm, bool merging, double vert, V2 p)? pick = null;
         if (_leaderCs is { } prev && ok.FirstOrDefault(c => c.cs == prev) is { cs: not null } keep) pick = keep;
         else if (ok.Count > 0) pick = ok.MinBy(c => c.nm);
         if (pick is not { } b) { _leaderCs = null; return null; }
-        if (_leaderCs != b.cs) { if (_leaderCs is not null) Log($"{UserArr?.Callsign ?? "you"} (you): traffic you follow now {b.cs} (was {_leaderCs})"); _leaderCs = b.cs; }
+        _leaderCs = b.cs;
         return (b.cs, b.type, b.nm, b.merging, b.vert);
     }
     private string? _leaderCs;
-    private List<(string cs, string type, double vert, V2 p)> _closeMerging = new();
-    private readonly Dictionary<string, (double at, string text)> _mergeCalled = new();
+    private const double MergeCallNm = 10;
+    private List<(string cs, string type, double vert, V2 p, double lead)> _closeMerging = new();
+    private readonly Dictionary<string, (double at, string text, bool ahead)> _mergeCalled = new();
 
     private readonly Dictionary<string, (double at, (V2 at, List<V2> way)? res)> _userWay = new();
 
@@ -924,18 +928,12 @@ public sealed partial class TrafficWorld
             // min before them, while DAL626 merging from ROBUC3 landed 102 s ahead): the aircraft just ahead of the user in
             // the stream to this runway, whatever its arrival — the difference in flying miles to go is the spacing they'll
             // have where their ways meet. No runway delay until the landing sequence.
+            // No "traffic you follow" before the landing sequence (user, 24 Dec: named every 2 minutes from 249 nm out, and
+            // not the one he'd follow): only traffic joining his arrival within 10 nm at the merge is called (below), once.
             var bits = new List<string>();
-            if (RouteLeader() is { } rl)
-            {
-                // Steady wording (10 Dec: "98, 99, 97, 100 nm" — a new notice every few seconds): whole miles close in, 2 nm
-                // steps to 30 nm, 5 nm steps beyond.
-                var shown = rl.nm < 10 ? Math.Round(rl.nm) : rl.nm < 30 ? Math.Round(rl.nm / 2) * 2 : Math.Round(rl.nm / 5) * 5;
-                var v = Math.Round(rl.vert / 100) * 100;
-                bits.Add($"traffic you follow: {rl.cs} ({rl.type}), {(rl.merging ? $"merging onto your way about {shown:0} nm ahead of you" : $"{shown:0} nm ahead on your way")}, " +
-                    (Math.Abs(v) < 100 ? "at your level" : $"{Math.Abs(v):N0} ft {(v > 0 ? "above" : "below")}"));
-                var mit = me.Rwy is { } rr && _mit.TryGetValue(rr.Runway, out var mt) && mt.nm > 0 ? mt.nm : 0;
-                if (mit > 0) bits.Add($"{mit:0} nm in trail asked into {Apt.Icao}");
-            }
+            RouteLeader();   // works out the merging traffic
+            var mit = me.Rwy is { } rr && _mit.TryGetValue(rr.Runway, out var mt) && mt.nm > 0 ? mt.nm : 0;
+            if (mit > 0) bits.Add($"{mit:0} nm in trail asked into {Apt.Icao}");
             advice = bits.Count == 0 ? null : string.Join("; ", bits);
         }
         else if (ahead is not null && !double.IsNaN(ahead.EtaSec) && !double.IsNaN(me.EtaSec) && me.EtaSec - ahead.EtaSec < 0)
@@ -1296,6 +1294,9 @@ public sealed partial class TrafficWorld
     private void ExpectedTaxi(V2 u, List<Notice> list)
     {
         if (!UserOnGround) { UserTaxi = null; return; }
+        // Not at this airport (user, 24 Dec: with the sim still at its loading spot at KBFI, the last flight's "Expect gate
+        // Gate 11 via R, cross 06R…" at CYUL came up twice): no taxi notices; far away, the last landing here is forgotten.
+        if (u.Length > 8000) { UserTaxi = null; _userTaxiRoute = null; if (u.Length > 20000) _userLandedHere = false; return; }
         var arriving = _userLandedHere;
         int to; string head, key;
         if (arriving)
@@ -1430,16 +1431,18 @@ public sealed partial class TrafficWorld
             }
             // Catching traffic on the same arrival, whatever its runway (user, 14 Dec, TIST–KATL).
             if (StreamAdvice is { } adv && Time < adv.until) list.Add(new Notice("stream", adv.text, false));
-            // Merging traffic close by that isn't the one the user follows: one traffic call, shown a minute, never repeated.
+            // Traffic joining the user's arrival from another way within 10 nm at the merge: one call, shown a minute; said
+            // again only if it changes from ahead of the user to behind or back (user, 24 Dec).
             foreach (var m in _closeMerging)
             {
-                if (!_mergeCalled.TryGetValue(m.cs, out var mc))
+                var aheadAtMerge = m.lead > 0;
+                if (!_mergeCalled.TryGetValue(m.cs, out var mc) || mc.ahead != aheadAtMerge)
                 {
-                    var rel = Geo2.Norm((m.p - u).Bearing - UserTrack);
-                    var clock = (int)Math.Round(rel / 30) % 12; if (clock == 0) clock = 12;
+                    var side = Geo2.Diff(UserTrack, (m.p - u).Bearing) >= 0 ? "right" : "left";
+                    var lead = Math.Max(1, Math.Round(Math.Abs(m.lead)));
                     var v = Math.Round(m.vert / 100) * 100;
-                    mc = (Time, $"Traffic: {m.cs} ({m.type}), {clock} o'clock, {Math.Round((m.p - u).Length / Geo2.MPerNm):0} nm, merging, " +
-                        (Math.Abs(v) < 100 ? "at your level" : $"{Math.Abs(v):N0} ft {(v > 0 ? "above" : "below")}"));
+                    mc = (Time, $"Traffic: {m.cs} ({m.type}) joining your arrival from the {side}, about {lead:0} nm {(aheadAtMerge ? "ahead of" : "behind")} you where your ways meet, " +
+                        (Math.Abs(v) < 100 ? "at your level" : $"{Math.Abs(v):N0} ft {(v > 0 ? "above" : "below")}") + (aheadAtMerge ? " — expect to follow" : ""), aheadAtMerge);
                     _mergeCalled[m.cs] = mc;
                 }
                 if (Time - mc.at < 60) list.Add(new Notice("tfc-" + m.cs, mc.text, false));
@@ -1570,6 +1573,13 @@ public sealed partial class TrafficWorld
             var v = o.Pos - u;
             if (v.Length > 600 || v.Length < 20) continue;
             var side = Geo2.Diff(v.Bearing, UserTrack) < 0 ? "left" : "right";
+            // One decision for both (user, 24 Dec, CYUL: TSC45 was holding for him while he was told to give way to it):
+            // when LAIA's aircraft is holding for the user, the user is told so — never to give way to it as well.
+            if (o.HeadOnHold)
+            {
+                list.Add(new Notice("gwy-" + o.Id, $"{o.Callsign} ({o.Type}) from the {side} is holding for you — continue", false));
+                continue;
+            }
             // Coming the other way on the user's taxiway: ahead, nearly on the user's line, heading back at them.
             var ahead = V2.Dot(v, fwd); var lateral = Math.Abs(v.X * fwd.Y - v.Y * fwd.X);
             if (ahead > 0 && ahead < 400 && lateral < 30 && Math.Abs(Geo2.Diff(o.Heading, UserTrack)) > 150 && o.Phase != "pushback")
@@ -1658,9 +1668,23 @@ public sealed partial class TrafficWorld
         if (warns.Count > 0) { _clearUntil = 0; _lastWarn = warns.Select(n => n.Text.Split(' ').FirstOrDefault(w => System.Text.RegularExpressions.Regex.IsMatch(w, @"^[A-Z]{3}\d+[A-Z]?$")) ?? "").Where(c => c.Length > 0).Distinct().ToList(); }
         else if (_lastWarn is not null)
         {
-            _clearUntil = Time + 12;
-            _clearText = "Clear — continue taxi" + (_lastWarn.Count == 1 ? $" ({_lastWarn[0]} has passed)" : "");
-            _lastWarn = null;
+            // "Has passed" only once it has (user, 24 Dec, CYUL: "Clear — TSC45 has passed" while TSC45 sat stopped in front of
+            // him, waiting for him): one still stopped close by hasn't — if it's holding for the user, they're told so; if
+            // not, no all-clear yet.
+            var waiting = _lastWarn.Select(cs => Flights.FirstOrDefault(f => !f.Done && f.Callsign == cs))
+                .Where(f => f is { OnGround: true } && (f.Pos - u).Length < 250 && f.Gs < 2).Select(f => f!).ToList();
+            if (waiting.Count == 0)
+            {
+                _clearUntil = Time + 12;
+                _clearText = "Clear — continue taxi" + (_lastWarn.Count == 1 ? $" ({_lastWarn[0]} has passed)" : "");
+                _lastWarn = null;
+            }
+            else if (waiting.All(f => f.HeadOnHold))
+            {
+                _clearUntil = Time + 12;
+                _clearText = $"Clear — continue taxi ({waiting[0].Callsign} is holding for you)";
+                _lastWarn = null;
+            }
         }
         if (Time < _clearUntil && warns.Count == 0) list.Add(new Notice("clear-taxi", _clearText, false, true));
         // The runway: lined up on it, or stopped holding short near its end — only on the way out to depart (an arrival

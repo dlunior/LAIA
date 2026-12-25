@@ -178,6 +178,12 @@ internal sealed class SimLink : IDisposable
         }
     }
 
+    /// <summary>The pilot pressed "Ready to resume" (paused in the air): sent with the next updates.</summary>
+    public void RequestResume()
+    {
+        lock (_gate) _state.ResumeRequestMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    }
+
     public AircraftState Snapshot()
     {
         lock (_gate)

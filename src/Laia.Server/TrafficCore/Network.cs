@@ -61,35 +61,43 @@ public sealed class NetLeg
     /// departure airport to the arrival airport (both included) along its FAA preferred route and, into an airport LAIA
     /// runs, the STAR it would fly; RouteCum the distance (nm) to each point. Null: the great circle.
     /// </summary>
-    public double[]? RouteLat, RouteLon, RouteCum;
+    public double[]? RouteLat => _rt?.Lat;
+    public double[]? RouteLon => _rt?.Lon;
+    public double[]? RouteCum => _rt?.Cum;
     /// <summary>What its route was made from ("preferred", "STAR …").</summary>
-    public string? RouteFrom;
+    public string? RouteFrom => _rt?.From;
+    /// <summary>The route as one piece, swapped in at once: the whole sky's routes are worked out in the background while the
+    /// traffic reads them (user, 24 Dec: done inside the traffic update every 3 hours, it froze everything for 2.1–2.4 s).</summary>
+    private sealed record RouteGeo(double[] Lat, double[] Lon, double[] Cum, string? From);
+    private RouteGeo? _rt;
     /// <summary>The distance it flies: along its route, else the great circle.</summary>
     public double PathNm => RouteCum is { Length: > 1 } c ? c[^1] : DistNm;
     public void SetRoute(List<(double lat, double lon)>? pts, string? from)
     {
-        if (pts is null || pts.Count < 2) { RouteLat = RouteLon = RouteCum = null; RouteFrom = null; return; }
+        if (pts is null || pts.Count < 2) { _rt = null; return; }
         var cum = new double[pts.Count];
         for (var i = 1; i < pts.Count; i++) cum[i] = cum[i - 1] + Geo2.DistanceNm(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon);
-        RouteLat = pts.Select(p => p.lat).ToArray(); RouteLon = pts.Select(p => p.lon).ToArray(); RouteCum = cum; RouteFrom = from;
+        _rt = new RouteGeo(pts.Select(p => p.lat).ToArray(), pts.Select(p => p.lon).ToArray(), cum, from);
     }
     /// <summary>The point s nm along its path, and the bearing it's flying there.</summary>
     public (double lat, double lon, double hdg) PointAt(double s)
     {
-        if (RouteCum is not { Length: > 1 } c)
+        var rt = _rt;
+        if (rt is not { Cum.Length: > 1 })
         {
             var (la, lo) = NetworkModel.Intermediate(DepLat, DepLon, ArrLat, ArrLon, Math.Clamp(s / Math.Max(1e-6, DistNm), 0, 1));
             var h = DistNm - s < 0.5 ? Geo2.BearingDeg(DepLat, DepLon, ArrLat, ArrLon) : Geo2.BearingDeg(la, lo, ArrLat, ArrLon);
             return (la, lo, h);
         }
+        var c = rt.Cum;
         s = Math.Clamp(s, 0, c[^1]);
         var i = Array.BinarySearch(c, s);
         if (i < 0) i = ~i;
         i = Math.Clamp(i, 1, c.Length - 1);
         var segLen = c[i] - c[i - 1];
         var f = segLen < 1e-6 ? 1 : (s - c[i - 1]) / segLen;
-        var (lat, lon) = NetworkModel.Intermediate(RouteLat![i - 1], RouteLon![i - 1], RouteLat[i], RouteLon[i], f);
-        return (lat, lon, Geo2.BearingDeg(RouteLat[i - 1], RouteLon[i - 1], RouteLat[i], RouteLon[i]));
+        var (lat, lon) = NetworkModel.Intermediate(rt.Lat[i - 1], rt.Lon[i - 1], rt.Lat[i], rt.Lon[i], f);
+        return (lat, lon, Geo2.BearingDeg(rt.Lat[i - 1], rt.Lon[i - 1], rt.Lat[i], rt.Lon[i]));
     }
     public string Callsign => Operator + Flight.TrimStart('0');
     public string Id => $"net-{Reg}-{DepMin}";
