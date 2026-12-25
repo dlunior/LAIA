@@ -33,6 +33,10 @@ jobs:
           if ($LASTEXITCODE) { throw "LAIA Sim build failed" }
           dotnet build src/Laia.Collector -c Release -v q
           if ($LASTEXITCODE) { throw "LAIA Collector build failed" }
+          dotnet build src/Laia.Setup.Server -c Release -v q
+          if ($LASTEXITCODE) { throw "server setup build failed" }
+          dotnet build src/Laia.Setup.Learning -c Release -v q
+          if ($LASTEXITCODE) { throw "LAIA Learning setup build failed" }
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

@@ -178,14 +178,44 @@ $run = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -N
 if (-not $run) { Fail "autostart not set" }
 Write-Host "installed $exe"
 
-Step "Uninstall both"
+Step "Uninstall LAIA Sim"
 $p = Start-Process (Join-Path $env:LOCALAPPDATA "Programs\LAIA Sim\uninstall.exe") -ArgumentList "/silent" -Wait -PassThru
 if ($p.ExitCode -ne 0) { Fail "sim uninstall returned $($p.ExitCode)" }
-$p = Start-Process "C:\Program Files\LAIA Server\uninstall.exe" -ArgumentList "/silent /purge" -Wait -PassThru
-if ($p.ExitCode -ne 0) { Fail "server uninstall returned $($p.ExitCode)" }
-Start-Sleep 2
+
+# LAIA World (24 Dec): on the 2080 Ti PC, LAIA Learning takes the old LAIA Server's place and keeps its data.
+Step "LAIA Learning replaces the old LAIA Server, keeping its data"
+$keep = "C:\ProgramData\LAIA\smoke-keep.txt"
+Set-Content $keep "kept"
+$p = Start-Process "$Dist\LAIA-Learning-Setup.exe" -ArgumentList "/silent" -Wait -PassThru
+Get-Content $log | Select-Object -Last 30
+if ($p.ExitCode -ne 0) { Fail "learning setup returned $($p.ExitCode)" }
 sc.exe query LAIA | Out-Null
-if ($LASTEXITCODE -eq 0) { Fail "service still registered after uninstall" }
-if (Test-Path "C:\Program Files\LAIA Server\app") { Fail "program files left behind" }
+if ($LASTEXITCODE -eq 0) { Fail "the old LAIA Server service is still registered" }
+if (Test-Path "C:\Program Files\LAIA Server\app") { Fail "the old LAIA Server's program files are still there" }
+if (-not (Test-Path $keep)) { Fail "the data folder wasn't kept" }
+sc.exe query LAIA-Learning
+if ($LASTEXITCODE -ne 0) { Fail "LAIA-Learning service not registered" }
+$role = $null
+for ($i = 0; $i -lt 45; $i++) {
+    try { $s = Invoke-RestMethod "http://127.0.0.1:47801/api/status" -TimeoutSec 5; $role = $s.role; if ($role) { break } } catch { Write-Host "  (no answer yet)" }
+    Start-Sleep 2
+}
+Write-Host "role: $role, speech: $($s.speech.status), learning: $($s.learning | ConvertTo-Json -Compress)"
+if ($role -ne "learning") { Fail "LAIA Learning didn't answer as the Learning PC (role '$role')" }
+if ($s.speech.status -ne "off") { Fail "the speech engine runs on the Learning PC" }
+$ix = Invoke-RestMethod "http://127.0.0.1:47801/api/sync/index"
+Write-Host "sync index: version $($ix.version), $(@($ix.layouts).Count) layouts, $(@($ix.learned).Count) profiles"
+if ($ix.role -ne "learning") { Fail "sync index didn't come from the Learning PC" }
+$lr = Invoke-RestMethod -Method Post "http://127.0.0.1:47801/api/learn/KZZZ"
+Write-Host "learn request for an airport with no layout: $($lr.state)"
+if ($lr.state -ne "nolayout") { Fail "a learn request without a layout should say nolayout" }
+
+Step "Uninstall LAIA Learning"
+$p = Start-Process "C:\Program Files\LAIA Learning\uninstall.exe" -ArgumentList "/silent /purge" -Wait -PassThru
+if ($p.ExitCode -ne 0) { Fail "learning uninstall returned $($p.ExitCode)" }
+Start-Sleep 2
+sc.exe query LAIA-Learning | Out-Null
+if ($LASTEXITCODE -eq 0) { Fail "LAIA-Learning service still registered after uninstall" }
+if (Test-Path "C:\Program Files\LAIA Learning\app") { Fail "program files left behind" }
 Write-Host "`nSMOKE PASS" -ForegroundColor Green
 exit 0

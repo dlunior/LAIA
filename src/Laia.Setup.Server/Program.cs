@@ -16,7 +16,7 @@ internal static class Program
         var shotsDir = shotsIdx >= 0 && shotsIdx + 1 < args.Length ? args[shotsIdx + 1] : null;
         var uninstall = Has("/uninstall") || (shotsDir is null && !Payload.Present());
         var plan = new ServerPlan();
-        SetupLog.Write($"LAIA Server Setup {plan.Version} ({(uninstall ? "uninstall" : "install")}) args: {string.Join(' ', args)}");
+        SetupLog.Write($"{ServerPlan.Product} Setup {plan.Version} ({(uninstall ? "uninstall" : "install")}) args: {string.Join(' ', args)}");
 
         if (Has("/silent"))
         {
@@ -65,8 +65,12 @@ internal sealed class InstallFlow(SetupWindow w, ServerPlan plan, string? shotsD
 
     public void Start()
     {
-        w.Title = "LAIA Server Setup";
+        w.Title = $"{ServerPlan.Product} Setup";
+#if LEARNING
+        w.Subtitle = "Learning PC setup";
+#else
         w.Subtitle = "Server setup";
+#endif
         w.SetSteps("Welcome", "Check this PC", "Install", "Finish");
         w.NextClicked += Next;
         w.BackClicked += () => { if (_page == 1) Welcome(); };
@@ -88,6 +92,19 @@ internal sealed class InstallFlow(SetupWindow w, ServerPlan plan, string? shotsD
     private void Welcome()
     {
         _page = 0;
+#if LEARNING
+        w.ShowPage(0, Ui.Page(
+            Ui.Eyebrow("LAIA Learning"),
+            Ui.Title("Turn this PC into LAIA's learning PC"),
+            Ui.Body("This PC learns every airline airport from real traffic and trains LAIA's models on its graphics card. Pilots never connect to it: the LAIA Hub takes what it learns."),
+            Ui.FeatureCard(
+                ("", "Replaces the old LAIA Server on this PC", "It is removed first. Airport layouts, learned airports, training data and models are all kept."),
+                ("", "Learns as soon as there's new data", "Each new day of real traffic from the LAIA Collector, and any airport the Hub asks for, straight away."),
+                ("", "Updates itself", "Every morning it installs a new LAIA version when there is one, so it stays in step with the Hub.")),
+            Ui.Small($"Installs to {plan.InstallDir}", 14)));
+        w.SetButtons("Next");
+        return;
+#endif
         w.ShowPage(0, Ui.Page(
             Ui.Eyebrow("LAIA Server"),
             Ui.Title("Turn this PC into your ATC center"),
@@ -130,6 +147,10 @@ internal sealed class InstallFlow(SetupWindow w, ServerPlan plan, string? shotsD
             diskOk ? $"{plan.FreeGb:0} GB free (LAIA needs about {need} GB)" : $"Only {plan.FreeGb:0.0} GB free. Free up at least {need} GB on drive C: and run setup again.");
         rows[4].Set(plan.Internet ? RowState.Ok : RowState.Warn, plan.Internet ? "Connected" : "Couldn't reach the download servers. Setup needs the internet to download speech models.");
 
+#if LEARNING
+        if (plan.Gpu is { IsNvidia: true }) rows[2].Set(RowState.Ok, $"{plan.Gpu.Name}, {plan.Gpu.VramText}. LAIA's models train on the graphics card.");
+        rows[4].Set(plan.Internet ? RowState.Ok : RowState.Warn, plan.Internet ? "Connected" : "Couldn't reach the internet. Learning needs it for the LAIA Collector and updates.");
+#endif
         _checksOk = diskOk;
         w.SetButtons("Install", nextEnabled: _checksOk, back: true);
     }
@@ -138,7 +159,11 @@ internal sealed class InstallFlow(SetupWindow w, ServerPlan plan, string? shotsD
     {
         _page = 2;
         var steps = plan.InstallSteps();
+#if LEARNING
+        var page = new InstallPage("Setting up LAIA Learning", "This usually takes a few minutes. You can leave it running.", steps);
+#else
         var page = new InstallPage("Setting up LAIA Server", "This usually takes 5 to 15 minutes, depending on your internet speed. You can leave it running.", steps);
+#endif
         w.ShowPage(2, page);
         w.SetButtons(null, cancel: false);
         w.Busy = true;
@@ -154,6 +179,21 @@ internal sealed class InstallFlow(SetupWindow w, ServerPlan plan, string? shotsD
     {
         _page = 3;
         var url = $"http://localhost:{LaiaPorts.Http}";
+#if LEARNING
+        if (ok)
+        {
+            w.ShowPage(3, Ui.Page(
+                Ui.Eyebrow("All set"),
+                Ui.Title("LAIA Learning is running"),
+                Ui.Body($"This PC ({Environment.MachineName}) now learns for the LAIA Hub. It starts automatically with Windows and updates itself every morning."),
+                Ui.FeatureCard(
+                    ("", "Nothing else to do here", "The Hub finds this PC on the network by itself and takes the airports and models within the hour."),
+                    ("", "Status page", $"See what it's learning from any browser on your network at http://{Environment.MachineName}:{LaiaPorts.Http}")),
+                Ui.Secondary("Open status page", () => Sys.Open(url))));
+            w.SetButtons("Finish", cancel: false);
+            return;
+        }
+#endif
         if (ok)
         {
             w.ShowPage(3, Ui.Page(
@@ -213,13 +253,23 @@ internal sealed class UninstallFlow(SetupWindow w, ServerPlan plan)
 
     public void Start()
     {
-        w.Title = "Remove LAIA Server";
-        w.Subtitle = "Server removal";
+        w.Title = $"Remove {ServerPlan.Product}";
+        w.Subtitle = "Removal";
         w.SetSteps("Confirm", "Remove", "Done");
         w.NextClicked += Next;
         w.CanClose = () => !w.Busy;
         var gb = plan.DataSizeGb();
-        _purge = Ui.Check($"Also delete downloaded speech models and settings{(gb > 0.05 ? $" ({gb:0.0} GB)" : "")}", true);
+#if LEARNING
+        // Learned airports and training data took months to gather: kept unless asked.
+        _purge = Ui.Check($"Also delete the learned airports, training data and models{(gb > 0.05 ? $" ({gb:0.0} GB)" : "")}", false);
+        w.ShowPage(0, Ui.Page(
+            Ui.Eyebrow("LAIA Learning"),
+            Ui.Title("Remove LAIA Learning from this PC?"),
+            Ui.Body("The LAIA Learning service will be stopped and removed. The LAIA Hub keeps flying with what it has already taken."),
+            Ui.Card(_purge, 22)));
+        w.SetButtons("Remove");
+        return;
+#endif
         w.ShowPage(0, Ui.Page(
             Ui.Eyebrow("LAIA Server"),
             Ui.Title("Remove LAIA Server from this PC?"),
@@ -232,7 +282,7 @@ internal sealed class UninstallFlow(SetupWindow w, ServerPlan plan)
     {
         if (_done) { w.Close(); return; }
         var steps = plan.UninstallSteps(_purge?.IsChecked == true);
-        var page = new InstallPage("Removing LAIA Server", "This takes a few seconds.", steps);
+        var page = new InstallPage($"Removing {ServerPlan.Product}", "This takes a few seconds.", steps);
         w.ShowPage(1, page);
         w.SetButtons(null, cancel: false);
         w.Busy = true;
@@ -243,7 +293,7 @@ internal sealed class UninstallFlow(SetupWindow w, ServerPlan plan)
         _done = true;
         w.ShowPage(2, Ui.Page(
             Ui.Eyebrow(ok ? "Done" : "Partly done"),
-            Ui.Title(ok ? "LAIA Server has been removed" : "Some parts couldn't be removed"),
+            Ui.Title(ok ? $"{ServerPlan.Product} has been removed" : "Some parts couldn't be removed"),
             Ui.Body(ok ? "Thanks for flying with LAIA." : error ?? "")));
         w.SetButtons("Close", cancel: false);
     }

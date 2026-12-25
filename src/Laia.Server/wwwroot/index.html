@@ -49,7 +49,7 @@
 <body>
 <header>
   <img src="/logo.png" alt="">
-  <div><h1>LAIA Server</h1><div class="sub" id="machine">Connecting…</div></div>
+  <div><h1 id="title">LAIA Server</h1><div class="sub" id="machine">Connecting…</div><div class="sub" id="learnline"></div></div>
 </header>
 <main>
   <section class="card">
@@ -110,6 +110,8 @@ async function poll(){
   try{
     const r=await fetch("/api/status");const s=await r.json();
     $("machine").textContent=`${s.machine} · version ${s.version} · up ${dur(s.uptimeSeconds)}`;
+    const title={hub:"LAIA Hub",learning:"LAIA Learning"}[s.role]||"LAIA Server";$("title").textContent=title;document.title=title;
+    $("learnline").textContent=!s.learning?"":s.role==="learning"?"Learning: "+(s.learning.status||""):"Learning PC: "+(s.learning.link||"");
     const st=s.speech.status;const map={ready:["ok","Ready"],loading:["warn","Warming up"],starting:["warn","Starting"],error:["bad","Problem"],off:["","Off"]};
     const [cls,label]=map[st]||["","Unknown"];$("sdot").className="dot "+cls;$("stext").textContent=label;
     $("sdetail").textContent=s.speech.detail||"";

@@ -74,6 +74,8 @@ public sealed class DiscoveryReply
     public string Machine { get; set; } = "";
     public int Port { get; set; } = LaiaPorts.Http;
     public string Version { get; set; } = "";
+    /// <summary>"hub", "learning" or "full" (empty from servers older than 0.1.384).</summary>
+    public string Role { get; set; } = "";
 }
 
 /// <summary>
@@ -84,7 +86,11 @@ public static class Discovery
 {
     public const string Query = "LAIA_DISCOVER_V1";
 
-    public static async Task<List<ServerInfo>> FindServersAsync(TimeSpan timeout, CancellationToken ct = default)
+    /// <summary>
+    /// The servers that answer as <paramref name="app"/>: "LAIA" for the servers pilots use, "LAIA-Learning" for the
+    /// Learning PC (which pilots never connect to, so older LAIA Sims don't see it).
+    /// </summary>
+    public static async Task<List<ServerInfo>> FindServersAsync(TimeSpan timeout, CancellationToken ct = default, string app = "LAIA")
     {
         var results = new Dictionary<string, ServerInfo>(StringComparer.OrdinalIgnoreCase);
         using var udp = new UdpClient(AddressFamily.InterNetwork);
@@ -106,7 +112,7 @@ public static class Discovery
             {
                 var r = await udp.ReceiveAsync(cts.Token);
                 var reply = JsonSerializer.Deserialize<DiscoveryReply>(r.Buffer);
-                if (reply is null || reply.App != "LAIA") continue;
+                if (reply is null || reply.App != app) continue;
                 var address = r.RemoteEndPoint.Address.ToString();
                 var key = string.IsNullOrEmpty(reply.Machine) ? address : reply.Machine;
                 // Prefer a real LAN address over loopback when the same machine answers twice.

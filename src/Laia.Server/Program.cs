@@ -6,6 +6,7 @@ using Laia.Common;
 using Laia.Server;
 
 Directory.CreateDirectory(Paths.LogsDir);
+ServerRole.Init(args);
 
 // Memory tidying never stops the traffic for long (user, 15 Dec, KLAX: .NET pauses of 1.5–2 s a minute while the
 // destination was learned in the background — every drawn aircraft jumped at once): the collector avoids full blocking
@@ -16,7 +17,7 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
     Args = args,
     ContentRootPath = AppContext.BaseDirectory,
 });
-builder.Host.UseWindowsService(o => o.ServiceName = "LAIA");
+builder.Host.UseWindowsService(o => o.ServiceName = ServerRole.IsLearning ? "LAIA-Learning" : "LAIA");
 builder.WebHost.UseUrls($"http://0.0.0.0:{LaiaPorts.Http}");
 builder.Logging.AddProvider(new FileLoggerProvider(Path.Combine(Paths.LogsDir, "server.log")));
 builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
@@ -230,12 +231,27 @@ app.MapPost("/api/restart", (ILogger<TrafficEngine> log, IHostApplicationLifetim
     }
     log.LogInformation("Restart asked for from {from}: the LAIA service stops and starts again in a few seconds", "the control page or LAIA Sim");
     var sc = Path.Combine(Environment.SystemDirectory, "sc.exe");
+    var svc = ServerRole.IsLearning ? "LAIA-Learning" : "LAIA";
     var ping = Path.Combine(Environment.SystemDirectory, "PING.EXE");
     System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
-        $"/c \"\"{ping}\" -n 3 127.0.0.1 >nul & \"{sc}\" stop LAIA >nul & \"{ping}\" -n 8 127.0.0.1 >nul & \"{sc}\" start LAIA >nul\"")
+        $"/c \"\"{ping}\" -n 3 127.0.0.1 >nul & \"{sc}\" stop {svc} >nul & \"{ping}\" -n 8 127.0.0.1 >nul & \"{sc}\" start {svc} >nul\"")
         { UseShellExecute = false, CreateNoWindow = true });
     return Results.Json(new { ok = true, message = "LAIA Server is restarting — back in about 20 seconds." }, jsonOpts);
 });
+// LAIA World (24 Dec): what the Learning PC hands the Hub — its layouts, airport profiles, models and the scoreboard's
+// decisions — and an airport the Hub asks it to learn now.
+app.MapGet("/api/sync/index", (LearningService l) => Results.Json(l.SyncIndex(), jsonOpts));
+app.MapGet("/api/sync/layout/{icao}", (string icao) => AirportStore.LayoutFile(icao) is { } f ? Results.File(f, "application/json") : Results.NotFound());
+app.MapGet("/api/sync/learned/{icao}", (string icao, HttpContext ctx, AdsbHistory h) =>
+{
+    if (h.ProfileFile(icao) is not { } f) return Results.NotFound();
+    ctx.Response.Headers["X-LAIA-Modified"] = File.GetLastWriteTimeUtc(f).ToString("o");
+    return Results.File(f, "application/json");
+});
+app.MapGet("/api/sync/file/{name}", (string name) => LearningService.SyncFile(name) is { } f ? Results.File(f, "application/json") : Results.NotFound());
+app.MapPost("/api/learn/{icao}", (string icao, LearningService l) =>
+    ServerRole.IsLearning ? Results.Json(new { state = l.RequestLearn(icao) }, jsonOpts) : Results.Json(new { state = "notlearning" }, jsonOpts, statusCode: 409));
+app.MapGet("/api/learn/{icao}", (string icao, LearningService l) => Results.Json(new { state = l.RequestState(icao) }, jsonOpts));
 // The trained models (made by Python on the graphics card), so a server that can't train — the NAS container, LAIA
 // World — fetches them from this one every night (LearningModels.cs).
 app.MapGet("/api/models", () => Results.Json(LearningService.ModelFiles(), jsonOpts));

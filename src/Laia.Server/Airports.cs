@@ -38,7 +38,21 @@ public sealed class AirportStore(ILogger<AirportStore> log)
         catch (Exception ex) { log.LogWarning("Airport folder error: {msg}", ex.Message); }
     }
 
-    public void Add(AirportData d)
+    /// <summary>Every layout on file and when it was read from the simulator (LAIA World: shared between Hub and Learning).</summary>
+    public List<(string icao, DateTime scanned)> All()
+    {
+        lock (_gate) { EnsureLoaded(); return _data.Values.Select(d => (d.Icao, d.ScannedUtc)).ToList(); }
+    }
+
+    /// <summary>The saved layout file for an airport, or null.</summary>
+    public static string? LayoutFile(string icao)
+    {
+        if (icao.Length is < 3 or > 5 || !icao.All(char.IsLetterOrDigit)) return null;
+        var path = Path.Combine(Dir, icao.ToUpperInvariant() + ".json");
+        return File.Exists(path) ? path : null;
+    }
+
+    public void Add(AirportData d, bool quiet = false)
     {
         lock (_gate)
         {
@@ -56,6 +70,7 @@ public sealed class AirportStore(ILogger<AirportStore> log)
             }
             catch (Exception ex) { log.LogWarning("Couldn't save {icao}: {msg}", d.Icao, ex.Message); }
         }
+        if (quiet) return;
         var m = Model(d.Icao);
         log.LogInformation("Airport {icao} received from MSFS: {rw} runways, {pk} parking spots ({gates} usable), {tp} taxi points, {sid} SIDs, {star} STARs, {app} approaches; taxi map {cal}",
             d.Icao, d.Runways.Count, d.Parkings.Count, m?.Spots.Count ?? 0, d.Points.Count, d.Departures.Count, d.Arrivals.Count, d.Approaches.Count, m?.Calibration ?? "-");

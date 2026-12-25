@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- LAIA Learning Setup (LAIA World, 24 Dec): the server installer's own code, built for the Learning PC (LEARNING). -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>LAIA-Learning-Setup</AssemblyName>
+    <RootNamespace>Laia.Setup.Server</RootNamespace>
+    <Product>LAIA Learning Setup</Product>
+    <DefineConstants>$(DefineConstants);LEARNING</DefineConstants>
+    <ApplicationIcon>..\..\assets\laia.ico</ApplicationIcon>
+    <ApplicationManifest>..\Laia.Setup.Server\app.manifest</ApplicationManifest>
+    <StartupObject>Laia.Setup.Server.Program</StartupObject>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Laia.Setup.Server\*.cs" Link="%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Laia.Setup.Common\Laia.Setup.Common.csproj" />
+    <ProjectReference Include="..\Laia.Common\Laia.Common.csproj" />
+  </ItemGroup>
+</Project>

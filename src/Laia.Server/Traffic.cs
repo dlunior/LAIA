@@ -2402,6 +2402,8 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
+        // The Learning PC flies no traffic (LAIA World, 24 Dec: learning only; pilots connect to the Hub).
+        if (ServerRole.IsLearning) { log.LogInformation("Traffic: none on the Learning PC (pilots fly with the Hub)"); return; }
         // The whole sky flies the winds aloft too (cruise ground speed = its normal speed through the air + the tailwind).
         NetworkModel.WindAloft = (la, lo, ft) => winds.Field.StationCount > 0 ? winds.Field.At(DateTime.UtcNow, la, lo, ft, new Wind(0, 0), 0) : new Wind(0, 0);
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(0.25));

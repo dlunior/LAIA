@@ -18,7 +18,7 @@ namespace Laia.Server;
 ///   break-offs, vectors, refused routes and separation warnings per 10 landings. Once per version, logged and kept, so
 ///   each new version (and later each learned model) is measured against the last.
 /// </summary>
-public sealed partial class LearningService(ILogger<LearningService> log, AirportStore airports, SettingsStore settings, AdsbHistory history) : BackgroundService
+public sealed partial class LearningService(ILogger<LearningService> log, AirportStore airports, SettingsStore settings, AdsbHistory history, IServiceProvider services) : BackgroundService
 {
     /// <summary>
     /// routegen's hubs and focus cities (WIKI_HUBS, 86 airports) that the Collector watches — the US, Canada and Puerto
@@ -60,6 +60,10 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
     /// </summary>
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
+        // LAIA World (24 Dec): the Hub learns nothing itself and runs no scoreboard — it takes Learning's results; the
+        // Learning PC learns whenever the Collector has a new day, and on request.
+        if (ServerRole.IsHub) { await HubLoop(ct); return; }
+        if (ServerRole.IsLearning) { await LearningLoop(ct); return; }
         _ = Task.Run(() => ModelPickupLoop(ct), ct);
         try { await Task.Delay(TimeSpan.FromMinutes(3), ct); } catch { return; }
         var lastNight = DateTime.MinValue.Date;
@@ -102,22 +106,33 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
     /// </summary>
     private async Task RefreshAirports(CancellationToken ct)
     {
+        // The Learning PC: every airport learned again from each new Collector day (seconds each); the old server: those
+        // a week old.
+        var roundStart = DateTime.UtcNow;
         var order = Hubs.Concat(history.Known()).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Where(i => !history.Current(i) || (history.Profile(i) is { } p && DateTime.UtcNow - p.LearnedUtc > TimeSpan.FromDays(7))).ToList();
+            .Where(i => !history.Current(i) || (history.Profile(i) is { } p && DateTime.UtcNow - p.LearnedUtc > (ServerRole.IsLearning ? TimeSpan.FromHours(6) : TimeSpan.FromDays(7)))).ToList();
         if (order.Count == 0) { _night.Add("airports: all up to date"); return; }
         var done = 0;
         foreach (var icao in order)
         {
-            if (DateTime.Now.Hour >= NightHour + 6) break;
+            if (!ServerRole.IsLearning && DateTime.Now.Hour >= NightHour + 6) break;
             await WaitIdle(ct);
+            await ServeRequests(ct);
             if (airports.Model(icao) is not { } m) continue;
             Status = $"refreshing {icao} ({done + 1} of {order.Count})";
-            history.Want(new[] { m });
+            history.Want(new[] { m }, force: ServerRole.IsLearning);
             await Task.Delay(TimeSpan.FromSeconds(2), ct);
             while (history.Busy && !ct.IsCancellationRequested) await Task.Delay(TimeSpan.FromSeconds(2), ct);
             done++;
         }
         var left = order.Count - done;
+        if (ServerRole.IsLearning)
+        {
+            var fresh = order.Count(i => history.Profile(i) is { } p && p.LearnedUtc >= roundStart);
+            _night.Add($"airports: {fresh} of {order.Count} learned again");
+            log.LogInformation("Learning: {n} of {all} airports learned again from the Collector's newest days", fresh, order.Count);
+            return;
+        }
         _night.Add($"airports: {done} refreshed{(left > 0 ? $", {left} left for tomorrow night" : "")}");
         log.LogInformation("Learning: {n} out-of-date airports refreshed{left}", done, left > 0 ? $"; {left} left for tomorrow night" : "");
     }
@@ -125,7 +140,7 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
     /// <summary>The morning summary: one line in the log, and on the control page as the learning status.</summary>
     private void MorningSummary()
     {
-        var line = "Nightly learning done " + DateTime.Now.ToString("HH:mm") + ": " + (_night.Count == 0 ? "nothing new" : string.Join("; ", _night));
+        var line = (ServerRole.IsLearning ? "Learning round done " : "Nightly learning done ") + DateTime.Now.ToString("HH:mm") + ": " + (_night.Count == 0 ? "nothing new" : string.Join("; ", _night));
         log.LogInformation("{line}", line);
         LastSummary = line;
         Status = line;
@@ -457,6 +472,15 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
 
     public override Task StartAsync(CancellationToken ct)
     {
+        ServerState.LearningStatus = () => Status;
+        LoadShape();
+        LoadAtc();
+        LoadTechniques();
+        return base.StartAsync(ct);
+    }
+
+    private void LoadShape()
+    {
         try
         {
             var gs = Path.Combine(ModelDir, "general-shape.json");
@@ -467,9 +491,6 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
             }
         }
         catch (Exception ex) { log.LogInformation("General pattern not loaded ({msg})", ex.Message); }
-        LoadAtc();
-        LoadTechniques();
-        return base.StartAsync(ct);
     }
 
     public sealed class Approval { public bool Ok { get; set; } public string Why { get; set; } = ""; public string Model { get; set; } = ""; }

@@ -9,11 +9,25 @@ namespace Laia.Setup.Server;
 /// <summary>Everything the server installer works out on its own, plus the install / uninstall steps.</summary>
 internal sealed class ServerPlan
 {
+#if LEARNING
+    // LAIA Learning (LAIA World, user 24 Dec): the 2080 Ti PC learns only. It takes the old LAIA Server's place on that
+    // PC — that server is removed first, its data (layouts, learned airports, models) kept in the same data folder.
+    public const string Product = "LAIA Learning";
+    public const string ServiceName = "LAIA-Learning";
+    public const string ArpKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LAIA Learning";
+    private const string FolderName = "LAIA Learning";
+    public const string OldServiceName = "LAIA";
+    public const string OldArpKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LAIA Server";
+    public string OldInstallDir { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "LAIA Server");
+#else
+    public const string Product = "LAIA Server";
     public const string ServiceName = "LAIA";
     public const string ArpKey = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\LAIA Server";
+    private const string FolderName = "LAIA Server";
+#endif
     private const string KokoroBase = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/";
 
-    public string InstallDir { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "LAIA Server");
+    public string InstallDir { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), FolderName);
     public string DataDir { get; } = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "LAIA");
     public string ModelsDir => Path.Combine(DataDir, "models");
     public string ConfigPath => Path.Combine(DataDir, "config.json");
@@ -61,6 +75,37 @@ internal sealed class ServerPlan
 
     // ------------------------------------------------------------------ install
 
+#if LEARNING
+    public List<InstallStep> InstallSteps() => new()
+    {
+        new("Getting ready", PrepareAsync, weight: 0.5),
+        new("Removing the old LAIA Server (its data is kept)", RemoveOldServerAsync, weight: 1),
+        new("Copying LAIA files", CopyFilesAsync, weight: 3),
+        new("Installing Microsoft runtime", VcRuntimeAsync, optional: true, weight: 1),
+        new("Configuring Windows", ConfigureWindowsAsync, weight: 0.8),
+        new("Starting LAIA Learning", StartAsync, optional: true, weight: 2),
+    };
+
+    /// <summary>
+    /// The old all-in-one LAIA Server on this PC: its service stopped and removed, its program files, firewall rule,
+    /// Start menu entry and Settings > Apps entry deleted. Its data folder (C:\ProgramData\LAIA) is LAIA Learning's too,
+    /// so the layouts, learned airports, training data and models all stay.
+    /// </summary>
+    private async Task RemoveOldServerAsync(StepContext c)
+    {
+        var sc = Sys.System32("sc.exe");
+        if (await Sys.RunAsync(sc, $"query {OldServiceName}") != 0 && !Directory.Exists(OldInstallDir)) { c.Result = "Not installed here"; return; }
+        c.Report(null, "Stopping the old LAIA Server");
+        await StopServiceAsync(OldServiceName);
+        Sys.KillByPath(OldInstallDir);
+        await Sys.RunAsync(sc, $"delete {OldServiceName}");
+        await Sys.RunAsync(Sys.System32("netsh.exe"), "advfirewall firewall delete rule name=\"LAIA Server\"");
+        Sys.DeleteDirectory(OldInstallDir);
+        try { Registry.LocalMachine.DeleteSubKeyTree(OldArpKey, false); } catch { }
+        try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "LAIA", "LAIA Server control page.url")); } catch { }
+        c.Result = "Removed; airports, learned data and models kept";
+    }
+#else
     public List<InstallStep> InstallSteps() => new()
     {
         new("Getting ready", PrepareAsync, weight: 0.5),
@@ -73,6 +118,7 @@ internal sealed class ServerPlan
         new("Configuring Windows", ConfigureWindowsAsync, weight: 0.8),
         new("Starting LAIA", StartAsync, optional: true, weight: 2),
     };
+#endif
 
     private async Task PrepareAsync(StepContext c)
     {
@@ -229,18 +275,26 @@ internal sealed class ServerPlan
     {
         c.Report(0.1, "Registering the LAIA background service");
         var sc = Sys.System32("sc.exe");
-        var bin = $"binPath= \"\\\"{ServerExe}\\\"\" start= delayed-auto DisplayName= \"LAIA Server\"";
+#if LEARNING
+        var bin = $"binPath= \"\\\"{ServerExe}\\\" --role learning\" start= delayed-auto DisplayName= \"{Product}\"";
+#else
+        var bin = $"binPath= \"\\\"{ServerExe}\\\"\" start= delayed-auto DisplayName= \"{Product}\"";
+#endif
         var code = await Sys.RunAsync(sc, $"create {ServiceName} {bin}");
         if (code == 1073) code = await Sys.RunAsync(sc, $"config {ServiceName} {bin}");
         if (code != 0) throw new InvalidOperationException($"Couldn't register the LAIA service (code {code}).");
+#if LEARNING
+        await Sys.RunAsync(sc, $"description {ServiceName} \"LAIA Learning: learns airports and trains LAIA's models from real traffic for the LAIA Hub.\"");
+#else
         await Sys.RunAsync(sc, $"description {ServiceName} \"LAIA - Local AI ATC: AI traffic and air traffic control for your flight simulator.\"");
+#endif
         await Sys.RunAsync(sc, $"failure {ServiceName} reset= 86400 actions= restart/5000/restart/10000/restart/60000");
 
         c.Report(0.4, "Allowing your sim PC to reach this PC (local network only)");
         var netsh = Sys.System32("netsh.exe");
-        await Sys.RunAsync(netsh, "advfirewall firewall delete rule name=\"LAIA Server\"");
-        await Sys.RunAsync(netsh, $"advfirewall firewall add rule name=\"LAIA Server\" dir=in action=allow protocol=UDP localport={LaiaPorts.Discovery} remoteip=localsubnet profile=any");
-        await Sys.RunAsync(netsh, $"advfirewall firewall add rule name=\"LAIA Server\" dir=in action=allow protocol=TCP localport={LaiaPorts.Http} remoteip=localsubnet profile=any");
+        await Sys.RunAsync(netsh, $"advfirewall firewall delete rule name=\"{Product}\"");
+        await Sys.RunAsync(netsh, $"advfirewall firewall add rule name=\"{Product}\" dir=in action=allow protocol=UDP localport={LaiaPorts.Discovery} remoteip=localsubnet profile=any");
+        await Sys.RunAsync(netsh, $"advfirewall firewall add rule name=\"{Product}\" dir=in action=allow protocol=TCP localport={LaiaPorts.Http} remoteip=localsubnet profile=any");
 
         c.Report(0.6, "Keeping this PC awake while plugged in");
         var powercfg = Sys.System32("powercfg.exe");
@@ -251,7 +305,7 @@ internal sealed class ServerPlan
         var uninstaller = Path.Combine(InstallDir, "uninstall.exe");
         using (var k = Registry.LocalMachine.CreateSubKey(ArpKey))
         {
-            k.SetValue("DisplayName", "LAIA Server");
+            k.SetValue("DisplayName", Product);
             k.SetValue("DisplayVersion", Version);
             k.SetValue("Publisher", "LAIA");
             k.SetValue("InstallLocation", InstallDir);
@@ -264,7 +318,7 @@ internal sealed class ServerPlan
             k.SetValue("EstimatedSize", (int)(DirSizeKb(InstallDir)), RegistryValueKind.DWord);
         }
         var startMenu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms), "LAIA");
-        Sys.CreateUrlShortcut(Path.Combine(startMenu, "LAIA Server control page.url"), $"http://localhost:{LaiaPorts.Http}", ServerExe);
+        Sys.CreateUrlShortcut(Path.Combine(startMenu, $"{Product} {(ServiceName == "LAIA" ? "control" : "status")} page.url"), $"http://localhost:{LaiaPorts.Http}", ServerExe);
         try { File.Copy(SetupLog.FilePath, Path.Combine(DataDir, "logs", "setup.log"), true); } catch { }
     }
 
@@ -287,6 +341,10 @@ internal sealed class ServerPlan
             {
                 var json = await http.GetStringAsync($"http://127.0.0.1:{LaiaPorts.Http}/api/status");
                 using var doc = JsonDocument.Parse(json);
+#if LEARNING
+                c.Result = "Running: learning for the LAIA Hub";
+                return;
+#endif
                 var sp = doc.RootElement.GetProperty("speech");
                 status = sp.GetProperty("status").GetString() ?? "";
                 detail = sp.TryGetProperty("detail", out var d) && d.ValueKind == JsonValueKind.String ? d.GetString() ?? "" : "";
@@ -301,15 +359,15 @@ internal sealed class ServerPlan
             : "LAIA is running and still warming up. It will be ready in a minute or two.";
     }
 
-    private static async Task StopServiceAsync()
+    private static async Task StopServiceAsync(string name = ServiceName)
     {
         var sc = Sys.System32("sc.exe");
-        if (await Sys.RunAsync(sc, $"query {ServiceName}") != 0) return; // not installed
-        await Sys.RunAsync(sc, $"stop {ServiceName}");
+        if (await Sys.RunAsync(sc, $"query {name}") != 0) return; // not installed
+        await Sys.RunAsync(sc, $"stop {name}");
         for (var i = 0; i < 30; i++)
         {
             var stopped = false;
-            await Sys.RunAsync(sc, $"query {ServiceName}", l => { if (l.Contains("STOPPED")) stopped = true; });
+            await Sys.RunAsync(sc, $"query {name}", l => { if (l.Contains("STOPPED")) stopped = true; });
             if (stopped) return;
             await Task.Delay(1000);
         }
@@ -323,7 +381,7 @@ internal sealed class ServerPlan
         new("Removing the background service", async c =>
         {
             await Sys.RunAsync(Sys.System32("sc.exe"), $"delete {ServiceName}");
-            await Sys.RunAsync(Sys.System32("netsh.exe"), "advfirewall firewall delete rule name=\"LAIA Server\"");
+            await Sys.RunAsync(Sys.System32("netsh.exe"), $"advfirewall firewall delete rule name=\"{Product}\"");
         }),
         new("Deleting program files", c =>
         {

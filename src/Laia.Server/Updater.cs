@@ -37,19 +37,25 @@ public sealed class Updater(ServerState state, ILogger<Updater> log)
         try
         {
             var latest = await LatestAsync(force: true);
-            if (latest?.ServerUrl is null) return (false, Status.Length > 0 ? Status : "No LAIA release found on GitHub.");
-            if (!Updates.IsNewer(latest.Version, state.Version)) return (true, $"LAIA Server is already up to date ({state.Version}).");
+            // The Learning PC installs LAIA Learning Setup; the old all-in-one server LAIA Server Setup.
+            var learning = ServerRole.IsLearning;
+            var what = learning ? "LAIA Learning" : "LAIA Server";
+            var url = learning ? latest?.LearningUrl : latest?.ServerUrl;
+            var size = learning ? latest?.LearningSize ?? 0 : latest?.ServerSize ?? 0;
+            if (latest is null || url is null) return (false, Status.Length > 0 ? Status : $"No {what} release found on GitHub.");
+            if (!Updates.IsNewer(latest.Version, state.Version)) return (true, $"{what} is already up to date ({state.Version}).");
             Updating = true;
-            Status = $"Downloading LAIA Server {latest.Version}…";
-            log.LogInformation("Update: downloading LAIA Server {v}", latest.Version);
+            Status = $"Downloading {what} {latest.Version}…";
+            log.LogInformation("Update: downloading {what} {v}", what, latest.Version);
             var dir = Path.Combine(Paths.DataDir, "updates");
-            var file = Path.Combine(dir, $"LAIA-Server-Setup-{latest.Version}.exe");
-            await Updates.DownloadAsync(_http, latest.ServerUrl, file, latest.ServerSize);
-            foreach (var old in Directory.GetFiles(dir, "LAIA-Server-Setup-*.exe").Where(f => f != file)) { try { File.Delete(old); } catch { } }
-            Status = $"Installing LAIA Server {latest.Version}… (the server restarts; back in a few minutes)";
-            log.LogInformation("Update: starting the installer for {v}; this service will restart", latest.Version);
+            var stem = learning ? "LAIA-Learning-Setup" : "LAIA-Server-Setup";
+            var file = Path.Combine(dir, $"{stem}-{latest.Version}.exe");
+            await Updates.DownloadAsync(_http, url, file, size);
+            foreach (var old in Directory.GetFiles(dir, "LAIA-*-Setup-*.exe").Where(f => f != file)) { try { File.Delete(old); } catch { } }
+            Status = $"Installing {what} {latest.Version}… (it restarts; back in a few minutes)";
+            log.LogInformation("Update: starting the {what} installer for {v}; this service will restart", what, latest.Version);
             Process.Start(new ProcessStartInfo(file, "/silent") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = dir });
-            return (true, $"Updating the ATC PC to {latest.Version}. It restarts and is back in a few minutes.");
+            return (true, $"Updating {what} to {latest.Version}. It restarts and is back in a few minutes.");
         }
         catch (Exception ex)
         {

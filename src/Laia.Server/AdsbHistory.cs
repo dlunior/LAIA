@@ -51,12 +51,32 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
         }
     }
 
-    /// <summary>Starts learning these airports in the background if any has no profile (or an old one). One run at a time.</summary>
-    public void Want(IReadOnlyList<AirportModel> airports)
+    /// <summary>
+    /// The Hub (LAIA World, 24 Dec): asks the Learning PC to learn an airport and takes its profile; false when Learning
+    /// can't be reached or couldn't. Set by LearningService on the Hub only.
+    /// </summary>
+    public Func<AirportModel, CancellationToken, Task<bool>>? Remote { get; set; }
+
+    /// <summary>
+    /// Starts learning these airports in the background if any has no profile (or an old one). One run at a time.
+    /// <paramref name="force"/> (the Learning PC's rounds and requests): learned again from the Collector now, whatever
+    /// its age.
+    /// </summary>
+    public void Want(IReadOnlyList<AirportModel> airports, bool force = false)
     {
         lock (_gate)
         {
             if (_running is { IsCompleted: false }) return;
+            if (force)
+            {
+                var all = airports.ToList();
+                if (all.Count == 0) return;
+                var only = all.Where(a => Profile(a.Icao) is { } p && p.Version >= AirportProfile.CurrentVersion).Select(a => a.Icao).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                _lastTry[string.Join(",", all.Select(a => a.Icao)) + "|v" + AirportProfile.CurrentVersion] = DateTime.UtcNow;
+                _learning = all.Select(a => a.Icao).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                _running = Task.Run(() => { try { Thread.CurrentThread.Priority = ThreadPriority.BelowNormal; } catch { } return LearnAsync(all, only, CancellationToken.None); });
+                return;
+            }
             var need = airports.Where(a => Profile(a.Icao) is not { } p || p.Version < AirportProfile.CurrentVersion || DateTime.UtcNow - p.LearnedUtc > TimeSpan.FromDays(60)).ToList();
             // A week old: refreshed from the collector's newer days (only from it — never a download for this).
             // One that learned nothing (no real tracks seen — the Caribbean before the collector watched it, 3 Dec: MDPC)
@@ -75,7 +95,9 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
             _lastTry[key] = DateTime.UtcNow;
             _learning = need.Select(a => a.Icao).ToHashSet(StringComparer.OrdinalIgnoreCase);
             // Below the traffic's priority (user, 15 Dec: learning during a flight made the traffic stutter).
-            _running = Task.Run(() => { try { Thread.CurrentThread.Priority = ThreadPriority.BelowNormal; } catch { } return LearnAsync(need, refreshOnly, CancellationToken.None); });
+            var remote = Remote;
+            _running = Task.Run(() => { try { Thread.CurrentThread.Priority = ThreadPriority.BelowNormal; } catch { }
+                return remote is null ? LearnAsync(need, refreshOnly, CancellationToken.None) : RemoteThenHere(remote, need, refreshOnly, CancellationToken.None); });
         }
     }
     private readonly Dictionary<string, DateTime> _lastTry = new();
@@ -89,6 +111,54 @@ public sealed class AdsbHistory(ILogger<AdsbHistory> log, SettingsStore settings
 
     /// <summary>The last attempt to learn this airport ended without a profile (no history day found, or it failed).</summary>
     public bool Gave(string icao) { lock (_gate) return _running is not { IsCompleted: false } && _lastTry.Keys.Any(k => k.Split('|')[0].Split(',').Contains(icao, StringComparer.OrdinalIgnoreCase)) && !Current(icao); }
+
+    /// <summary>
+    /// The Hub: each airport asked of the Learning PC first. Only one it couldn't get there, and that has no usable
+    /// profile here at all, is learned here — the last resort (user, 24 Dec).
+    /// </summary>
+    private async Task RemoteThenHere(Func<AirportModel, CancellationToken, Task<bool>> remote, List<AirportModel> need, HashSet<string> refreshOnly, CancellationToken ct)
+    {
+        var left = new List<AirportModel>();
+        foreach (var a in need)
+        {
+            Status = $"asking the Learning PC to learn {a.Icao}";
+            var ok = false;
+            try { ok = await remote(a, ct); }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogInformation("Learning PC: {icao} not learned there ({msg})", a.Icao, ex.Message); }
+            if (ok) Status = $"learned {a.Icao} (from the Learning PC)"; else left.Add(a);
+        }
+        var here = left.Where(a => !refreshOnly.Contains(a.Icao) && (Profile(a.Icao) is not { } p || p.Version < AirportProfile.CurrentVersion)).ToList();
+        if (left.Count > here.Count)
+            log.LogInformation("Learning PC couldn't learn {list}; the profiles here are kept", string.Join(", ", left.Except(here).Select(a => a.Icao)));
+        if (here.Count == 0) return;
+        log.LogInformation("Learning PC couldn't learn {list}, and there's no profile for it here: learned here instead (the last resort)", string.Join(", ", here.Select(a => a.Icao)));
+        await LearnAsync(here, new(StringComparer.OrdinalIgnoreCase), ct);
+    }
+
+    /// <summary>
+    /// The Hub: a profile from the Learning PC saved in place of the one here, with Learning's time on the file so the
+    /// next check sees it as the same. False when it doesn't read as a profile.
+    /// </summary>
+    public bool Replace(string icao, byte[] json, DateTime modifiedUtc)
+    {
+        icao = icao.Trim().ToUpperInvariant();
+        if (icao.Length is < 3 or > 5 || !icao.All(char.IsLetterOrDigit)) return false;
+        AirportProfile? p;
+        try { p = JsonSerializer.Deserialize<AirportProfile>(json, Json); } catch { return false; }
+        if (p is null) return false;
+        Directory.CreateDirectory(Dir);
+        var file = Path.Combine(Dir, icao + ".json");
+        File.WriteAllBytes(file + ".tmp", json);
+        File.Move(file + ".tmp", file, true);
+        File.SetLastWriteTimeUtc(file, modifiedUtc);
+        lock (_gate) _profiles[icao] = p;
+        return true;
+    }
+
+    /// <summary>Each saved profile and when its file was written (the Learning PC's list for the Hub).</summary>
+    public List<(string icao, DateTime modified)> Files() => Directory.Exists(Dir)
+        ? Directory.GetFiles(Dir, "*.json").Select(f => (Path.GetFileNameWithoutExtension(f).ToUpperInvariant(), File.GetLastWriteTimeUtc(f))).ToList()
+        : new();
 
     private async Task LearnAsync(List<AirportModel> all, HashSet<string> refreshOnly, CancellationToken ct)
     {

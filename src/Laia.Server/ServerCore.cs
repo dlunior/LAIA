@@ -27,6 +27,8 @@ public sealed class ServerState
     private readonly List<RadioExchange> _log = new();
     public DateTime StartedUtc { get; } = DateTime.UtcNow;
     public string Version { get; } = typeof(ServerState).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+    /// <summary>The learning status line (set by LearningService at start).</summary>
+    public static Func<string>? LearningStatus { get; set; }
     public string SpeechStatus { get; set; } = "starting"; // starting | loading | ready | error
     public string? SpeechDetail { get; set; }
     public JsonElement? SpeechHealth { get; set; }
@@ -73,6 +75,9 @@ public sealed class ServerState
         flight,
         app = "LAIA Server",
         version = Version,
+        role = ServerRole.Name,
+        // LAIA World: how this box stands with the other (the Hub with the Learning PC; Learning's own state).
+        learning = ServerRole.IsFull ? null : new { link = LearningService.LinkStatus, status = LearningStatus?.Invoke() },
         machine = Environment.MachineName,
         uptimeSeconds = (int)(DateTime.UtcNow - StartedUtc).TotalSeconds,
         speech = new { status = SpeechStatus, detail = SpeechDetail, health = SpeechHealth },
@@ -121,8 +126,11 @@ public sealed class DiscoveryResponder(ServerState state, ILogger<DiscoveryRespo
             if (Encoding.UTF8.GetString(r.Buffer) != Discovery.Query) continue;
             var reply = JsonSerializer.SerializeToUtf8Bytes(new DiscoveryReply
             {
+                // The Learning PC answers under its own name, so LAIA Sim never picks it as a server to fly with.
+                App = ServerRole.IsLearning ? "LAIA-Learning" : "LAIA",
+                Role = ServerRole.Name,
                 Machine = Environment.MachineName,
-                Name = $"LAIA Server on {Environment.MachineName}",
+                Name = $"{ServerRole.Title} on {Environment.MachineName}",
                 Port = LaiaPorts.Http,
                 Version = state.Version,
             });
@@ -140,7 +148,7 @@ public sealed class SpeechWorker(ServerState state, IHttpClientFactory http, ILo
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         // LAIA World (the NAS container) is traffic only: no speech engine, said as "off" rather than a problem.
-        if (!OperatingSystem.IsWindows() || Environment.GetEnvironmentVariable("LAIA_SPEECH_OFF") == "1")
+        if (!OperatingSystem.IsWindows() || ServerRole.IsLearning || Environment.GetEnvironmentVariable("LAIA_SPEECH_OFF") == "1")
         {
             state.SpeechStatus = "off";
             state.SpeechDetail = "Speech is off on this server (traffic only).";

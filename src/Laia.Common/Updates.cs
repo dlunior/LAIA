@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace Laia.Common;
 
 /// <summary>A LAIA release on GitHub with the download links for both installers.</summary>
-public sealed record ReleaseInfo(string Version, string? ServerUrl, long ServerSize, string? SimUrl, long SimSize);
+public sealed record ReleaseInfo(string Version, string? ServerUrl, long ServerSize, string? SimUrl, long SimSize, string? LearningUrl = null, long LearningSize = 0);
 
 /// <summary>Finds the newest LAIA release (GitHub releases of the LAIA repository) and downloads installers.</summary>
 public static class Updates
@@ -30,8 +30,8 @@ public static class Updates
             if (r.TryGetProperty("draft", out var d) && d.GetBoolean()) continue;
             var tag = r.GetProperty("tag_name").GetString() ?? "";
             var version = tag.TrimStart('v', 'V');
-            string? serverUrl = null, simUrl = null;
-            long serverSize = 0, simSize = 0;
+            string? serverUrl = null, simUrl = null, learningUrl = null;
+            long serverSize = 0, simSize = 0, learningSize = 0;
             foreach (var a in r.GetProperty("assets").EnumerateArray())
             {
                 var name = a.GetProperty("name").GetString() ?? "";
@@ -39,9 +39,10 @@ public static class Updates
                 var size = a.GetProperty("size").GetInt64();
                 if (name.Equals("LAIA-Server-Setup.exe", StringComparison.OrdinalIgnoreCase)) { serverUrl = url; serverSize = size; }
                 if (name.Equals("LAIA-Sim-Setup.exe", StringComparison.OrdinalIgnoreCase)) { simUrl = url; simSize = size; }
+                if (name.Equals("LAIA-Learning-Setup.exe", StringComparison.OrdinalIgnoreCase)) { learningUrl = url; learningSize = size; }
             }
-            if (serverUrl is null && simUrl is null) continue;
-            var info = new ReleaseInfo(version, serverUrl, serverSize, simUrl, simSize);
+            if (serverUrl is null && simUrl is null && learningUrl is null) continue;
+            var info = new ReleaseInfo(version, serverUrl, serverSize, simUrl, simSize, learningUrl, learningSize);
             if (best is null || IsNewer(info.Version, best.Version)) best = info;
         }
         return best;
