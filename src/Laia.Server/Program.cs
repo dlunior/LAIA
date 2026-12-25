@@ -33,6 +33,8 @@ builder.Services.AddHostedService<RunwayUpdater>();
 builder.Services.AddSingleton<AirportStore>();
 builder.Services.AddSingleton<Updater>();
 builder.Services.AddSingleton<WorldBoxes>();
+builder.Services.AddSingleton<WorldLocator>();
+builder.Services.AddHostedService<LogShipper>();
 builder.Services.AddSingleton<ScheduleStore>();
 builder.Services.AddSingleton<WorldAirports>();
 builder.Services.AddSingleton<NetworkStore>();
@@ -66,6 +68,7 @@ builder.Services.AddHttpClient("speech", c =>
 
 var app = builder.Build();
 HostUpdate.WriteScript(app.Services.GetRequiredService<ILogger<Updater>>());
+{ var wl = app.Services.GetRequiredService<WorldLocator>(); ServerState.WorldLine = () => wl.Line; }
 var jsonOpts = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 
 static byte[] Resource(string name)
@@ -162,7 +165,23 @@ app.MapPost("/api/sim/state", async (HttpContext ctx, ServerState s, SimBriefSer
     return Results.Json(reply, jsonOpts);
 });
 
-app.MapGet("/map", () => Results.Bytes(mapHtml, "text/html; charset=utf-8"));
+// Release B: the map is World's; the Hub's address points the browser to it (a pointer, not a relay).
+app.MapGet("/map", async (WorldLocator wl, CancellationToken ct) =>
+    await wl.Active(ct) is { } w ? Results.Redirect($"{w.BaseUrl}/map") : Results.Bytes(mapHtml, "text/html; charset=utf-8"));
+// Where pilots fly (Release B): the Hub answers with World (the NUC) when it's up on the same version, else itself.
+app.MapGet("/api/world", async (WorldLocator wl, ServerState s, CancellationToken ct) =>
+{
+    var w = await wl.Active(ct);
+    return w is null
+        ? Results.Json(new { self = true, machine = Environment.MachineName, version = s.Version, role = ServerRole.Name }, jsonOpts)
+        : Results.Json(new { self = false, machine = w.Machine, version = w.Version, role = w.Role, address = w.Address, port = w.Port, scheme = w.Scheme }, jsonOpts);
+});
+// Logs and replay tracks from World and Learning, kept on the Hub (Release B).
+app.MapGet("/api/ingest/{machine}", (string machine) => Results.Json(LogShipper.Have(machine)));
+app.MapPost("/api/ingest/{machine}/{kind}/{name}", (string machine, string kind, string name, long from, HttpContext ctx) =>
+    LogShipper.Ingest(machine, kind, name, from, ctx.Request.Body, ctx.RequestAborted));
+app.MapGet("/api/sync/network", () => File.Exists(Path.Combine(Paths.DataDir, "network.tsv.gz"))
+    ? Results.File(Path.Combine(Paths.DataDir, "network.tsv.gz"), "application/gzip") : Results.NotFound());
 app.MapGet("/api/map", (HttpContext ctx, TrafficEngine t, PerfMonitor pm) =>
 {
     var sw = System.Diagnostics.Stopwatch.StartNew();

@@ -63,6 +63,7 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
         // LAIA World (24 Dec): the Hub learns nothing itself and runs no scoreboard — it takes Learning's results; the
         // Learning PC learns whenever the Collector has a new day, and on request.
         if (ServerRole.IsHub) { await HubLoop(ct); return; }
+        if (ServerRole.IsWorld) { await WorldLoop(ct); return; }
         if (ServerRole.IsLearning) { await LearningLoop(ct); return; }
         _ = Task.Run(() => ModelPickupLoop(ct), ct);
         try { await Task.Delay(TimeSpan.FromMinutes(3), ct); } catch { return; }

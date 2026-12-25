@@ -12,16 +12,18 @@ namespace Laia.Server;
 /// </summary>
 public static class ServerRole
 {
-    public const string Full = "full", Hub = "hub", Learn = "learning";
+    public const string Full = "full", Hub = "hub", Learn = "learning", World = "world";
 
     public static string Name { get; private set; } = Default();
 
     public static bool IsHub => Name == Hub;
     public static bool IsLearning => Name == Learn;
     public static bool IsFull => Name == Full;
+    /// <summary>World (the NUC, Release B): the live sky pilots fly in; its data comes from the Hub.</summary>
+    public static bool IsWorld => Name == World;
 
     /// <summary>What it's called on the control page and in the log.</summary>
-    public static string Title => Name switch { Hub => "LAIA Hub", Learn => "LAIA Learning", _ => "LAIA Server" };
+    public static string Title => Name switch { Hub => "LAIA Hub", Learn => "LAIA Learning", World => "LAIA World", _ => "LAIA Server" };
 
     private static string Default() =>
         Environment.GetEnvironmentVariable("DOTNET_RUNNING_IN_CONTAINER") == "true" ? Hub : Full;
@@ -33,6 +35,6 @@ public static class ServerRole
         if (i >= 0 && i + 1 < args.Length) v = args[i + 1];
         v ??= Environment.GetEnvironmentVariable("LAIA_ROLE");
         v = (v ?? "").Trim().ToLowerInvariant();
-        if (v is Full or Hub or Learn) Name = v;
+        if (v is Full or Hub or Learn or World) Name = v;
     }
 }

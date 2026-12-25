@@ -29,6 +29,8 @@ public sealed class ServerState
     public string Version { get; } = typeof(ServerState).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
     /// <summary>The learning status line (set by LearningService at start).</summary>
     public static Func<string>? LearningStatus { get; set; }
+    /// <summary>The Hub's line about World (set at start on the Hub).</summary>
+    public static Func<string>? WorldLine { get; set; }
     public string SpeechStatus { get; set; } = "starting"; // starting | loading | ready | error
     public string? SpeechDetail { get; set; }
     public JsonElement? SpeechHealth { get; set; }
@@ -79,6 +81,7 @@ public sealed class ServerState
         update = HostUpdate.Summary(),
         // LAIA World: how this box stands with the other (the Hub with the Learning PC; Learning's own state).
         learning = ServerRole.IsFull ? null : new { link = LearningService.LinkStatus, status = LearningStatus?.Invoke() },
+        world = WorldLine?.Invoke(),
         machine = Environment.MachineName,
         uptimeSeconds = (int)(DateTime.UtcNow - StartedUtc).TotalSeconds,
         speech = new { status = SpeechStatus, detail = SpeechDetail, health = SpeechHealth },

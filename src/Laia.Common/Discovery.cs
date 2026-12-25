@@ -15,7 +15,7 @@ public static class LaiaPorts
 }
 
 /// <summary>A LAIA server found on the local network, or reached by its address (the cloud server).</summary>
-public sealed record ServerInfo(string Name, string Machine, string Address, int Port, string Version, string Scheme = "http")
+public sealed record ServerInfo(string Name, string Machine, string Address, int Port, string Version, string Scheme = "http", string Role = "")
 {
     public string BaseUrl => $"{Scheme}://{Address}:{Port}";
 }
@@ -60,7 +60,8 @@ public static class ServerChoice
             if (!r.TryGetProperty("app", out var app) || app.GetString() != "LAIA Server") return null;
             var machine = r.TryGetProperty("machine", out var m) ? m.GetString() ?? host : host;
             var version = r.TryGetProperty("version", out var v) ? v.GetString() ?? "" : "";
-            return new ServerInfo($"LAIA Server on {machine}", machine, host, port, version, scheme);
+            var role = r.TryGetProperty("role", out var ro) ? ro.GetString() ?? "" : "";
+            return new ServerInfo($"LAIA Server on {machine}", machine, host, port, version, scheme, role);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException) { return null; }
     }
@@ -118,7 +119,7 @@ public static class Discovery
                 // Prefer a real LAN address over loopback when the same machine answers twice.
                 if (results.TryGetValue(key, out var existing) && !IPAddress.IsLoopback(IPAddress.Parse(existing.Address)))
                     continue;
-                results[key] = new ServerInfo(reply.Name, reply.Machine, address, reply.Port, reply.Version);
+                results[key] = new ServerInfo(reply.Name, reply.Machine, address, reply.Port, reply.Version, "http", reply.Role ?? "");
             }
             catch (OperationCanceledException) { break; }
             catch (SocketException) { /* ICMP noise on Windows; keep listening */ }

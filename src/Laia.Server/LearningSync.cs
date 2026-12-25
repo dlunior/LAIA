@@ -149,6 +149,7 @@ public sealed partial class LearningService
         layouts = airports.All().Select(x => new { icao = x.icao, scanned = x.scanned }),
         learned = history.Files().Select(x => new { icao = x.icao, modified = x.modified }),
         files = SyncFiles.Select(n => Path.Combine(ModelDir, n)).Where(File.Exists).Select(f => new { name = Path.GetFileName(f), modified = File.GetLastWriteTimeUtc(f) }),
+        network = File.Exists(NetworkFile) ? File.GetLastWriteTimeUtc(NetworkFile) : (DateTime?)null,
     };
 
     /// <summary>One of the files in <see cref="SyncFiles"/>, or null.</summary>
@@ -181,7 +182,31 @@ public sealed partial class LearningService
     private sealed record IndexLayout(string Icao, DateTime Scanned);
     private sealed record IndexFile(string Icao, DateTime Modified);
     private sealed record IndexModel(string Name, DateTime Modified);
-    private sealed record SyncIndexDto(string Version, string Role, string Machine, List<IndexLayout> Layouts, List<IndexFile> Learned, List<IndexModel> Files);
+    private sealed record SyncIndexDto(string Version, string Role, string Machine, List<IndexLayout> Layouts, List<IndexFile> Learned, List<IndexModel> Files, DateTime? Network = null);
+
+    private static string NetworkFile => Path.Combine(Paths.DataDir, "network.tsv.gz");
+
+    /// <summary>World's whole-sky timetable kept the same as the Hub's: the newer one wins (the file keeps the source's
+    /// time, so it isn't sent back).</summary>
+    private async Task<string> SyncNetwork(HttpClient http, ServerInfo s, DateTime? theirs, CancellationToken ct)
+    {
+        var mine = File.Exists(NetworkFile) ? File.GetLastWriteTimeUtc(NetworkFile) : (DateTime?)null;
+        var net = services.GetRequiredService<NetworkStore>();
+        if (theirs is { } t && (mine is null || t > mine.Value.AddMinutes(1)))
+        {
+            await using var st = await http.GetStreamAsync($"{s.BaseUrl}/api/sync/network", ct);
+            var n = await net.AddAsync(st, ct);
+            if (n > 0 && File.Exists(NetworkFile)) File.SetLastWriteTimeUtc(NetworkFile, t);
+            return n > 0 ? $"; whole-sky timetable taken ({n:N0} flights a week)" : "";
+        }
+        if (mine is { } m && (theirs is null || m > theirs.Value.AddMinutes(1)))
+        {
+            using var content = new ByteArrayContent(await File.ReadAllBytesAsync(NetworkFile, ct));
+            using var resp = await http.PostAsync($"{s.BaseUrl}/api/network", content, ct);
+            return resp.IsSuccessStatusCode ? "; whole-sky timetable sent to it" : "";
+        }
+        return "";
+    }
 
     private (ServerInfo server, DateTime at)? _learningPc;
     private string _saidMismatch = "", _saidMissing = "";
@@ -225,13 +250,38 @@ public sealed partial class LearningService
     private async Task<SyncIndexDto?> FetchIndex(HttpClient http, ServerInfo s, CancellationToken ct) =>
         await http.GetFromJsonAsync<SyncIndexDto>($"{s.BaseUrl}/api/sync/index", WebJson, ct);
 
-    private async Task<bool> HubSync(CancellationToken ct)
+    private async Task<bool> HubSync(CancellationToken ct) => await SyncFrom(await FindLearning(ct, fresh: true), "Learning PC", ct);
+
+    /// <summary>
+    /// World (Release B, decided 25 Dec: "Learning → Hub → World"): everything from the Hub every 10 minutes — layouts,
+    /// airport profiles, models, the scoreboard's decisions and the whole-sky timetable — kept here, so World flies on if
+    /// the Hub restarts; the layouts and timetable pilots' sims sent World go up to the Hub. An airport World doesn't know
+    /// is asked of the Learning PC straight away (seconds); the Hub takes it from Learning within the hour.
+    /// </summary>
+    private async Task WorldLoop(CancellationToken ct)
     {
-        var s = await FindLearning(ct, fresh: true);
+        history.Remote = RemoteLearn;
+        Status = "takes airports, models and the timetable from the Hub";
+        LinkStatus = "looking for the Hub";
+        log.LogInformation("World: airports, models, the scoreboard and the whole-sky timetable come from the Hub (checked every 10 minutes); a new airport is asked of the Learning PC at once");
+        try { await Task.Delay(TimeSpan.FromSeconds(30), ct); } catch { return; }
+        while (!ct.IsCancellationRequested)
+        {
+            try { await SyncFrom(await LogShipper.FindHub(settings, ct), "Hub", ct); }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { LinkStatus = "Hub: not checked (" + ex.Message + ")"; log.LogInformation("World: Hub not checked this time ({msg})", ex.Message); }
+            try { await Task.Delay(TimeSpan.FromMinutes(10), ct); } catch { return; }
+        }
+    }
+
+    /// <summary>The files newer at the source taken (the Hub from Learning; World from the Hub), and what the source lacks
+    /// handed to it — only on the same version.</summary>
+    private async Task<bool> SyncFrom(ServerInfo? s, string label, CancellationToken ct)
+    {
+        var who = ServerRole.IsWorld ? "World" : "Hub";
         if (s is null)
         {
-            LinkStatus = "Learning PC not found on the network — using the airports and models here";
-            if (_saidMissing != DateTime.Now.ToString("yyyyMMdd")) { _saidMissing = DateTime.Now.ToString("yyyyMMdd"); log.LogInformation("Hub: no Learning PC found on the network; using the airports and models here (checked again every 10 minutes)"); }
+            LinkStatus = $"{label} not found on the network — using the airports and models here";
+            if (_saidMissing != DateTime.Now.ToString("yyyyMMdd")) { _saidMissing = DateTime.Now.ToString("yyyyMMdd"); log.LogInformation("{who}: no {label} found on the network; using the airports and models here (checked again every 10 minutes)", who, label); }
             return false;
         }
         using var http = NewHttp(TimeSpan.FromMinutes(5));
@@ -239,8 +289,8 @@ public sealed partial class LearningService
         if (ix is null) return false;
         if (ix.Version != MyVersion)
         {
-            LinkStatus = $"Learning PC {ix.Machine} is on {ix.Version}, this server on {MyVersion} — nothing taken until both are on the same version";
-            if (_saidMismatch != ix.Version) { _saidMismatch = ix.Version; log.LogInformation("Hub: Learning PC {m} is on {v}, this server on {me}: nothing taken from it until both are on the same version", ix.Machine, ix.Version, MyVersion); }
+            LinkStatus = $"{label} {ix.Machine} is on {ix.Version}, this server on {MyVersion} — nothing taken until both are on the same version";
+            if (_saidMismatch != ix.Version) { _saidMismatch = ix.Version; log.LogInformation("{who}: {label} {m} is on {v}, this server on {me}: nothing taken from it until both are on the same version", who, label, ix.Machine, ix.Version, MyVersion); }
             return false;
         }
         _saidMismatch = "";
@@ -301,7 +351,7 @@ public sealed partial class LearningService
                 "techniques.json" => TechniqueModel.Load(tmp) is not null,
                 _ => Parses(tmp),
             };
-            if (!reads) { File.Delete(tmp); log.LogInformation("Hub: {n} from the Learning PC didn't read; kept the one here", f.Name); continue; }
+            if (!reads) { File.Delete(tmp); log.LogInformation("{who}: {n} from the {label} didn't read; kept the one here", who, f.Name, label); continue; }
             File.Move(tmp, local, true);
             File.SetLastWriteTimeUtc(local, f.Modified);
             models.Add(f.Name);
@@ -314,12 +364,16 @@ public sealed partial class LearningService
         MissingLayouts = Hubs.Where(h => airports.Data(h) is null).ToList();
 
         var w = waiting.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        LinkStatus = $"in step with the Learning PC {ix.Machine} ({ix.Version}), checked {DateTime.Now:dd MMM HH:mm}" +
+        // 5. World: the whole-sky timetable, both ways — newer from the Hub, or the one a pilot's LAIA Sim sent here up to it.
+        var net = "";
+        if (ServerRole.IsWorld) net = await SyncNetwork(http, s, ix.Network, ct);
+
+        LinkStatus = $"in step with the {label} {ix.Machine} ({ix.Version}), checked {DateTime.Now:dd MMM HH:mm}" + net +
                      (w.Count > 0 ? $"; waiting until nobody is at {string.Join(", ", w)}" : "") + (held ? "; new models wait until nobody is flying" : "");
         if (sent + took + profiles + models.Count > 0 || w.Count > 0 || held)
-            log.LogInformation("Hub: from the Learning PC {m} ({v}): {p} airport profiles, {t} layouts{models}; {s} layouts sent to it{wait}{held}",
-                ix.Machine, ix.Version, profiles, took, models.Count > 0 ? ", " + string.Join(", ", models) : "", sent,
-                w.Count > 0 ? $"; {string.Join(", ", w)} taken once nobody is at or headed to them" : "", held ? "; new models taken once nobody is flying" : "");
+            log.LogInformation("{who}: from the {label} {m} ({v}): {p} airport profiles, {t} layouts{models}; {s} layouts sent to it{wait}{held}{net}",
+                who, label, ix.Machine, ix.Version, profiles, took, models.Count > 0 ? ", " + string.Join(", ", models) : "", sent,
+                w.Count > 0 ? $"; {string.Join(", ", w)} taken once nobody is at or headed to them" : "", held ? "; new models taken once nobody is flying" : "", net);
         return true;
     }
 
@@ -349,7 +403,7 @@ public sealed partial class LearningService
         if (s is null) return false;
         using var http = NewHttp(TimeSpan.FromSeconds(30));
         var ix = await FetchIndex(http, s, ct);
-        if (ix is null || ix.Version != MyVersion) { log.LogInformation("Hub: {icao} not asked of the Learning PC (it is on {v}, this server on {me})", a.Icao, ix?.Version ?? "?", MyVersion); return false; }
+        if (ix is null || ix.Version != MyVersion) { log.LogInformation("Learning request: {icao} not asked of the Learning PC (it is on {v}, this server on {me})", a.Icao, ix?.Version ?? "?", MyVersion); return false; }
         async Task<string> Ask(HttpMethod m)
         {
             using var req = new HttpRequestMessage(m, $"{s.BaseUrl}/api/learn/{a.Icao}");
@@ -363,7 +417,7 @@ public sealed partial class LearningService
             using (var r = await http.PostAsJsonAsync($"{s.BaseUrl}/api/airport", d, WebJson, ct)) r.EnsureSuccessStatusCode();
             state = await Ask(HttpMethod.Post);
         }
-        log.LogInformation("Hub: {icao} asked of the Learning PC {m} ({state})", a.Icao, s.Machine, state);
+        log.LogInformation("Learning request: {icao} asked of the Learning PC {m} ({state})", a.Icao, s.Machine, state);
         var until = DateTime.UtcNow.AddMinutes(4);
         while (state == "learning" && DateTime.UtcNow < until)
         {
@@ -372,10 +426,10 @@ public sealed partial class LearningService
         }
         if (state is "done" or "kept" && await FetchProfile(http, s, a.Icao, ct))
         {
-            log.LogInformation("Hub: {icao} learned on the Learning PC and taken{old}", a.Icao, state == "kept" ? " (its older profile: today's learning didn't finish there)" : "");
+            log.LogInformation("Learning request: {icao} learned on the Learning PC and taken{old}", a.Icao, state == "kept" ? " (its older profile: today's learning didn't finish there)" : "");
             return true;
         }
-        log.LogInformation("Hub: the Learning PC couldn't learn {icao} ({state})", a.Icao, state);
+        log.LogInformation("Learning request: the Learning PC couldn't learn {icao} ({state})", a.Icao, state);
         return false;
     }
 }

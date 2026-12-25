@@ -20,8 +20,8 @@ systemctl enable --now docker
 say "Setting up LAIA in /opt/laia"
 mkdir -p /opt/laia/data
 cat > /opt/laia/docker-compose.yml <<'EOF'
-# LAIA Hub/World on the NUC: the same image as the NAS (ghcr.io/dlunior/laia-server). Host network so LAIA Sim finds it
-# on the home network as "laia-nuc", and it finds the Learning PC by itself.
+# LAIA World on the NUC: the same image as the NAS (ghcr.io/dlunior/laia-server), run as World (LAIA_ROLE=world): the
+# live sky pilots fly in; the NAS is the Hub and its backup. Host network so the Hub and LAIA Sim find it as "laia-nuc".
 services:
   laia-server:
     image: ghcr.io/dlunior/laia-server:latest
@@ -33,6 +33,7 @@ services:
       - /opt/laia/data:/data
     environment:
       - TZ=America/New_York
+      - LAIA_ROLE=world
 EOF
 
 say "LAIA updates: nightly after 4:30 AM, and when the Hub's 'Update all now' asks (restarts only on a new version)"

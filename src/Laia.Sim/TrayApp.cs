@@ -193,10 +193,54 @@ internal sealed class TrayApp : ApplicationContext
             SetState(Light.Searching, $"Cloud LAIA Server ({address}) not reachable yet");
             return;
         }
-        _server = pick;
+        _hub = pick;
+        var world = await AskWorldAsync(pick);
+        _server = world ?? pick;
         _misses = 0;
-        Log.Write($"Using the cloud LAIA Server {pick.Machine} at {pick.BaseUrl} (v{pick.Version})");
+        _worldCheckedAt = DateTime.UtcNow;
+        Log.Write(world is null
+            ? $"Using LAIA World at {pick.Machine} ({pick.BaseUrl}, v{pick.Version})"
+            : $"LAIA World: {pick.Machine} says World is on {world.Machine} — flying with it at {world.BaseUrl} (v{world.Version})");
         await HeartbeatAsync();
+    }
+
+    // Release B (user, 25 Dec): one address — the Hub. It says where World runs (the NUC, or the Hub itself as its
+    // backup); LAIA Sim flies with that box, asks again every 15 s and follows it at once (decided: immediate handback).
+    private ServerInfo? _hub;
+    private DateTime _worldCheckedAt = DateTime.MinValue;
+
+    /// <summary>Where the Hub says World is; null for "the Hub itself" (or an older server without the question).</summary>
+    private static async Task<ServerInfo?> AskWorldAsync(ServerInfo hub)
+    {
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            using var resp = await http.GetAsync(hub.BaseUrl.TrimEnd('/') + "/api/world");
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = System.Text.Json.JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            var r = doc.RootElement;
+            if (r.TryGetProperty("self", out var self) && self.GetBoolean()) return null;
+            string S(string k) => r.TryGetProperty(k, out var v) ? v.ToString() : "";
+            var port = r.TryGetProperty("port", out var p) && p.TryGetInt32(out var pi) ? pi : LaiaPorts.Http;
+            var scheme = S("scheme").Length > 0 ? S("scheme") : "http";
+            return new ServerInfo($"LAIA World on {S("machine")}", S("machine"), S("address"), port, S("version"), scheme, S("role"));
+        }
+        catch { return null; }
+    }
+
+    /// <summary>Every 15 s: has World moved (the NUC down, or back)? Then fly with the box the Hub names now.</summary>
+    private async Task FollowWorldAsync()
+    {
+        if (_hub is null || _server is null || DateTime.UtcNow - _worldCheckedAt < TimeSpan.FromSeconds(15)) return;
+        _worldCheckedAt = DateTime.UtcNow;
+        var world = await AskWorldAsync(_hub);
+        var target = world ?? _hub;
+        if (string.Equals(target.BaseUrl, _server.BaseUrl, StringComparison.OrdinalIgnoreCase)) return;
+        Log.Write(world is null
+            ? $"LAIA World: World isn't answering — flying with the Hub {_hub.Machine} until it's back"
+            : $"LAIA World: World is on {world.Machine} again — flying with it");
+        _server = target;
+        _misses = 0;
     }
 
     private async Task HeartbeatAsync()
@@ -206,15 +250,22 @@ internal sealed class TrayApp : ApplicationContext
         var (ok, speech, detail) = await _link.StatusAsync(_server);
         if (!ok)
         {
+            // World stopped answering: ask the Hub again (it names itself while World is down).
             if (++_misses >= 2) { _server = null; await DiscoverAsync(); }
             return;
         }
+        await FollowWorldAsync();
+        if (_server is null) return;
         _misses = 0;
         if (speech != _lastSpeech) Log.Write($"Server speech status: {speech} {detail}");
         var wasReady = _lastSpeech == "ready";
         _lastSpeech = speech;
         switch (speech)
         {
+            case "off":
+                // LAIA World runs traffic only for now (no speech engine).
+                SetState(Light.Ready, $"Connected to LAIA World ({_server.Machine})");
+                break;
             case "ready":
                 SetState(Light.Ready, _settings.Ptt is null
                     ? $"Connected to {_server.Machine} - set a push-to-talk button"
@@ -243,7 +294,7 @@ internal sealed class TrayApp : ApplicationContext
         if (_busy) return;
         if (_server is null || _lastSpeech != "ready")
         {
-            _tray.ShowBalloonTip(3000, "LAIA", _server is null ? "Not connected to LAIA Server yet." : "The server is still warming up.", ToolTipIcon.Warning);
+            _tray.ShowBalloonTip(3000, "LAIA", _server is null ? "Not connected to LAIA World yet." : _lastSpeech == "off" ? "Voice ATC isn't part of LAIA World yet — traffic only for now." : "The server is still warming up.", ToolTipIcon.Warning);
             return;
         }
         try

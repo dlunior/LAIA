@@ -104,7 +104,7 @@ public sealed class WorldBoxes(ServerState state, Updater updater)
 
     private sealed record Box(string Title, string Machine, string Role, string Version, bool Up, bool Self, string Detail, string BaseUrl);
 
-    private static string Title(string role) => role switch { ServerRole.Hub => "Hub", ServerRole.Learn => "Learning", _ => "LAIA Server" };
+    private static string Title(string role) => role switch { ServerRole.Hub => "Hub", ServerRole.Learn => "Learning", ServerRole.World => "World", _ => "LAIA Server" };
 
     /// <summary>This box, the other Hubs on the network (the NAS and the NUC both run one until they're split) and the
     /// Learning PC, each asked for its status. Kept 15 seconds.</summary>
@@ -139,7 +139,7 @@ public sealed class WorldBoxes(ServerState state, Updater updater)
     }
 
     private static string Detail(string role, string? learning, string? update) =>
-        string.Join(" · ", new[] { role == ServerRole.Learn ? learning : learning is { Length: > 0 } ? "Learning PC: " + learning : null, update }.Where(x => !string.IsNullOrEmpty(x)));
+        string.Join(" · ", new[] { role == ServerRole.Learn ? learning : learning is { Length: > 0 } ? (role == ServerRole.World ? "Hub link: " : "Learning PC: ") + learning : null, update }.Where(x => !string.IsNullOrEmpty(x)));
 
     public async Task<object> Status(CancellationToken ct)
     {
@@ -168,6 +168,12 @@ public sealed class WorldBoxes(ServerState state, Updater updater)
             try
             {
                 using var resp = await http.PostAsync($"{b.BaseUrl}/api/update/self", null, ct);
+                // A box older than "Update all now" (0.1.384) doesn't know the question (user, 25 Dec: a JSON error showed).
+                if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    lines.Add($"{b.Title} ({b.Machine}): too old to update from here (version {b.Version}) — it updates itself overnight, or run its installer");
+                    continue;
+                }
                 using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
                 lines.Add($"{b.Title} ({b.Machine}): {(doc.RootElement.TryGetProperty("message", out var m) ? m.GetString() : $"answered {(int)resp.StatusCode}")}");
             }
