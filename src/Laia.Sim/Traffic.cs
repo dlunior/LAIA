@@ -317,6 +317,11 @@ internal sealed class TrafficRenderer : IAsyncDisposable
         public int Frames, Updates, LateSamples, Bunched;
         public double MaxFrameGap, OffsetAdjust, MaxSampleGap, Busy, MaxBusy;
         public double Since;
+        // Smoothness as drawn (user, 24 Dec: "for me, it's all aircraft" — the stutter he sees isn't in the server's logs
+        // or replays): every moving aircraft, frame to frame, how far it was drawn against its speed.
+        public int SmFrames, SmGround, SmHes, SmLurch, SmHesG, SmLurchG, SmAtSample;
+        public readonly List<double> SmGaps = new();
+        public readonly Dictionary<string, int> SmWho = new();
     }
 
     private sealed class Obj
@@ -332,6 +337,7 @@ internal sealed class TrafficRenderer : IAsyncDisposable
         public string Motion = "laia";
         public double GroundAlt = double.NaN, CgFt = double.NaN, SmoothGround = double.NaN, StaticPitch, RestPitch;
         public bool StaticLogged, RestMeasured, CreatedOnGround;
+        public double PrevLat = double.NaN, PrevLon, PrevRto = double.NaN, LastSmEvent = double.NaN;
         public double LastLights = -100, LastGear = -100, GearPos = -1, GearTime;
         public int SentLights = -1, SentGear = -1, RigLights = -1;
         public double LastRig = -100;
@@ -817,6 +823,14 @@ internal sealed class TrafficRenderer : IAsyncDisposable
                                   $"{_stats.Updates / (now - _stats.Since):0.0} updates/s (longest sample gap {_stats.MaxSampleGap * 1000:0} ms), " +
                                   $"{_stats.LateSamples} frames ran past the newest sample, {_stats.Bunched} bunched frames, clock eased {_stats.OffsetAdjust * 1000:0} ms, drawn {(RenderDelay + _lag):0.00} s behind, " +
                                   $"LAIA work {_stats.Busy * 1000 / Math.Max(1, _stats.Frames):0.0} ms per frame (max {_stats.MaxBusy * 1000:0} ms), ground requests open {_openGround}{(_openGround > count + 20 ? " — MORE THAN THE AIRCRAFT (a leak)" : "")}");
+                    if (count > 0 && _stats.SmFrames > 0)
+                    {
+                        var gaps = _stats.SmGaps.OrderBy(x => x).ToList();
+                        var every = gaps.Count >= 3 ? $"; the same aircraft's stutters come about every {gaps[gaps.Count / 2]:0.0} s (middle half {gaps[gaps.Count / 4]:0.0}–{gaps[gaps.Count * 3 / 4]:0.0} s)" : "";
+                        var who = _stats.SmWho.Count == 0 ? "" : " — most: " + string.Join(", ", _stats.SmWho.OrderByDescending(x => x.Value).Take(5).Select(x => $"{x.Key} {x.Value}"));
+                        Log.Write($"Traffic smoothness as drawn: {_stats.SmFrames} moving-aircraft frames checked ({_stats.SmGround} on the ground); {_stats.SmHes} hesitations and {_stats.SmLurch} lurches (on the ground {_stats.SmHesG} and {_stats.SmLurchG}); {_stats.SmAtSample} of them on the frame a new update was reached{every}{who}");
+                    }
+                    _stats.SmFrames = 0; _stats.SmGround = 0; _stats.SmHes = 0; _stats.SmLurch = 0; _stats.SmHesG = 0; _stats.SmLurchG = 0; _stats.SmAtSample = 0; _stats.SmGaps.Clear(); _stats.SmWho.Clear();
                     _stats.Frames = 0; _stats.Updates = 0; _stats.LateSamples = 0; _stats.Bunched = 0; _stats.Busy = 0; _stats.MaxBusy = 0; _stats.MaxFrameGap = 0; _stats.MaxSampleGap = 0; _stats.OffsetAdjust = 0;
                     _stats.Since = now;
                 }
@@ -846,6 +860,13 @@ internal sealed class TrafficRenderer : IAsyncDisposable
         catch (OperationCanceledException) { }
     }
 
+    /// <summary>Metres between two nearby points (flat earth — fine for one frame's movement).</summary>
+    private static double DistM(double la1, double lo1, double la2, double lo2)
+    {
+        var dy = (la2 - la1) * 111120.0; var dx = (lo2 - lo1) * 111120.0 * Math.Cos(la1 * Math.PI / 180);
+        return Math.Sqrt(dx * dx + dy * dy);
+    }
+
     private async Task MoveAll(List<Obj> objs, double now, double rt, double frameDt, byte[] buf, byte[] gear)
     {
                 foreach (var o in objs)
@@ -870,10 +891,34 @@ internal sealed class TrafficRenderer : IAsyncDisposable
                     var wantExtra = o.Latest.OnGround ? GroundExtra : 0;
                     o.Extra = wantExtra > o.Extra ? Math.Min(wantExtra, o.Extra + frameDt * 0.1) : Math.Max(wantExtra, o.Extra - frameDt * 0.1);
                     var rto = rt - o.Extra;
+                    bool reachedSample;
                     lock (_gate)
                     {
                         if (rto > o.Samples[^1].t) _stats.LateSamples++;
                         p = Sample(o, rto);
+                        reachedSample = !double.IsNaN(o.PrevRto) && o.Samples.Any(x => x.t > o.PrevRto && x.t <= rto);
+                    }
+                    // Smoothness as drawn: the distance moved this frame against its speed (5 kt or more). Under half of it
+                    // is a hesitation, over 1.6 times a lurch; when the same aircraft stutters again, how long after.
+                    {
+                        var (gsNow, _) = Speeds(o, rto);
+                        if (!double.IsNaN(o.PrevLat) && gsNow >= 5 && frameDt > 0)
+                        {
+                            var moved = DistM(o.PrevLat, o.PrevLon, p.lat, p.lon);
+                            var expect = gsNow * 0.5144 * frameDt;
+                            _stats.SmFrames++; if (p.ground) _stats.SmGround++;
+                            var ratio = moved / Math.Max(0.01, expect);
+                            if (ratio < 0.5 || ratio > 1.6)
+                            {
+                                if (ratio < 0.5) { _stats.SmHes++; if (p.ground) _stats.SmHesG++; } else { _stats.SmLurch++; if (p.ground) _stats.SmLurchG++; }
+                                if (reachedSample) _stats.SmAtSample++;
+                                if (!double.IsNaN(o.LastSmEvent) && now - o.LastSmEvent > 0.05 && now - o.LastSmEvent < 30) _stats.SmGaps.Add(now - o.LastSmEvent);
+                                o.LastSmEvent = now;
+                                var cs = o.Latest.Callsign;
+                                _stats.SmWho[cs] = _stats.SmWho.GetValueOrDefault(cs) + 1;
+                            }
+                        }
+                        o.PrevLat = p.lat; o.PrevLon = p.lon; o.PrevRto = rto;
                     }
 
                     // Near the ground, height comes from the sim's own terrain under the aircraft, so the
