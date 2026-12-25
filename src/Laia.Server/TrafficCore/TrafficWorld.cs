@@ -8703,7 +8703,7 @@ public sealed partial class TrafficWorld
             // (The real floor above 10,000 ft only for now: below it, applied too, the CI rushes broke two off — the delay it
             // can no longer take by speed there isn't yet taken by vectors far enough out.)
             var realFloor = high && f.Rwy is { } rf && RealIasBand(rf, d) is { } rb ? Math.Min(rb.p10, unslowed) : 0;
-            t = high ? Math.Max(Math.Max(tp ? 200 : 250, realFloor), t - dv) : Math.Max(Math.Max(tp ? 180 : 210, realFloor), Math.Min(t, (Atc is null ? 250 : t) - dv));
+            t = high ? Math.Max(Math.Max(tp ? 200 : f.AltFt < 28000 ? 250 : 240, realFloor), t - dv) : Math.Max(Math.Max(tp ? 180 : 210, realFloor), Math.Min(t, (Atc is null ? 250 : t) - dv));
         }
         if (f.P.Family == "turboprop" && d <= 20) t = Math.Min(t, d > 5 ? 170 : f.P.Vapp);
         if (d < 12) t = Math.Min(t, f.P.Vapp + 10 * Math.Max(0, d - 3));
