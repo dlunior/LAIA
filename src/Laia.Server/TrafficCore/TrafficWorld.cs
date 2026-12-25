@@ -2171,7 +2171,7 @@ public sealed partial class TrafficWorld
             // best way in 31% inside the real lanes, and flew over LaGuardia at 8,000 ft and through its arrivals): under
             // half inside, or crossing another airport's floor, it starts on its real way in at the same distance instead,
             // when that one is better; else it flies the way it has, its descent kept above the other airport's floor.
-            if (!f.Test && ((!double.IsNaN(f.ConeInside) && f.ConeInside < 0.5) || AreaConflict(f) is not null))
+            if (false && !f.Test && ((!double.IsNaN(f.ConeInside) && f.ConeInside < 0.5) || AreaConflict(f) is not null))
             {
                 var why0 = AreaConflict(f) is { } ac ? $"its way in from where it is would cross {ac}" : $"its best way in from where it is is only {f.ConeInside:0%} inside where real arrivals fly";
                 Flights.Remove(f);
@@ -10934,7 +10934,7 @@ public sealed partial class TrafficWorld
                     // 24 departures lined up with no arrival due and sat a median 47 s): onto the centreline and straight into
                     // the roll. Line up and wait only for a reason — wake or spacing behind the departure ahead, a landing still
                     // on the runway, crossing traffic, an arrival, its departure route.
-                    if (!RunwayOnly && !f.Test && TakeoffAllowed(f) && !CrossersWaiting(f.Rwy!.Runway).Any(c => CrossingBlock(c.st, c.f) is null))
+                    if (false && !RunwayOnly && !f.Test && TakeoffAllowed(f) && !CrossersWaiting(f.Rwy!.Runway).Any(c => CrossingBlock(c.st, c.f) is null))
                     {
                         _rollingTakeoffs++;
                         StartTakeoff(f);
