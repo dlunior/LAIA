@@ -1067,17 +1067,17 @@ public sealed partial class TrafficWorld
     /// them is given that much more room.</summary>
     private double _userSlowSlack;
 
-    private string? _stKey, _stText, _stFor, _pendKey; private double _pendSince;
+    private string? _stKey, _stText, _stFor, _stPendKey; private double _stPendSince;
     private string SteadyAdvice(string key, string text, string ahead)
     {
         static double? Num(string k) => k.StartsWith("k:") ? double.Parse(k[2..], System.Globalization.CultureInfo.InvariantCulture)
             : k.StartsWith("m:") ? double.Parse(k[2..], System.Globalization.CultureInfo.InvariantCulture) * 500 : null;   // Mach .02 ≈ 10 "kt"
-        if (_stKey is null || _stFor != ahead) { _stKey = key; _stText = text; _stFor = ahead; _pendKey = null; return text; }
-        if (key == _stKey) { _stText = text; _pendKey = null; return text; }
-        if (Num(key) is { } a && Num(_stKey) is { } b && Math.Abs(a - b) < 10) { _pendKey = null; return _stText!; }
-        if (_pendKey != key) { _pendKey = key; _pendSince = Time; return _stText!; }
-        if (Time - _pendSince < 30) return _stText!;
-        _stKey = key; _stText = text; _pendKey = null;
+        if (_stKey is null || _stFor != ahead) { _stKey = key; _stText = text; _stFor = ahead; _stPendKey = null; return text; }
+        if (key == _stKey) { _stText = text; _stPendKey = null; return text; }
+        if (Num(key) is { } a && Num(_stKey) is { } b && Math.Abs(a - b) < 10) { _stPendKey = null; return _stText!; }
+        if (_stPendKey != key) { _stPendKey = key; _stPendSince = Time; return _stText!; }
+        if (Time - _stPendSince < 30) return _stText!;
+        _stKey = key; _stText = text; _stPendKey = null;
         return text;
     }
     private static double StdSpeedAtOrBelow(double kt) => new double[] { 300, 280, 250, 230, 210, 190, 180, 170 }.FirstOrDefault(x => x <= kt + 0.5, 170);
