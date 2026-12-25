@@ -9954,9 +9954,9 @@ public sealed partial class TrafficWorld
             }
             // Behind you on paper but landing first (user, 24 Dec, KFLL: JBU579 was "behind you" — the 20 nm freeze kept it
             // so — while it flew in 1.5 minutes ahead of him, and he was told "Number 1, nobody ahead" until he landed):
-            // established on its final, or more than 3 flying nm closer to the runway inside 15 nm, it can no longer be
-            // kept behind — it's put ahead of you, and you're told to follow it.
-            if (behind && (oFinal || (d < du - 3 && d < 15)))
+            // more than 3 flying nm closer to the runway than you, on its final or inside 15 nm, it can no longer be kept
+            // behind — it's put ahead of you, and you're told to follow it.
+            if (behind && d < du - 3 && (oFinal || d < 15))
             {
                 o.UserSwapSince = double.NaN; o.UserPlainSince = double.NaN; o.UserSwaps++;
                 o.BehindUser = false; o.BehindUserReleased = Time; o.OrderKey = Math.Min(o.EtaNominal, me.OrderKey - 0.5);
