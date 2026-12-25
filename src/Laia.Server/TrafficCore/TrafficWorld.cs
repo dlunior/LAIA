@@ -8700,7 +8700,9 @@ public sealed partial class TrafficWorld
             // nor than the slowest real arrivals here (their 10th percentile, where ADS-B has them): any delay left over is
             // taken by a longer way in, vectors or a hold, not by flying slower.
             var unslowed = t;
-            var realFloor = f.Rwy is { } rf && RealIasBand(rf, d) is { } rb ? Math.Min(rb.p10, unslowed) : 0;
+            // (The real floor above 10,000 ft only for now: below it, applied too, the CI rushes broke two off — the delay it
+            // can no longer take by speed there isn't yet taken by vectors far enough out.)
+            var realFloor = high && f.Rwy is { } rf && RealIasBand(rf, d) is { } rb ? Math.Min(rb.p10, unslowed) : 0;
             t = high ? Math.Max(Math.Max(tp ? 200 : 250, realFloor), t - dv) : Math.Max(Math.Max(tp ? 180 : 210, realFloor), Math.Min(t, (Atc is null ? 250 : t) - dv));
         }
         if (f.P.Family == "turboprop" && d <= 20) t = Math.Min(t, d > 5 ? 170 : f.P.Vapp);
