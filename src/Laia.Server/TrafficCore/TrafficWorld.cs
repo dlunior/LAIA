@@ -125,7 +125,7 @@ public sealed class Flight
     /// <summary>Waiting for the user on the taxiways (13 Dec), and whether that was logged.</summary>
     public bool HeadOnHold, HeadOnLogged;
     /// <summary>When it started holding for the user (NaN: not holding), and when it last went first after both had waited.</summary>
-    public double HeadOnSince = double.NaN, GoFirstAt = -1e9;
+    public double HeadOnSince = double.NaN, UserGoFirstAt = -1e9;
     /// <summary>Why it waits at a hold line to cross (for the logs and tests).</summary>
     public string CrossWhy = "";
     public object? InterceptCheckedPath; public double InterceptReplanAt = double.NegativeInfinity;
@@ -11173,10 +11173,10 @@ public sealed partial class TrafficWorld
         // Both waiting for each other (user, 24 Dec, CYUL: TSC45 held for him while he was told to give way to it, ~2 minutes
         // until he removed it): after 30 s with the user stopped too, it goes round another way if it can, else it goes
         // first (the user is told to give way), and doesn't hold for the user again for 2 minutes.
-        if (Time - f.GoFirstAt < 120) { f.HeadOnSince = double.NaN; return false; }
+        if (Time - f.UserGoFirstAt < 120) { f.HeadOnSince = double.NaN; return false; }
         if (wasHolding && !double.IsNaN(f.HeadOnSince) && Time - f.HeadOnSince > 30 && UserGs < 1)
         {
-            f.HeadOnSince = double.NaN; f.GoFirstAt = Time; f.HeadOnLogged = false;
+            f.HeadOnSince = double.NaN; f.UserGoFirstAt = Time; f.HeadOnLogged = false;
             if (Time - f.RerouteTime > 30) { f.RerouteTime = Time; if (Reroute(f, u, "your aircraft (both waiting)")) { Log($"{f.Callsign}: you and it both waited 30 s — it goes round another way"); return false; } }
             Log($"{f.Callsign}: you and it both waited 30 s — it goes first");
             return false;
