@@ -89,13 +89,13 @@ jobs:
 
           - **LAIA-Sim-Setup.exe** - run on the flight simulator PC.
           - **LAIA-Learning-Setup.exe** - LAIA World: run on the Learning PC (the one with the graphics card). Replaces the old LAIA Server there and keeps its data.
-          - **LAIA-Server-Setup.exe** - the old all-in-one server (being retired).
-          - The Hub (NAS, later the NUC) runs the image ghcr.io/dlunior/laia-server.
+          - The Hub and World (the NAS and the NUC) run the image ghcr.io/dlunior/laia-server.
+          - The old all-in-one LAIA Server Setup is retired (still built and tested here, not published).
 
           Build step 1: voice round trip. Hold push-to-talk in the sim, call ATC, hear the reply.
           Passed the automated end-to-end test (install, discovery, speech round trip, uninstall).
           "@
-          gh release create "v$env:VERSION" out/dist/LAIA-Server-Setup.exe out/dist/LAIA-Sim-Setup.exe out/dist/LAIA-Learning-Setup.exe `
+          gh release create "v$env:VERSION" out/dist/LAIA-Sim-Setup.exe out/dist/LAIA-Learning-Setup.exe `
             --title "LAIA $env:VERSION" --notes $notes --prerelease --target $env:GITHUB_SHA
 
       - name: Share screenshots and logs on the ci-screenshots branch

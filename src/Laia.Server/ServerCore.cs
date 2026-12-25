@@ -76,6 +76,7 @@ public sealed class ServerState
         app = "LAIA Server",
         version = Version,
         role = ServerRole.Name,
+        update = HostUpdate.Summary(),
         // LAIA World: how this box stands with the other (the Hub with the Learning PC; Learning's own state).
         learning = ServerRole.IsFull ? null : new { link = LearningService.LinkStatus, status = LearningStatus?.Invoke() },
         machine = Environment.MachineName,

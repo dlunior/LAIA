@@ -52,7 +52,13 @@
   <div><h1 id="title">LAIA Server</h1><div class="sub" id="machine">Connecting…</div><div class="sub" id="learnline"></div></div>
 </header>
 <main>
-  <section class="card">
+  <section class="card wide" id="worldCard" hidden>
+    <h2>LAIA World</h2>
+    <table id="boxes" style="width:100%;border-collapse:collapse;font-size:14px"><tr><td class="muted">Looking for the other boxes…</td></tr></table>
+    <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button id="updAll" class="ghost" title="Updates the Hub(s) and the Learning PC to the newest LAIA release">Update all now</button><span class="muted" id="latest"></span></div>
+    <div class="muted" id="updMsg" style="margin-top:8px;white-space:pre-line"></div>
+  </section>
+  <section class="card" id="speechCard">
     <h2>Speech engine</h2>
     <div class="big"><span class="dot" id="sdot"></span><span id="stext">Checking…</span></div>
     <div class="muted" id="sdetail"></div>
@@ -77,7 +83,7 @@
       <span class="muted" id="gArrWhy"></span>
     </div>
   </section>
-  <section class="card">
+  <section class="card" id="voiceCard">
     <h2>Test the controller voice</h2>
     <form id="say"><input id="sayText" value="Delta twelve thirty-four, LaGuardia Ground, runway one three, taxi via Bravo, hold short of runway four." aria-label="Text to speak"><button id="sayBtn">Speak</button></form>
     <div class="muted" id="sayMsg" style="margin-top:8px"></div>
@@ -97,13 +103,23 @@
     <div class="muted" id="tMsg" style="margin-top:8px"></div>
     <dl id="tList"></dl>
   </section>
-  <section class="card wide">
+  <section class="card wide" id="radioCard">
     <h2>Radio log</h2>
     <div class="log" id="log"><div class="empty">Nothing yet. Hold your push-to-talk button in the sim and call the controller.</div></div>
   </section>
 </main>
 <script>
 const $=id=>document.getElementById(id);
+let boxesStarted=false;
+async function boxes(){
+  try{
+    const b=await (await fetch("/api/boxes")).json();
+    const rows=b.boxes.map(x=>`<tr style="border-top:1px solid var(--line)"><td style="padding:6px 8px 6px 0"><b>${esc(x.title)}</b><div class="muted">${esc(x.machine)}${x.self?" (this page)":""}</div></td><td style="padding:6px 8px">${x.up?`version ${esc(x.version)}${b.latest&&x.version!==b.latest?' <span style="color:var(--warn)">(behind)</span>':""}`:'<span style="color:var(--bad)">not answering</span>'}</td><td style="padding:6px 0" class="muted">${esc(x.detail||"")}</td></tr>`);
+    $("boxes").innerHTML=rows.join("")||'<tr><td class="muted">No boxes found.</td></tr>';
+    $("latest").textContent=b.latest?`Newest release: ${b.latest}`:"";
+  }catch{}
+}
+$("updAll")?.addEventListener("click",async()=>{if(!confirm("Update every LAIA box to the newest release now? Each restarts for a minute when it updates; traffic stops briefly."))return;$("updMsg").textContent="Asking each box…";try{const r=await (await fetch("/api/update/all",{method:"POST"})).json();$("updMsg").textContent=r.lines.join("\n");setTimeout(boxes,3000);}catch(e){$("updMsg").textContent="Failed: "+e;}});
 function esc(s){return (s||"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 function dur(s){if(s<60)return s+"s";if(s<3600)return Math.floor(s/60)+" min";return Math.floor(s/3600)+" h "+Math.floor(s%3600/60)+" min"}
 async function poll(){
@@ -111,6 +127,10 @@ async function poll(){
     const r=await fetch("/api/status");const s=await r.json();
     $("machine").textContent=`${s.machine} · version ${s.version} · up ${dur(s.uptimeSeconds)}`;
     const title={hub:"LAIA Hub",learning:"LAIA Learning"}[s.role]||"LAIA Server";$("title").textContent=title;document.title=title;
+    // LAIA World (25 Dec): no speech engine on the Hub or the Learning PC — its cards are hidden there; the Hub shows
+    // the three boxes and "Update all now".
+    for(const id of ["speechCard","voiceCard","radioCard"])$(id).hidden=s.role&&s.role!=="full";
+    $("worldCard").hidden=s.role!=="hub";if(s.role==="hub"&&!boxesStarted){boxesStarted=true;boxes();setInterval(boxes,20000);}
     $("learnline").textContent=!s.learning?"":s.role==="learning"?"Learning: "+(s.learning.status||""):"Learning PC: "+(s.learning.link||"");
     const st=s.speech.status;const map={ready:["ok","Ready"],loading:["warn","Warming up"],starting:["warn","Starting"],error:["bad","Problem"],off:["","Off"]};
     const [cls,label]=map[st]||["","Unknown"];$("sdot").className="dot "+cls;$("stext").textContent=label;

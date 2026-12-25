@@ -35,19 +35,20 @@ services:
       - TZ=America/New_York
 EOF
 
-say "Nightly update at 4:30 AM (restarts LAIA only when there is a new version)"
+say "LAIA updates: nightly after 4:30 AM, and when the Hub's 'Update all now' asks (restarts only on a new version)"
+# LAIA writes its update helper into its data folder at every start; this runs it every 5 minutes.
+rm -f /etc/cron.d/laia-update
+echo "*/5 * * * * root [ -f /opt/laia/data/laia-host-update.sh ] && bash /opt/laia/data/laia-host-update.sh" > /etc/cron.d/laia-host-update
+chmod 644 /etc/cron.d/laia-host-update
+# By hand: sudo /opt/laia/update.sh updates at once.
 cat > /opt/laia/update.sh <<'EOF'
 #!/usr/bin/env bash
-# Pulls the newest LAIA image; "up -d" recreates the server only if the image changed (no restart otherwise).
 cd /opt/laia
-echo "---- $(date)"
 docker compose pull -q
 docker compose up -d
 docker image prune -f >/dev/null
 EOF
 chmod +x /opt/laia/update.sh
-echo "30 4 * * * root /opt/laia/update.sh >> /var/log/laia-update.log 2>&1" > /etc/cron.d/laia-update
-chmod 644 /etc/cron.d/laia-update
 
 say "Ubuntu's own security updates: automatic, restarting at 3:45 AM when one needs it"
 apt-get install -y unattended-upgrades >/dev/null

@@ -32,6 +32,7 @@ builder.Services.AddSingleton<RunwayDb>();
 builder.Services.AddHostedService<RunwayUpdater>();
 builder.Services.AddSingleton<AirportStore>();
 builder.Services.AddSingleton<Updater>();
+builder.Services.AddSingleton<WorldBoxes>();
 builder.Services.AddSingleton<ScheduleStore>();
 builder.Services.AddSingleton<WorldAirports>();
 builder.Services.AddSingleton<NetworkStore>();
@@ -64,6 +65,7 @@ builder.Services.AddHttpClient("speech", c =>
 });
 
 var app = builder.Build();
+HostUpdate.WriteScript(app.Services.GetRequiredService<ILogger<Updater>>());
 var jsonOpts = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 
 static byte[] Resource(string name)
@@ -95,9 +97,15 @@ app.MapGet("/api/update", async (Updater u, ServerState s) =>
 });
 app.MapPost("/api/update/server", async (Updater u) =>
 {
+    // LAIA World: servers are updated by the admin ("Update all now" on the Hub), not from a pilot's LAIA Sim.
+    if (!ServerRole.IsFull) return Results.Json(new { ok = false, message = "LAIA World's servers are updated from the Hub's control page (Update all now), and every night." }, jsonOpts);
     var (ok, message) = await u.UpdateAsync();
     return Results.Json(new { ok, message }, jsonOpts);
 });
+// LAIA World (25 Dec): this box updates itself (asked by the Hub's "Update all now"); the boxes and "Update all now".
+app.MapPost("/api/update/self", async (Updater u) => { var (ok, message) = await WorldBoxes.SelfUpdate(u); return Results.Json(new { ok, message }, jsonOpts); });
+app.MapGet("/api/boxes", async (WorldBoxes w, CancellationToken ct) => Results.Json(await w.Status(ct), jsonOpts));
+app.MapPost("/api/update/all", async (WorldBoxes w, CancellationToken ct) => Results.Json(new { lines = await w.UpdateAll(ct) }, jsonOpts));
 // Logs, so LAIA Sim can keep a copy on the sim PC.
 app.MapGet("/api/logs/{name}", (string name) =>
 {

@@ -852,7 +852,9 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 }
                 var results = new List<string>();
                 var keeps = 0;
-                var max = Math.Clamp(Environment.ProcessorCount, 2, 6);
+                // Up to 16 copies (25 Dec: the NUC passed all 6 the old cap allowed, so its real limit didn't show); it stops
+                // at the first that doesn't keep the budget.
+                var max = Math.Clamp(Environment.ProcessorCount * 2, 2, 16);
                 for (var n = 1; n <= max; n++)
                 {
                     SpeedTestStatus = $"{w.Apt.Icao}: filling airport copy {n} of up to {max}…";

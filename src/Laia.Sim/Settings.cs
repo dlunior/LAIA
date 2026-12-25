@@ -33,7 +33,8 @@ public sealed class SimSettings
     public string ServerMode { get; set; } = Laia.Common.ServerChoice.Local;
     /// <summary>Where the cloud server is: a name, name:port or http(s) address.</summary>
     public string CloudAddress { get; set; } = Laia.Common.ServerChoice.DefaultCloudAddress;
-    public bool UseCloud => ServerMode == Laia.Common.ServerChoice.Cloud;
+    /// <summary>LAIA World only (user, 24 Dec: "Drop [Local], just LAIA World"): always the address below.</summary>
+    public bool UseCloud => true;
     public bool ShowTranscript { get; set; } = true;
     public bool FirstRunDone { get; set; }
     public string? MicDeviceId { get; set; }

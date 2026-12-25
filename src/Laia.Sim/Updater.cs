@@ -31,16 +31,17 @@ internal sealed class Updater
 
     public string? Latest => _latest?.Version;
     public bool SimUpdate => _latest?.SimUrl is not null && Updates.IsNewer(_latest.Version, Current);
-    public bool ServerUpdate => !IsCloud() && _latest?.ServerUrl is not null && _serverVersion is not null && Updates.IsNewer(_latest.Version, _serverVersion);
+    /// <summary>Never: LAIA World's servers are updated by the admin and every night, not from a pilot's LAIA Sim (user, 25 Dec).</summary>
+    public bool ServerUpdate => false;
     /// <summary>The cloud server is behind: it catches up by itself overnight (user, 14 Dec: the menu said "Update the ATC PC").</summary>
     public bool CloudBehind => IsCloud() && _latest is not null && _serverVersion is not null && Updates.IsNewer(_latest.Version, _serverVersion);
     public bool Available => SimUpdate || ServerUpdate;
 
     public string MenuText =>
         SimUpdate && ServerUpdate ? $"Update LAIA to {_latest!.Version} (both PCs)"
-        : SimUpdate ? $"Update LAIA Sim to {_latest!.Version}{(CloudBehind ? " (the NAS updates itself tonight)" : "")}"
+        : SimUpdate ? $"Update LAIA Sim to {_latest!.Version}"
         : ServerUpdate ? $"Update the ATC PC to {_latest!.Version}"
-        : CloudBehind ? $"LAIA Sim is up to date — the NAS updates itself tonight ({_serverVersion} → {_latest!.Version})"
+        : CloudBehind ? $"LAIA Sim is up to date — LAIA World's server updates tonight ({_serverVersion} → {_latest!.Version})"
         : "LAIA is up to date";
 
     /// <summary>Called every few seconds by the tray heartbeat; does real work only now and then.</summary>
@@ -132,8 +133,8 @@ internal sealed class Updater
                 try { Process.Start(new ProcessStartInfo("https://github.com/dlunior/LAIA/releases") { UseShellExecute = true }); } catch { }
             }
         }
-        else if (CloudBehind) Notify?.Invoke("LAIA", $"LAIA Sim is up to date ({_latest.Version}). The cloud server on the NAS is on {_serverVersion} and updates itself tonight.");
-        else if (!ServerUpdate) Notify?.Invoke("LAIA", IsCloud() ? $"LAIA Sim and the cloud server are up to date ({_latest.Version})." : $"Both PCs are up to date ({_latest.Version}).");
+        else if (CloudBehind) Notify?.Invoke("LAIA", $"LAIA Sim is up to date ({_latest.Version}). LAIA World's server is on {_serverVersion} and updates tonight.");
+        else Notify?.Invoke("LAIA", $"LAIA Sim and LAIA World are up to date ({_latest.Version}).");
     }
 
     /// <summary>

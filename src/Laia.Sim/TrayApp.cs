@@ -63,8 +63,8 @@ internal sealed class TrayApp : ApplicationContext
         _speakItem = new ToolStripMenuItem("Speak traffic notices", null, (_, _) => { _settings.SpeakNotices = !_settings.SpeakNotices; _speakItem.Checked = _settings.SpeakNotices; _settings.Save(); }) { Checked = _settings.SpeakNotices };
         menu.Items.Add(_noticesItem);
         menu.Items.Add(_speakItem);
-        menu.Items.Add(new ToolStripMenuItem("Open ATC control page", null, (_, _) => OpenControlPage()));
-        menu.Items.Add(new ToolStripMenuItem("Restart LAIA Server", null, async (_, _) => await RestartServerAsync()));
+        // LAIA World (25 Dec): pilots get the live map; restarting and updating the servers is the admin's, on the Hub's control page.
+        menu.Items.Add(new ToolStripMenuItem("Open the live map", null, (_, _) => OpenControlPage()));
         menu.Items.Add(_updateItem);
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(new ToolStripMenuItem("Exit LAIA Sim", null, (_, _) => ExitThread()));
@@ -130,7 +130,7 @@ internal sealed class TrayApp : ApplicationContext
             RefreshUpdateItem();
             if (!_updates.Available) { _tray.ShowBalloonTip(4000, "LAIA", $"LAIA is up to date ({Updater.Current}).", ToolTipIcon.Info); return; }
         }
-        var answer = MessageBox.Show($"{_updates.MenuText}?\n\nThe ATC PC updates itself and restarts (a few minutes). LAIA Sim closes while its installer runs.",
+        var answer = MessageBox.Show($"{_updates.MenuText}?\n\nLAIA Sim closes while its installer runs and starts again when it's done.",
             "LAIA update", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
         if (answer == DialogResult.OK) await _updates.RunAsync();
     }
@@ -143,7 +143,7 @@ internal sealed class TrayApp : ApplicationContext
         _searching = true;
         try
         {
-            if (_settings.UseCloud) { await ConnectCloudAsync(); return; }
+            await ConnectCloudAsync(); return;
             SetState(Light.Searching, "Looking for LAIA Server on your network…");
             // Local means the ATC PC: the cloud server on the NAS answers on the network too, so leave it out here.
             var cloudHost = ServerChoice.HostOf(_settings.CloudAddress);
@@ -427,7 +427,7 @@ internal sealed class TrayApp : ApplicationContext
     private void OpenControlPage()
     {
         if (_server is null) { _tray.ShowBalloonTip(3000, "LAIA", "Not connected to LAIA Server yet.", ToolTipIcon.Info); return; }
-        try { Process.Start(new ProcessStartInfo(_server.BaseUrl) { UseShellExecute = true }); } catch { }
+        try { Process.Start(new ProcessStartInfo(_server.BaseUrl.TrimEnd('/') + "/map") { UseShellExecute = true }); } catch { }
     }
 
     private void SetState(Light light, string text)
