@@ -909,7 +909,7 @@ public sealed partial class TrafficWorld
         // Enough already (or more than enough: the traffic behind adjusts, not the user): no speed. Too close: the
         // smallest change beyond 20 nm that makes it, and only when it's 10 kt or more — as a Mach number at cruise (above
         // about FL280), with the speed to fly in the descent after it.
-        string? advice = null;
+        string? advice = null; string? advKey = null; _userSlowSlack = 0;
         var toGoNm = me.ThrS / Geo2.MPerNm;
         // Before the arrival — beyond 150 flying miles, above FL240 and not yet descending — the landing order is only
         // shown, not flown (user, 25 Nov: "separation should be between me and the aircraft around me before my sequence
@@ -950,7 +950,7 @@ public sealed partial class TrafficWorld
             var err = need - gapNow;          // > 0: too close by that many seconds
             var aheadNm = (ahead.Pos - u).Length / Geo2.MPerNm;
             if (err <= 15)
-                advice = $"your spacing behind {ahead.Callsign} is good — about {Math.Round(gapNow / 60 * 2) / 2:0.#} min behind it at the runway at the published speeds ({need / 60:0.#} needed); keep your speed";
+                { advKey = "good"; advice = $"your spacing behind {ahead.Callsign} is good — about {Math.Round(gapNow / 60 * 2) / 2:0.#} min behind it at the runway at the published speeds ({need / 60:0.#} needed); keep your speed"; }
             else if (UserAltFt >= 28000 && toGoNm > 25)
             {
                 // At cruise, as a Mach number (found by halving the scale on their speed beyond 20 nm that loses err
@@ -965,10 +965,11 @@ public sealed partial class TrafficWorld
                 var a = 38.967854 * Math.Sqrt(tK);
                 var mNow = tasNow / a; var mNew = Math.Max(Math.Round(mNow * scale, 2), Math.Min(Math.Round(mNow, 2), 0.74));
                 var desc = StdSpeedAtOrBelow(Math.Max(250, 280 * scale));
-                if (mNow - mNew >= 0.015 && Track(mNew, true, ahead.Callsign))
+                if (mNow - mNew >= 0.015) _userSlowSlack = Math.Clamp(UserEtaSec(toGoNm, scale) - baseT, 0, 120);
+                if (mNow - mNew >= 0.015 && Track(mNew, true, ahead.Callsign) && (advKey = $"m:{mNew:0.00}") is { })
                     advice = Escalate(ahead, gapNow, $"reduce to Mach {mNew:.00}, then {desc:0} knots in the descent, for spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA spaces the rest"),
                         $"Mach {mNew:.00}");
-                else advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed";
+                else { advKey = "good"; advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed"; }
             }
             else
             {
@@ -1001,14 +1002,23 @@ public sealed partial class TrafficWorld
                     pick = kt;
                     if (Gain(kt) >= err) { enough = true; break; }
                 }
-                if (pick is { } k2 && Track(k2, false, ahead.Callsign))
-                    advice = Escalate(ahead, gapNow, $"reduce speed to {k2:0} knots{(k2 <= 170 && toGoNm < 16 ? " until a 5-mile final" : "")} for spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going here; LAIA spaces the rest"),
+                // The traffic behind is planned on the speed the user is asked to fly (user, 24 Dec, KLGA: told 180, then 170,
+                // while AAL1329 behind was still timed on his faster speed — it closed to 3 nm and was sent round).
+                if (pick is { } kS && iasNow > kS + 5) _userSlowSlack = Math.Clamp(Gain(kS), 0, 120);
+                if (pick is { } k2 && Track(k2, false, ahead.Callsign) && (advKey = $"k:{k2:0}") is { })
+                    advice = Escalate(ahead, gapNow, $"reduce speed to {k2:0} knots{(k2 <= 170 && toGoNm < 15 ? " until a 5-mile final" : "")} for spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going here; LAIA spaces the rest"),
                         $"{k2:0} kt");
-                else if (pick is null && iasNow - floor < 8)
+                else if (pick is null && iasNow - floor < 8 && (advKey = $"k:{floor:0}") is { })
                     advice = Escalate(ahead, gapNow, $"you're as slow as is realistic here — {gapNow / 60:0.#} min behind {ahead.Callsign} at the runway, {need / 60:0.#} needed; LAIA spaces the rest", $"{floor:0} kt");
-                else advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed";
+                else { advKey = "good"; advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed"; }
             }
         }
+        // One speed at a time (user, 24 Dec, KLGA: 10 notices in under a minute — "reduce speed to 180", "170 until a 5-mile
+        // final", "as slow as is realistic", back and forth, as the gap sat on the line between them): a new speed (or
+        // "spacing is good") replaces the one given only when it's 10 kt (Mach .02) or more different and has held 30 s;
+        // a new aircraft to follow starts afresh.
+        if (advice is not null && advKey is not null && ahead is not null) advice = SteadyAdvice(advKey, advice, ahead.Callsign);
+        else if (ahead is null) _stKey = null;
         // Tight on the final (user, 10 Dec): the aircraft ahead under 4 nm away on the same runway, inside 15 nm and the
         // distance shrinking — slow to the approach speed now, and go around if it gets under 3 nm.
         if (onArrival && ahead is not null && ahead.Rwy?.Runway == me.Rwy?.Runway && toGoNm < 15)
@@ -1053,6 +1063,23 @@ public sealed partial class TrafficWorld
     }
 
     private double _tightWas = double.NaN;
+    /// <summary>Seconds the user will lose flying the speed just asked of them (until they're flying it): the traffic behind
+    /// them is given that much more room.</summary>
+    private double _userSlowSlack;
+
+    private string? _stKey, _stText, _stFor, _pendKey; private double _pendSince;
+    private string SteadyAdvice(string key, string text, string ahead)
+    {
+        static double? Num(string k) => k.StartsWith("k:") ? double.Parse(k[2..], System.Globalization.CultureInfo.InvariantCulture)
+            : k.StartsWith("m:") ? double.Parse(k[2..], System.Globalization.CultureInfo.InvariantCulture) * 500 : null;   // Mach .02 ≈ 10 "kt"
+        if (_stKey is null || _stFor != ahead) { _stKey = key; _stText = text; _stFor = ahead; _pendKey = null; return text; }
+        if (key == _stKey) { _stText = text; _pendKey = null; return text; }
+        if (Num(key) is { } a && Num(_stKey) is { } b && Math.Abs(a - b) < 10) { _pendKey = null; return _stText!; }
+        if (_pendKey != key) { _pendKey = key; _pendSince = Time; return _stText!; }
+        if (Time - _pendSince < 30) return _stText!;
+        _stKey = key; _stText = text; _pendKey = null;
+        return text;
+    }
     private static double StdSpeedAtOrBelow(double kt) => new double[] { 300, 280, 250, 230, 210, 190, 180, 170 }.FirstOrDefault(x => x <= kt + 0.5, 170);
 
     // Stepped up (user, 10 Dec): the first notice as advice; a minute later, if the gap at the runway is still shrinking,
@@ -1500,6 +1527,10 @@ public sealed partial class TrafficWorld
                 // Stopped near a runway's end on the way out: that's the user's departure runway, which UserRunway
                 // advises on (line up, wait, take off) — not a crossing.
                 if (UserGs <= 3 && !_userLandedHere && (along < r.LengthM / 3 || along > r.LengthM * 2 / 3)) continue;
+                // Only a runway the user's taxi route crosses (user, 24 Dec, KLGA: "Hold short of 13/31" twice while taxiing
+                // B, N, A, 16 alongside it — "it's not like I was going to cross it given the taxi instructions I got").
+                // Off the route (60 m+) or with no route, the distance check alone, as before.
+                if (RouteCrossesAhead(r, u) is false) continue;
                 var busy = Flights.FirstOrDefault(o => !o.Done && o.Rwy?.Runway == r.Runway && RunwayTrafficNotPast(o, u));
                 if (busy is not null)
                     list.Add(new Notice("hs-" + r.Runway, $"Hold short of {r.Ident}{RunwayPair(r)}{(TaxiwayAt(u, UserTrack) is { } onTw ? $" on {onTw}" : "")}: {busy.Callsign} ({busy.Type}) {(busy.Kind == "arrival" && !busy.OnGround ? $"landing ({(busy.ThrS - busy.S) / nm:0.0} nm final)" : busy.Phase == "lined up" ? "lined up to depart" : busy.Phase == "takeoff roll" ? "departing" : busy.Kind == "departure" && !busy.OnGround ? "taking off" : "on the runway")}", true));
@@ -1649,6 +1680,32 @@ public sealed partial class TrafficWorld
     /// <summary>Traffic on a runway the user would cross that hasn't yet gone by the crossing point: an arrival within 3 nm
     /// or rolling out, a departure lined up or rolling — or just airborne, low over the runway — still short of where the
     /// user crosses (going its own way along the runway).</summary>
+    /// <summary>Whether the user's expected taxi route crosses this runway ahead of them: null when there's no route or the
+    /// user is 60 m or more off it.</summary>
+    private bool? RouteCrossesAhead(RunwayEnd r, V2 u)
+    {
+        if (_userTaxiRoute is not { Count: > 1 } rt) return null;
+        var at = 0; var best = double.MaxValue;
+        for (var i = 0; i < rt.Count; i++) { var d = (Apt.Nodes[rt[i]] - u).Length; if (d < best) { best = d; at = i; } }
+        if (best > 60) return null;
+        for (var i = Math.Max(0, at - 1); i < rt.Count; i++)
+        {
+            var a = Apt.Nodes[rt[i]];
+            if (Math.Abs(r.Offset(a)) < r.WidthM / 2 + 10 && r.Along(a) > -60 && r.Along(a) < r.LengthM + 60) return true;
+            if (i + 1 < rt.Count)
+            {
+                var b = Apt.Nodes[rt[i + 1]];
+                var oa = r.Offset(a); var ob = r.Offset(b);
+                if (Math.Sign(oa) != Math.Sign(ob))
+                {
+                    var t = oa / (oa - ob); var c = a + (b - a) * t;
+                    if (r.Along(c) > -60 && r.Along(c) < r.LengthM + 60) return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private bool RunwayTrafficNotPast(Flight o, V2 u)
     {
         if (o.Rwy is not { } orw) return false;
@@ -1656,7 +1713,7 @@ public sealed partial class TrafficWorld
         var passed = orw.Along(o.Pos) > orw.Along(u) + 150;
         if (o.Kind == "arrival" && !o.OnGround) return (o.ThrS - o.S) / nm < 3;
         if (o.OnGround && o.Phase is "takeoff roll" or "landing roll") return !passed;
-        if (o.OnGround && o.Phase == "lined up") return !passed;
+        if (o.OnGround && o.Phase is "lined up" or "lining up") return !passed;
         if (o.Kind == "departure" && !o.OnGround && o.AglFt(Apt.ElevationFt) < 1500 && Math.Abs(orw.Offset(o.Pos)) < 300) return !passed;
         return false;
     }
@@ -1671,8 +1728,10 @@ public sealed partial class TrafficWorld
             // "Has passed" only once it has (user, 24 Dec, CYUL: "Clear — TSC45 has passed" while TSC45 sat stopped in front of
             // him, waiting for him): one still stopped close by hasn't — if it's holding for the user, they're told so; if
             // not, no all-clear yet.
+            // A runway's traffic counts as gone only once it's airborne past the crossing or off the runway (user, 24 Dec,
+            // KLGA: "RPA5662 has passed", then "Hold short of 13/31: RPA5662 taking off" 21 s later — it was lining up).
             var waiting = _lastWarn.Select(cs => Flights.FirstOrDefault(f => !f.Done && f.Callsign == cs))
-                .Where(f => f is { OnGround: true } && (f.Pos - u).Length < 250 && f.Gs < 2).Select(f => f!).ToList();
+                .Where(f => f is not null && ((f.OnGround && (f.Pos - u).Length < 250 && f.Gs < 2) || RunwayTrafficNotPast(f, u))).Select(f => f!).ToList();
             if (waiting.Count == 0)
             {
                 _clearUntil = Time + 12;

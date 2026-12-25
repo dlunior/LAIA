@@ -429,7 +429,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             {
                 // The whole sky at the very moment the positions are stamped (the airports' clock was set at the start of
                 // the update, which can be a second or two earlier after a slow one).
-                var clock = _world is null ? NetClock : NetClock + Math.Max(0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - _clockSetMs) / 60000.0;
+                var clock = _world is null ? NetClock : NetClock + (_stampMs - _clockSetMs) / 60000.0;
                 foreach (var l in _enroute)
                     if (drawn.Contains(l.Id) && EnRouteAircraft(l, clock) is { } a) list.Add(a);
             }
@@ -1356,6 +1356,10 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 }
             }
             w.NeighbourFinals = finals;
+            // The other airports LAIA runs nearby, for the floors real arrivals keep near them (user, 24 Dec, CSN699 over LGA).
+            w.NearFields = worlds.Where(o => o != w && o != _testWorld && o.Apt.Icao != w.Apt.Icao
+                    && Geo2.DistanceNm(o.Apt.Data.Lat, o.Apt.Data.Lon, w.Apt.Data.Lat, w.Apt.Data.Lon) <= 40)
+                .DistinctBy(o => o.Apt.Icao).Select(o => (o.Apt.Icao, o.Apt.Data.Lat, o.Apt.Data.Lon, w.Apt.Map.ToXY(o.Apt.Data.Lat, o.Apt.Data.Lon))).ToList();
         }
     }
 
@@ -1390,6 +1394,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     private (double lat, double lon)? _stillAnchor;
     private DateTime _stillSince = DateTime.UtcNow, _pauseStepAt = DateTime.UtcNow;
     private long _resumeHandledMs;
+    private DateTime? _pauseArmedAt;
     private bool UserIgnored => _pause == PauseState.Paused;
 
     private void UpdatePause(AircraftState sim)
@@ -1399,6 +1404,11 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         var moved = _stillAnchor is not { } an || Geo2.DistanceNm(an.lat, an.lon, sim.Lat, sim.Lon) * 1852 > 50;
         if (moved) { _stillAnchor = (sim.Lat, sim.Lon); _stillSince = now; }
         var still = airborne && now - _stillSince >= TimeSpan.FromSeconds(15);
+        // Watched only once traffic is on and the user has been flying a minute (user, 24 Dec: "paused" at 20:19:59 while
+        // he was updating LAIA — LAIA Sim restarting, the position frozen — before traffic was even on).
+        if (!_active || !airborne) _pauseArmedAt = null;
+        else if (moved && _pauseArmedAt is null) _pauseArmedAt = now;
+        var armed = _pauseArmedAt is { } pa && now - pa >= TimeSpan.FromSeconds(60);
         if (sim.ResumeRequestMs <= _resumeHandledMs) { }
         else if (_pause == PauseState.Paused)
         {
@@ -1410,7 +1420,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         switch (_pause)
         {
             case PauseState.None:
-                if (still) { _pause = PauseState.Paused; _pauseStepAt = now; log.LogInformation("{cs} (you): paused in the air (not moving for 15 s) — out of the landing order; the traffic ignores you until you resume", UserCallsignOf(sim) ?? "you"); }
+                if (still && armed) { _pause = PauseState.Paused; _pauseStepAt = now; log.LogInformation("{cs} (you): paused in the air (not moving for 15 s) — out of the landing order; the traffic ignores you until you resume", UserCallsignOf(sim) ?? "you"); }
                 break;
             case PauseState.Paused:
                 if (moved || !airborne) { _pause = PauseState.None; log.LogInformation("{cs} (you): moving again without Ready to resume — fitted back in now; traffic close by may need sharp turns or level-offs", UserCallsignOf(sim) ?? "you"); }
@@ -2404,6 +2414,10 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             // Up to 3 s caught up after a slow update, in steps of at most a second (user, 24 Dec: a 2 s update had moved
             // the traffic only 1 s on, so it fell behind real time — and behind where LAIA Sim had been carrying it on).
             var dt = Math.Clamp(now - last, 0.01, 3.0);
+            // The moment the traffic is moved to this update: its positions are stamped with it (user, 24 Dec: stamped at the
+            // end of the update, a long one — KLGA's landing order ~0.5 s — made every aircraft seem to slow, then catch up:
+            // ~40 jumps a minute each).
+            var stepToMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             last = now;
             // Timing for the performance line (PerfMonitor): the whole update, the wait for the lock, and its parts.
             var tickSw = System.Diagnostics.Stopwatch.StartNew();
@@ -2584,7 +2598,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     try { SelfTestStep(); } catch (Exception ex) { log.LogInformation("Self-test stopped: {msg}", ex.Message); _shadow = null; _shadowDoneFor = _shadowKey; }
                     // Stamped with the time the positions are for (they had carried the previous update's time: after a slow
                     // update its positions were stamped up to 2 s too early, and every aircraft seemed to leap).
-                    _stampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    _stampMs = stepToMs;
                     try { _snap = BuildSnapshot(); _snapAt = DateTime.UtcNow; } catch { _snap = null; }
                     try { if (_snap is { } sn && live) CheckSmooth(sn); } catch { }
                     Part("positions for LAIA Sim");

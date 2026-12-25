@@ -2167,6 +2167,19 @@ public sealed partial class TrafficWorld
                 if (alt is not null && Turned(alt, 25) <= 300) { Log($"{alt.Callsign}: its way in from where it was turns {turned:0}° in the first 25 nm — started on {alt.Route} {mine:0} track nm out instead"); f = alt; }
                 else { if (alt is not null) Flights.Remove(alt); Flights.Add(f); }
             }
+            // A way in that isn't realistic from where it is (user, 24 Dec: CSN699 for JFK was taken over 48 nm out with its
+            // best way in 31% inside the real lanes, and flew over LaGuardia at 8,000 ft and through its arrivals): under
+            // half inside, or crossing another airport's floor, it starts on its real way in at the same distance instead,
+            // when that one is better; else it flies the way it has, its descent kept above the other airport's floor.
+            if (!f.Test && ((!double.IsNaN(f.ConeInside) && f.ConeInside < 0.5) || AreaConflict(f) is not null))
+            {
+                var why0 = AreaConflict(f) is { } ac ? $"its way in from where it is would cross {ac}" : $"its best way in from where it is is only {f.ConeInside:0%} inside where real arrivals fly";
+                Flights.Remove(f);
+                var alt2 = SpawnArrival(mine, false, l, plan);
+                if (alt2 is not null && (double.IsNaN(alt2.ConeInside) || alt2.ConeInside >= Math.Max(0.5, double.IsNaN(f.ConeInside) ? 0 : f.ConeInside)) && AreaConflict(alt2) is null)
+                { Log($"{alt2.Callsign}: {why0} — started on its real way in {mine:0} track nm out instead ({alt2.Route})"); f = alt2; }
+                else { if (alt2 is not null) Flights.Remove(alt2); Flights.Add(f); Log($"{f.Callsign}: {why0}; no better way in from further back — it flies this one, kept above other airports' floors"); }
+            }
             var near = TakeOtherField(f, need);
             // Placed by its landing slot as well (user, 24 Nov: "Sim traffic should be added already sequenced without
             // looping"): where it starts, its predicted landing must fit between the others' with the gap needed, or
@@ -4897,6 +4910,14 @@ public sealed partial class TrafficWorld
             // (30 Nov: the roll's time with a sixth more for a slow start, then 25 s — 35 flat kept O'Hare's 22L
             // departures waiting minutes between the 27R and 28C arrivals.)
             var tPass = RollTime(f, x.Value.alongA - d.Along(f.Pos)) * 1.15 + 25 + extraSec;
+            // The user landing on the crossing runway counts too (user, 24 Dec, KLGA: RPA4433's release named DAL2226 23 nm out
+            // and not the user ~100 s from 22's threshold — it was fine, by luck).
+            if (UserArr is { Rwy: { } uRw } uA && !UserOnGround && uRw.Runway == end.Runway && UserPos is { } uP && uRw.Along(uP) < 0)
+            {
+                var toThrU = (uP - uRw.Threshold).Length / Math.Max(30, UserGs * Kt);
+                if (toThrU < tPass) { f.CrossBlock = (uA, end, toThrU + 10); return false; }
+                if (extraSec == 0 && toThrU < f.CrossNoteT) { f.CrossNoteT = toThrU; f.CrossNote = $"; {UserCallsign} (you) {toThrU:0} s from the crossing runway's threshold, {tPass:0} s needed"; }
+            }
             foreach (var o in Flights)
             {
                 if (o == f || o.Done || o.Rwy is null || o.Rwy.Runway != end.Runway) continue;
@@ -4922,8 +4943,16 @@ public sealed partial class TrafficWorld
         return true;
     }
 
+    private int _rollingTakeoffs, _luaw;
+    private double _rollLogAt = -1e9;
     private void StartLineUp(Flight f)
     {
+        if (Time - _rollLogAt > 900 && _rollingTakeoffs + _luaw > 0)
+        {
+            _rollLogAt = Time;
+            Log($"{Apt.Icao}: take-offs in the last 15 minutes — {_rollingTakeoffs} rolling straight from the line-up, {_luaw} lined up and waited");
+            _rollingTakeoffs = 0; _luaw = 0;
+        }
         var rwy = f.Rwy!;
         var hold = Apt.Nodes[f.HoldNode];
         var e = f.EntryNode >= 0 ? Apt.Nodes[f.EntryNode] : rwy.Threshold;
@@ -4938,7 +4967,7 @@ public sealed partial class TrafficWorld
         f.Path = new PathGeom(pts.Distinct().ToList(), _ => 30, 1.0);
         f.S = 0;
         f.Stops.Clear();
-        f.MaxKt = 10;
+        f.MaxKt = 15;   // turning onto the runway for a rolling take-off (was 10 kt: ~40 s from the hold line)
         f.Reserve = rwy.Runway;
         EnsureDeparturePlan(f);
         f.SetPhase("lining up", Time);
@@ -5598,8 +5627,10 @@ public sealed partial class TrafficWorld
         f.DepRefS0 = f.Path.Project(rwy.FarEnd);
         f.S = 0;
         f.Stops.Clear();
-        f.Ias = 0;
-        f.Gs = 0;
+        // A rolling take-off keeps the speed it turned onto the runway with (no stop and lurch).
+        var rollingStart = f.Phase == "lining up" && f.Gs > 1;
+        f.Ias = rollingStart ? f.Gs + Math.Max(0, Wind.Headwind(rwy.Heading)) : 0;
+        f.Gs = rollingStart ? f.Gs : 0;
         f.SetPhase("takeoff roll", Time);
         f.DepReport = TakeoffReport(f);
         if (f.CrossNote.Length > 0) { Log($"{f.Callsign}: rolling on {f.Rwy!.Ident}{f.CrossNote}"); f.CrossNote = ""; f.CrossNoteT = double.MaxValue; }
@@ -8664,7 +8695,13 @@ public sealed partial class TrafficWorld
             // Learned: where along the way real controllers take the speed off (more of it far out, or close in),
             // for this much delay — the same floors.
             var dv = f.SlowDv * SlowShare(f, d);
-            t = high ? Math.Max(tp ? 200 : 240, t - dv) : Math.Max(tp ? 180 : 210, Math.Min(t, (Atc is null ? 250 : t) - dv));
+            // Never slower than a controller may assign (user, 24 Dec: "slowing to 200 kts this high is not realistic" —
+            // 7110.65 5-7-2: jets at or above 10,000 ft not below 250 kt, below it not below 210, 170 only within 20 nm)
+            // nor than the slowest real arrivals here (their 10th percentile, where ADS-B has them): any delay left over is
+            // taken by a longer way in, vectors or a hold, not by flying slower.
+            var unslowed = t;
+            var realFloor = f.Rwy is { } rf && RealIasBand(rf, d) is { } rb ? Math.Min(rb.p10, unslowed) : 0;
+            t = high ? Math.Max(Math.Max(tp ? 200 : 250, realFloor), t - dv) : Math.Max(Math.Max(tp ? 180 : 210, realFloor), Math.Min(t, (Atc is null ? 250 : t) - dv));
         }
         if (f.P.Family == "turboprop" && d <= 20) t = Math.Min(t, d > 5 ? 170 : f.P.Vapp);
         if (d < 12) t = Math.Min(t, f.P.Vapp + 10 * Math.Max(0, d - 3));
@@ -8678,7 +8715,7 @@ public sealed partial class TrafficWorld
     /// and the median (ten or more needed in the 2-nm band). From the learned tracks: ground speed between points (their
     /// seconds to landing), over many days and winds, made indicated for the height flown (2% per 1,000 ft).
     /// </summary>
-    internal (double p25, double p50, double p75, int n)? RealIasBand(RunwayEnd rwy, double toGoNm)
+    internal (double p25, double p50, double p75, int n, double p10)? RealIasBand(RunwayEnd rwy, double toGoNm)
     {
         if (Learned is not { Samples.Count: > 0 } prof) return null;
         Dictionary<string, SortedDictionary<int, List<double>>> map;
@@ -8715,7 +8752,7 @@ public sealed partial class TrafficWorld
             map = _ias;
         }
         if (!map[rwy.Ident].TryGetValue((int)(toGoNm / 2), out var v) || v.Count < 10) return null;
-        return (v[v.Count / 4], v[v.Count / 2], v[v.Count * 3 / 4], v.Count);
+        return (v[v.Count / 4], v[v.Count / 2], v[v.Count * 3 / 4], v.Count, v[v.Count / 10]);
     }
 
     /// <summary>Predicted seconds until this arrival crosses the threshold, flying its planned speeds (and the wind on final).</summary>
@@ -8886,7 +8923,7 @@ public sealed partial class TrafficWorld
         if (f == UserArr) return Math.Max(need, UserSideGapSec);
         // And never planned closer than 4 nm behind the user at its approach speed (user, 13 Dec, KORD–KSEA: QXE2016 was
         // vectored to 2.5 nm behind him).
-        if (leader == UserArr) return Math.Max(need + 20, 4.0 / gs * 3600);
+        if (leader == UserArr) return Math.Max(need + 20 + _userSlowSlack, 4.0 / gs * 3600);
         return need;
     }
 
@@ -9478,6 +9515,11 @@ public sealed partial class TrafficWorld
     internal string StreamKey(Flight f)
     {
         if (f.StarPick?.p.Name is { Length: > 0 } st) return st;
+        // The user's arrival is the STAR in their SimBrief plan (user, 24 Dec, KLGA: both on PROUD2, the user was "from
+        // 225°" by direction and DAL869 "PROUD2", so the catching notice never fired — "I had to slow myself, I got zero
+        // notices"); by direction only when the plan's STAR isn't one of this airport's.
+        if (f == UserArr && UserStar is { Length: > 0 } us
+            && Apt.Data.Arrivals.Concat(SharedArrivals ?? new()).FirstOrDefault(p => p.Name.Equals(us, StringComparison.OrdinalIgnoreCase)) is { } up) return up.Name;
         var b = BearingTo(f.Other) ?? f.Pos.Bearing;
         return $"from {(int)Math.Round(((b % 360) + 360) % 360 / 45) % 8 * 45:000}°";
     }
@@ -10883,7 +10925,20 @@ public sealed partial class TrafficWorld
                 break;
             case "lining up":
                 f.Lights = Nav | Beacon | Logo | Taxi | Strobes | Landing;
-                if (MoveGround(f, dt)) { f.SetPhase("lined up", Time); f.Gs = 0; f.Timer = 3 + Rng.NextDouble() * 4; }
+                if (MoveGround(f, dt))
+                {
+                    // A rolling take-off when nothing needs it to wait (user, 24 Dec: "line-up may be used too often … LUAW should
+                    // be used when you are pushing out compressed departures, or maybe crossing traffic downfield"; at KLGA all
+                    // 24 departures lined up with no arrival due and sat a median 47 s): onto the centreline and straight into
+                    // the roll. Line up and wait only for a reason — wake or spacing behind the departure ahead, a landing still
+                    // on the runway, crossing traffic, an arrival, its departure route.
+                    if (!RunwayOnly && !f.Test && TakeoffAllowed(f) && !CrossersWaiting(f.Rwy!.Runway).Any(c => CrossingBlock(c.st, c.f) is null))
+                    {
+                        _rollingTakeoffs++;
+                        StartTakeoff(f);
+                    }
+                    else { f.SetPhase("lined up", Time); f.Gs = 0; f.Timer = 3 + Rng.NextDouble() * 4; _luaw++; }
+                }
                 break;
             case "lined up":
                 f.Lights = Nav | Beacon | Logo | Taxi | Strobes | Landing;
@@ -11884,7 +11939,8 @@ public sealed partial class TrafficWorld
         string? advice = null;
         foreach (var o in arr)
         {
-            if (StreamKey(o) != uKey || Math.Abs(Geo2.Diff(o.Heading, UserTrack)) > 60 || (o.Pos - up).Length > 25 * nm) continue;
+            // From further out (40 nm), so the speed comes early (user, 24 Dec: slowed to 230 then 200 kt high up behind DAL869).
+            if (StreamKey(o) != uKey || Math.Abs(Geo2.Diff(o.Heading, UserTrack)) > 60 || (o.Pos - up).Length > 40 * nm) continue;
             var ahead = V2.Dot(o.Pos - up, V2.FromBearing(UserTrack)) > 0;
             var target = Target(o.AltFt, UserAltFt);
             double Gap(double ko, double ku)
@@ -11915,7 +11971,9 @@ public sealed partial class TrafficWorld
                 var now = (o.Pos - up).Length / nm;
                 var ias = Math.Round((now < target ? o.Ias * k - 20 : o.Ias * k) / 10) * 10;
                 ias = Math.Max(ias, UserAltFt < 10500 ? 210 : 250);
-                advice = $"You're catching {o.Callsign} ({o.Type}) on {uKey}, {now:0} nm ahead{(o.Rwy!.Runway != ua.Rwy?.Runway ? $" (for {o.Rwy.Ident})" : "")} — slowing to {ias:0} kt{(now < target ? "" : ", its speed,")} keeps about {target:0} nm behind it";
+                // At cruise as a Mach number, with the descent speed after it (user, 24 Dec: the delay spread over the descent).
+                var spd = UserAltFt >= 28000 ? $"Mach {Wind.MachFromCas(ias, UserAltFt):.00}, then {Math.Max(250, ias):0} kt in the descent," : $"{ias:0} kt";
+                advice = $"You're catching {o.Callsign} ({o.Type}) on {uKey}, {now:0} nm ahead{(o.Rwy!.Runway != ua.Rwy?.Runway ? $" (for {o.Rwy.Ident})" : "")} — slowing to {spd}{(now < target ? "" : " its speed,")} keeps about {target:0} nm behind it";
                 if (_streamLogged.Add(o.Callsign + ">you-advice")) Log($"{UserCallsign} (you): catching {o.Callsign} on {uKey} ({now:0.0} nm, you {UserGs:0} kt, it {o.Gs:0} kt over the ground) — advised {ias:0} kt");
             }
             else
@@ -12007,6 +12065,19 @@ public sealed partial class TrafficWorld
             if (level > f.AltFt + 200) continue;   // already below it: the departure's climb stop keeps them apart
             if (double.IsNaN(floor) || level > floor) { floor = level; who = o.Callsign; }
         }
+        // Another airport's airspace (user, 24 Dec, CSN699 over LaGuardia): where its way in the next 5 minutes passes within
+        // 6 nm of another airport LAIA runs, not below the height real arrivals here keep there.
+        if (f.Kind == "arrival" && NearFields.Count > 0)
+            foreach (var nf in NearFields)
+            {
+                var fl = AreaFloor(nf.icao, nf.lat, nf.lon);
+                if (double.IsNaN(fl) || f.AltFt < fl - 200 || (fl <= floor)) continue;
+                for (var t = 0.0; t <= 300; t += 15)
+                {
+                    var fp = f.Path.At(Math.Min(f.Path.Length, f.S + f.Gs * 0.5144 * t)).p;
+                    if ((fp - nf.pos).Length < 6 * Geo2.MPerNm) { floor = fl; who = $"{nf.icao}'s airspace (real arrivals here stay above it)"; break; }
+                }
+            }
         if (who is not null && f.FloorFor != who)
         {
             f.FloorFor = who; _descentStops++;
@@ -12559,6 +12630,106 @@ public sealed partial class TrafficWorld
     /// <summary>For a neighbouring field: the main airport's STARs, whose restrictions apply to a shared STAR's fixes.</summary>
     public List<Procedure>? SharedArrivals { get; set; }
 
+    /// <summary>The other airports LAIA runs within 40 nm (set by the engine): their position in this airport's frame.</summary>
+    public List<(string icao, double lat, double lon, V2 pos)> NearFields { get; set; } = new();
+
+    private readonly Dictionary<string, double> _areaFloor = new();
+    private AirportProfile? _areaFloorFor;
+    /// <summary>
+    /// How low this airport's real arrivals come within 6 nm of another airport (user, 24 Dec: CSN699 for JFK 22L crossed
+    /// 0.8 nm over LaGuardia at 8,000 ft and then down to 3,900 ft through its 22 arrivals; of 146 real JFK 22L arrivals
+    /// from the northwest, none came within 6 nm of LGA below 9,000 ft — they pass it at 14,500–17,000 ft). The 5th
+    /// percentile of the lowest each real track was there (10 tracks or more needed); NaN when real arrivals don't go there
+    /// enough to tell. This is the "real crossing heights between airports" agreed on 10 Dec.
+    /// </summary>
+    internal double AreaFloor(string icao, double lat, double lon)
+    {
+        if (Learned is not { Samples.Count: > 0 } prof) return double.NaN;
+        lock (_areaFloor)
+        {
+            if (!ReferenceEquals(_areaFloorFor, prof)) { _areaFloor.Clear(); _areaFloorFor = prof; }
+            if (_areaFloor.TryGetValue(icao, out var c)) return c;
+            var mins = new List<double>();
+            foreach (var smp in prof.Samples)
+            {
+                if (smp.Kind != "arrival") continue;
+                var low = double.MaxValue;
+                foreach (var q in smp.Points)
+                    if (q.Length >= 3 && Geo2.DistanceNm(q[0], q[1], lat, lon) < 6) low = Math.Min(low, q[2]);
+                if (low < double.MaxValue) mins.Add(low);
+            }
+            mins.Sort();
+            var floor = mins.Count >= 10 ? Math.Floor(mins[mins.Count * 5 / 100] / 500) * 500 : double.NaN;
+            // Its own field's arrivals pass low near a close neighbour by design: no floor under 3,000 ft above the field.
+            if (!double.IsNaN(floor) && floor < Apt.ElevationFt + 3000) floor = double.NaN;
+            _areaFloor[icao] = floor;
+            if (!double.IsNaN(floor)) Log($"{Apt.Icao}: real arrivals stay above {floor:N0} ft within 6 nm of {icao} ({mins.Count} real tracks) — kept as a floor there");
+            return floor;
+        }
+    }
+
+    /// <summary>A way in that would have to be below another airport's floor near it (not enough miles left after it to get
+    /// down at about 320 ft a mile): which airport, else null.</summary>
+    internal string? AreaConflict(Flight f)
+    {
+        if (f.Path is not { } path || f.Rwy is not { } r || NearFields.Count == 0) return null;
+        foreach (var nf in NearFields)
+        {
+            var fl = AreaFloor(nf.icao, nf.lat, nf.lon);
+            if (double.IsNaN(fl)) continue;
+            for (var sp = f.S; sp < f.ThrS; sp += 0.5 * Geo2.MPerNm)
+            {
+                if ((path.At(Math.Min(path.Length, sp)).p - nf.pos).Length >= 6 * Geo2.MPerNm) continue;
+                var left = (f.ThrS - sp) / Geo2.MPerNm;
+                if (left < (fl - r.ElevationFt) / 320) return $"{nf.icao} (real arrivals stay above {fl:N0} ft there; {left:0} nm left from there)";
+            }
+        }
+        return null;
+    }
+
+    private readonly Dictionary<(string dep, string arr), List<double>> _crossPairs = new();
+    /// <summary>
+    /// Real departures off one runway lifting off while an arrival to a crossing runway was on final: how far out that arrival
+    /// was, for each (user, 24 Dec, KLGA: of 171 real 13 departures with a 22 arrival coming, half lifted off with it within
+    /// 2.0 nm, a quarter within 1.4). From the learned tracks (departures' take-off time, arrivals' seconds to landing).
+    /// </summary>
+    internal int CrossPairsSeen(RunwayEnd dep, RunwayEnd arr, double withinNm)
+    {
+        if (Learned is not { Samples.Count: > 0 } prof) return 0;
+        List<double> list;
+        lock (_crossPairs)
+        {
+            if (!_crossPairs.TryGetValue((dep.Ident, arr.Ident), out list!))
+            {
+                list = new();
+                var (tla, tlo) = Apt.Map.ToLatLon(arr.Threshold);
+                var arrs = prof.Samples.Where(x => x.Kind == "arrival" && x.Runway == arr.Ident && x.Points.Count > 1).ToList();
+                foreach (var d in prof.Samples.Where(x => x.Kind == "departure" && x.Runway == dep.Ident))
+                {
+                    var td = d.T; var best = double.MaxValue;
+                    foreach (var a in arrs)
+                    {
+                        if (td > a.T || td < a.T - a.Points[0][3]) continue;   // not on its way in then
+                        var toGo = a.T - td;                                     // seconds to its landing
+                        double dist;
+                        var last = a.Points[^1];
+                        if (toGo <= last[3]) dist = Geo2.DistanceNm(last[0], last[1], tla, tlo) * toGo / Math.Max(1, last[3]);
+                        else
+                        {
+                            var i = a.Points.FindIndex(q => q[3] <= toGo);
+                            var q = i < 0 ? a.Points[0] : a.Points[i];
+                            dist = Geo2.DistanceNm(q[0], q[1], tla, tlo);
+                        }
+                        best = Math.Min(best, dist);
+                    }
+                    if (best < 15) list.Add(best);
+                }
+                _crossPairs[(dep.Ident, arr.Ident)] = list;
+            }
+        }
+        return list.Count(x => x <= withinNm);
+    }
+
     /// <summary>The "expect" restrictions from the FAA STAR charts, by STAR name: fix, at or above, at or below, speed.</summary>
     /// <summary>Whether a chart's "expect" applies to an arrival landing this runway (ident, true heading): when is ""
     /// (always), "rwy:18" (18, 18L, 18C, 18R) or "dir:S" (landing within 60° of south; N, E, W alike).</summary>
@@ -12752,6 +12923,18 @@ public sealed partial class TrafficWorld
                     if (o.Kind == "arrival" && o.Rwy is { } ar1 && userDep is { } ud && ud.Runway != ar1.Runway && Math.Abs(Geo2.Diff(ud.Heading, ar1.Heading)) < 10
                         && o.Pos.Length < 4 * Geo2.MPerNm && up0.Length < 4 * Geo2.MPerNm && DepArrTogether(ud, ar1)
                         && Math.Abs(ar1.Offset(up0 + V2.FromBearing(UserTrack, 2 * Geo2.MPerNm))) >= Math.Abs(ar1.Offset(up0)) - 50) continue;
+                }
+                // Crossing runways (user, 24 Dec, KLGA: RPA4433 lifted off 13 with the user at 646 ft, 2.3 nm out on 22 —
+                // "SEPARATION (you)"; real LGA does exactly this, half of its 13 departures lifting off with the 22 arrival
+                // within 2 nm): a departure off a runway crossing the user's landing runway (or the user departing across an
+                // arrival's), near the field, where real traffic is seen doing it that close (10 times or more), isn't a loss.
+                {
+                    var userLand2 = UserArr?.Rwy ?? UserLinedUpOn();
+                    var userDep2 = UserDepartedFrom(up0);
+                    if (o.Kind == "departure" && o.Rwy is { } cd && userLand2 is { } cl && Crossing(cd, cl) is not null && o.Pos.Length < 4 * Geo2.MPerNm
+                        && CrossPairsSeen(cd, cl, (up0 - cl.Threshold).Length / Geo2.MPerNm + 0.5) >= 10) continue;
+                    if (o.Kind == "arrival" && o.Rwy is { } ca && userDep2 is { } cu && Crossing(cu, ca) is not null && up0.Length < 4 * Geo2.MPerNm
+                        && CrossPairsSeen(cu, ca, (o.Pos - ca.Threshold).Length / Geo2.MPerNm + 0.5) >= 10) continue;
                 }
                 // Departing side by side (KK1, user, 14 Dec, KATL: DAL1348 off 27R and the user off 26L 2.8 nm apart; of real
                 // 26L/27R departures, 324 pairs came within 3 nm and 1,000 ft, half within 1.2 nm of the field): each off its
