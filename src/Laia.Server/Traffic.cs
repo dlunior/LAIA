@@ -878,7 +878,13 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 log.LogInformation("Speed test result: {r}", SpeedTestStatus);
             }
             catch (Exception ex) { SpeedTestStatus = "The speed test stopped: " + ex.Message; log.LogInformation("Speed test stopped: {m}", ex.Message); }
-            finally { _speedRunning = false; }
+            finally
+            {
+                _speedRunning = false;
+                // Peak is a test (user, 25 Dec: the NUC was left on Peak after its speed test, and KBOS then ran the busiest
+                // hour of the week on the next flight): the traffic goes back to the real schedule when the test ends.
+                if (ChosenName == "peak") { SetLevel("real"); log.LogInformation("Speed test over: traffic back to Real world"); }
+            }
         });
         return (true, $"Speed test started with copies of {w.Apt.Icao} at Peak — it takes 10–30 minutes. The result goes to the log and shows here.");
     }
@@ -1510,6 +1516,11 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
 
 
     /// <summary>Everything the live map shows: the user, every simulated flight (drawn in the sim or not), runways in use.</summary>
+    /// <summary>The destination ahead in a line: ready (runways, approach, the runway to expect, flights running) or what it's
+    /// still waiting on; null without one. On the control page and (user, 25 Dec) on the map, the pilots' page.</summary>
+    private string? DestinationLine() => _ahead is { } ah ? $"{ah.Apt.Icao} {ah.Apt.Name}: " + (_aheadPrep is { Ready: true } ? $"ready — landing {string.Join(", ", ah.ArrRwys.Select(e => e.Ident).DefaultIfEmpty(ah.ArrRwy?.Ident ?? "?"))}{(ah.ApproachInUse is { Length: > 0 } aa ? $" ({aa})" : "")}{(ah.ExpectedRunway is { } er ? $"; expect runway {er}, {ah.ExpectedApproach}" : "")}; {ah.Flights.Count(f => !f.Done && f.Kind != "parked")} flights running ahead of you"
+                    : _aheadPrep is { } ap ? "preparing (" + string.Join("; ", ap.Items.Where(i => !i.done).Select(i => i.item)) + ")" : "preparing") : null;
+
     public object MapData(bool withSky = false)
     {
         var sim = state.Sim;
@@ -1550,6 +1561,26 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                         etd = own && f.Kind == "departure" && f.OnGround && !double.IsNaN(f.TakeoffAt) && f.Phase != "takeoff roll" ? Math.Round(Math.Max(0, f.TakeoffAt - wd.Time)) : (double?)null,
                     });
                 }
+            // The aircraft in cruise drawn in the pilot's sim, every second at the positions actually drawn (user, 25 Dec:
+            // "map updates of aircraft really close to me jumped around" — they came only with the whole sky, every 20 s,
+            // at their timetable positions).
+            if (drawnIds is not null)
+            {
+                var clock = _world is null ? NetClock : NetClock + (_stampMs - _clockSetMs) / 60000.0;
+                foreach (var l in _enroute)
+                {
+                    if (!drawnIds.Contains(l.Id) || EnRouteAircraft(l, clock) is not { } a) continue;
+                    flights.Add(new
+                    {
+                        id = l.Id, cs = l.Callsign, type = l.Type, airline = a.Airline, kind = "enroute", phase = a.Phase,
+                        lat = Math.Round(a.Lat, 6), lon = Math.Round(a.Lon, 6), alt = Math.Round(a.AglFt), gs = Math.Round(a.GroundSpeed), ias = 0.0,
+                        hdg = Math.Round(a.Heading), drawn = true, ground = false, runway = (string?)null, route = $"{l.Dep}–{l.Arr}", gate = (string?)null,
+                        other = l.Arr, reg = l.Reg, wake = "", title = l.Title,
+                        eta = (double?)null, seq = 0, meter = (double?)null, depSeq = 0, mgr = _sep.Why(l), slotdev = (double?)null, gapnm = (double?)null,
+                        dth = (double?)null, fixes = (object?)null, etd = (double?)null,
+                    });
+                }
+            }
             object? runways = null;
             if (w is not null)
             {
@@ -1575,6 +1606,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 peak = w?.PeakInfo,
                 approach = w?.ApproachInUse,
                 runways,
+                destination = DestinationLine(),
                 flights,
                 net = withSky ? NetFlightsCached(w, live ? sim!.Lat : (double?)null, live ? sim!.Lon : null) : null,
                 netStatus = network.Status,
@@ -1893,8 +1925,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     ? new { icao = ap0.Icao, ahead = true, seconds = (int)ap0.Secs, items = ap0.Items.Select(i => new { i.item, i.done, i.note }).ToList() } : null,
                 destinationPlanned = simBrief.Plan?.Destination,
                 airport = w?.Apt.Icao,
-                destination = _ahead is { } ah ? $"{ah.Apt.Icao} {ah.Apt.Name}: " + (_aheadPrep is { Ready: true } ? $"ready — landing {string.Join(", ", ah.ArrRwys.Select(e => e.Ident).DefaultIfEmpty(ah.ArrRwy?.Ident ?? "?"))}{(ah.ApproachInUse is { Length: > 0 } aa ? $" ({aa})" : "")}{(ah.ExpectedRunway is { } er ? $"; expect runway {er}, {ah.ExpectedApproach}" : "")}; {ah.Flights.Count(f => !f.Done && f.Kind != "parked")} flights running ahead of you"
-                    : _aheadPrep is { } ap ? "preparing (" + string.Join("; ", ap.Items.Where(i => !i.done).Select(i => i.item)) + ")" : "preparing") : null,
+                destination = DestinationLine(),
                 airportName = w?.Apt.Name,
                 layout = w is null ? null : $"{w.Apt.Spots.Count} parking spots, {w.Apt.Data.Departures.Count} SIDs, {w.Apt.Data.Arrivals.Count} STARs, {w.Apt.Data.Approaches.Count} approaches",
                 landing = w is null ? null : string.Join(", ", w.ArrRwys.Select(e => e.Ident).DefaultIfEmpty(w.ArrRwy?.Ident ?? "")),
@@ -2433,6 +2464,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             {
                 var sim = state.Sim;
                 var live = sim is not null && sim.Connected && DateTime.UtcNow - state.SimUpdatedUtc < TimeSpan.FromSeconds(30);
+                if (live) WindsAloftReader.PilotSeenUtc = DateTime.UtcNow;
                 if (live) LearningService.LastFlyingUtc = DateTime.UtcNow;   // the nightly learning waits while anyone flies
                 var lockSw = System.Diagnostics.Stopwatch.StartNew();
                 lock (_gate)

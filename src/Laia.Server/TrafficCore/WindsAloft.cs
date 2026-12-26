@@ -157,6 +157,9 @@ public sealed class WindsAloft
     /// <summary>A wind vector back as direction-from and speed.</summary>
     public static Wind ToWind(V2 v) => v.Length < 0.5 ? new Wind(0, 0) : new Wind(Geo2.Norm(v.Bearing + 180), v.Length);
 
+    /// <summary>The forecast as it stands (the Hub hands it to World), with when it was read.</summary>
+    public (List<Station> stations, DateTime at) Forecast() { lock (_gate) return (_stations.ToList(), ForecastAt); }
+
     public void SetForecast(IEnumerable<Station> stations, DateTime at)
     {
         lock (_gate) { _stations = stations.ToList(); ForecastAt = at; }

@@ -269,6 +269,9 @@ public sealed class Flight
     public string? FanKey;
     public V2 FanLeave;
     public double FanAt = -999;
+    /// <summary>The delay a longer way in was last asked for, and until when it isn't asked again for about the same
+    /// (25 Dec, KBOS: the same arrival rebuilt 3–5 times for 1–3 nm more each time once the cone had nothing more).</summary>
+    public double ConeAskedSec = double.NaN, ConeHoldUntil = -999;
     public double EtaSec = double.NaN, EtaAt = -999, Pred30 = double.NaN, Pred10 = double.NaN, Pred5 = double.NaN;
     public int Seq;
     /// <summary>Arrival manager: seconds this arrival must lose to land at its slot behind the one ahead (0 = none),
@@ -1557,6 +1560,7 @@ public sealed partial class TrafficWorld
         // still worked out for everyone every time.
         var seqSw = System.Diagnostics.Stopwatch.StartNew();
         long SeqMs() => SpreadWork ? seqSw.ElapsedMilliseconds : 0;
+        _speedCatchUp = false; _farPicks = 0;
         // Runways that depend on each other — two that cross (7110.65 3-10-4), or close parallels less than 2,500 ft
         // apart (one runway for wake, 5-5-4) — are sequenced together (user, 27 Nov, KPIT: AAL814 landing 32 crossed its
         // threshold 4 s after the user passed over the 28L/32 intersection: each runway had been planned on its own; "crossing
@@ -1752,7 +1756,10 @@ public sealed partial class TrafficWorld
                 f.Frozen = true; f.FrozenSlot = slot;
                 TrackSlot(f, slot);
                 if (Time - f.RwyCheckAt >= 30 && !(Planner && ArrRwys.Count >= 2) && SeqMs() < 30) { f.RwyCheckAt = Time; try { BalanceRunway(f); } catch { } }
-                if (Time - f.SlowAt >= 5 && (SeqMs() < 30 || Time - f.SlowAt >= 10)) { f.SlowAt = Time; try { AssignSequenceSpeed(f); } catch (Exception ex) { Log($"{f.Callsign}: speed planning failed: {ex.Message}"); } }
+                // Over the budget, only one arrival a update catches up (25 Dec, KBOS: with "everyone overdue by 10 s goes now",
+                // the deferred arrivals all came due in the same update — a 150–250 ms burst exactly every 10 s).
+                if (Time - f.SlowAt >= 5 && (SeqMs() < 30 || (!_speedCatchUp && Time - f.SlowAt >= 10 && (_speedCatchUp = true))))
+                { f.SlowAt = Time; try { AssignSequenceSpeed(f); } catch (Exception ex) { Log($"{f.Callsign}: speed planning failed: {ex.Message}"); } }
                 f.Slowed = f.SlowDv > 0;
                 prev = f; prevSlot = slot;
             }
@@ -2129,7 +2136,28 @@ public sealed partial class TrafficWorld
             && (o.Pos - g.Pos).Length < need(gd) * Geo2.MPerNm);
     }
 
+    /// <summary>
+    /// A take-over, timed (agreed 25 Dec: KBOS take-overs took about 220 ms each, 76 in 75 minutes — measured before
+    /// anything is changed): one over 100 ms is logged with how many ways in it built and how long they took.
+    /// </summary>
     internal Flight? SpawnFromNetwork(ScheduleLeg l, NetPos np)
+    {
+        var b0 = _builds; var bms0 = _buildTicks;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var f = SpawnFromNetworkCore(l, np);
+        var ms = sw.Elapsed.TotalMilliseconds;
+        if (ms > 100 && !_testTake)
+        {
+            var nb = _builds - b0; var bms = (_buildTicks - bms0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            Log($"{Apt.Icao}: take-over of {l.Callsign} took {ms:0} ms — {nb} way{(nb == 1 ? "" : "s")} in built ({bms:0} ms), the rest {ms - bms:0} ms{(f is null && _takePending ? "; placing it goes on next update" : f is null ? $"; not taken ({_takeWhy})" : "")}");
+        }
+        return f;
+    }
+    private bool _testTake;
+    private int _builds;
+    private long _buildTicks;
+
+    private Flight? SpawnFromNetworkCore(ScheduleLeg l, NetPos np)
     {
         _takePending = false;
         var tkey = Key(l, 'A');
@@ -6839,6 +6867,13 @@ public sealed partial class TrafficWorld
 
     private void BuildArrivalPath(Flight f, V2? from, V2? entry = null)
     {
+        var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        try { BuildArrivalPathCore(f, from, entry); }
+        finally { Interlocked.Increment(ref _builds); Interlocked.Add(ref _buildTicks, System.Diagnostics.Stopwatch.GetTimestamp() - t0); }
+    }
+
+    private void BuildArrivalPathCore(Flight f, V2? from, V2? entry = null)
+    {
         f.VectorRejoinS = double.NegativeInfinity;
         f.DetourSec = 0;
         var altFixes = new List<AirPoint>();
@@ -9697,6 +9732,8 @@ public sealed partial class TrafficWorld
     }
     private int _rwySwitches, _leftOut, _fanMoves;
     private readonly List<Flight> _coneReplan = new();
+    private bool _speedCatchUp;
+    private int _farPicks;
 
     /// <summary>
     /// Spacing along the real tracks (user, 18 Nov): while still on its STAR before it's turned off, an arrival is moved
@@ -9795,6 +9832,9 @@ public sealed partial class TrafficWorld
         f.EtaAt = -99; f.LastTrombone = Time;
         _fanMoves++;
         f.Mgr = newNm > toGo ? "longer way in" : "shorter way in";
+        // Much less than asked for: the cone has little more to give — not asked again for 5 minutes for about the same.
+        f.ConeAskedSec = addSec;
+        if (Math.Abs(newNm - toGo) < Math.Abs(wantNm - toGo) * 0.5) f.ConeHoldUntil = Time + 300;
         Log($"{f.Callsign}: {(newNm > toGo ? "a longer" : "a shorter")} way in inside the real cone ({newNm:0} nm to go instead of {toGo:0}; {f.Route}) — {why}");
         return (wantNm - newNm) * 3600 / gs;
     }
@@ -10173,7 +10213,11 @@ public sealed partial class TrafficWorld
             {
                 var bySpeed0 = EtaToThreshold(f, dth) - base0;
                 var whyF = $"{f.Delay:0} s delay for the sequence (number {f.Seq} for {f.Rwy.Ident}), {bySpeed0:0} s of it by speed";
-                if (f.Delay - bySpeed0 > 20) { if (f.Fan is not null) FanPick(f, f.Delay - bySpeed0, whyF); else ConePick(f, f.Delay - bySpeed0, whyF); }
+                // At most two of these rebuilds in one update (25 Dec, KBOS: ten in three seconds), and none again for an
+                // arrival that just got all the cone had, unless its delay grew by a minute or more.
+                var want0 = f.Delay - bySpeed0;
+                if (want0 > 20 && _farPicks < 2 && (Time >= f.ConeHoldUntil || double.IsNaN(f.ConeAskedSec) || want0 - f.ConeAskedSec >= 60))
+                { _farPicks++; if (f.Fan is not null) FanPick(f, want0, whyF); else ConePick(f, want0, whyF); }
             }
             // At most three delay vectors for one arrival (UAL2211, 19 Nov: six in 18 minutes). Waiting for each to
             // rejoin before the next left too much delay for close in (offline rush: 23 min and 2 break-offs, not 18 and 0).

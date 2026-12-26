@@ -167,11 +167,38 @@ app.MapPost("/api/sim/state", async (HttpContext ctx, ServerState s, SimBriefSer
 
 // Release B: the map is World's; the Hub's address points the browser to it (a pointer, not a relay).
 app.MapGet("/map", async (WorldLocator wl, CancellationToken ct) =>
-    await wl.Active(ct) is { } w ? Results.Redirect($"{w.BaseUrl}/map") : Results.Bytes(mapHtml, "text/html; charset=utf-8"));
-// Where pilots fly (Release B): the Hub answers with World (the NUC) when it's up on the same version, else itself.
-app.MapGet("/api/world", async (WorldLocator wl, ServerState s, CancellationToken ct) =>
+    await wl.Active(ct, pilot: false) is { } w ? Results.Redirect($"{w.BaseUrl}/map") : Results.Bytes(mapHtml, "text/html; charset=utf-8"));
+// One admin page (user, 25 Dec: "having two spots with the same info and options is confusing" — Real world was set on
+// the NAS's page while the NUC ran Peak): the Hub's page shows and controls World through the Hub (/w/... is passed to
+// World when World is up; while it's down the Hub runs the world and its page works on itself).
+app.Map("/w/{**rest}", async (HttpContext ctx, string? rest, WorldLocator wl) =>
 {
-    var w = await wl.Active(ct);
+    var w = await wl.Active(ctx.RequestAborted, pilot: false);
+    if (w is null) { ctx.Response.StatusCode = 409; await ctx.Response.WriteAsync("World is this box"); return; }
+    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+    using var req = new HttpRequestMessage(new HttpMethod(ctx.Request.Method), $"{w.BaseUrl}/{rest}{ctx.Request.QueryString}");
+    if (!HttpMethods.IsGet(ctx.Request.Method) && !HttpMethods.IsHead(ctx.Request.Method))
+    {
+        var body = new MemoryStream(); await ctx.Request.Body.CopyToAsync(body, ctx.RequestAborted); body.Position = 0;
+        req.Content = new StreamContent(body);
+        if (ctx.Request.ContentType is { } ctype) req.Content.Headers.TryAddWithoutValidation("Content-Type", ctype);
+    }
+    try
+    {
+        using var resp = await http.SendAsync(req, ctx.RequestAborted);
+        ctx.Response.StatusCode = (int)resp.StatusCode;
+        if (resp.Content.Headers.ContentType is { } rct) ctx.Response.ContentType = rct.ToString();
+        await resp.Content.CopyToAsync(ctx.Response.Body, ctx.RequestAborted);
+    }
+    catch (Exception ex) when (!ctx.RequestAborted.IsCancellationRequested) { ctx.Response.StatusCode = 502; await ctx.Response.WriteAsync("World didn't answer: " + ex.Message); }
+});
+// World's own page sends you to the Hub's (where every command is) whenever the Hub answers.
+app.MapGet("/api/hub", async (SettingsStore st, CancellationToken ct) =>
+    ServerRole.IsWorld && await LogShipper.FindHub(st, ct) is { } h ? Results.Json(new { url = h.BaseUrl, machine = h.Machine }, jsonOpts) : Results.Json(new { url = (string?)null }, jsonOpts));
+// Where pilots fly (Release B): the Hub answers with World (the NUC) when it's up on the same version, else itself.
+app.MapGet("/api/world", async (WorldLocator wl, ServerState s, HttpContext ctx, CancellationToken ct) =>
+{
+    var w = await wl.Active(ct, pilot: ctx.Request.Query["from"] == "sim");
     return w is null
         ? Results.Json(new { self = true, machine = Environment.MachineName, version = s.Version, role = ServerRole.Name }, jsonOpts)
         : Results.Json(new { self = false, machine = w.Machine, version = w.Version, role = w.Role, address = w.Address, port = w.Port, scheme = w.Scheme }, jsonOpts);
@@ -180,6 +207,7 @@ app.MapGet("/api/world", async (WorldLocator wl, ServerState s, CancellationToke
 app.MapGet("/api/ingest/{machine}", (string machine) => Results.Json(LogShipper.Have(machine)));
 app.MapPost("/api/ingest/{machine}/{kind}/{name}", (string machine, string kind, string name, long from, HttpContext ctx) =>
     LogShipper.Ingest(machine, kind, name, from, ctx.Request.Body, ctx.RequestAborted));
+app.MapGet("/api/sync/winds", (WindsAloftReader w) => w.ForWorld() is { } f ? Results.Json(f, jsonOpts) : Results.NotFound());
 app.MapGet("/api/sync/network", () => File.Exists(Path.Combine(Paths.DataDir, "network.tsv.gz"))
     ? Results.File(Path.Combine(Paths.DataDir, "network.tsv.gz"), "application/gzip") : Results.NotFound());
 app.MapGet("/api/map", (HttpContext ctx, TrafficEngine t, PerfMonitor pm) =>

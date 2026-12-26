@@ -215,7 +215,7 @@ internal sealed class TrayApp : ApplicationContext
         try
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-            using var resp = await http.GetAsync(hub.BaseUrl.TrimEnd('/') + "/api/world");
+            using var resp = await http.GetAsync(hub.BaseUrl.TrimEnd('/') + "/api/world?from=sim");
             if (!resp.IsSuccessStatusCode) return null;
             using var doc = System.Text.Json.JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
             var r = doc.RootElement;

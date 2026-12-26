@@ -322,6 +322,11 @@ internal sealed class TrafficRenderer : IAsyncDisposable
         public int SmFrames, SmGround, SmHes, SmLurch, SmHesG, SmLurchG, SmAtSample;
         public readonly List<double> SmGaps = new();
         public readonly Dictionary<string, int> SmWho = new();
+        // Slow surges (agreed 25 Dec, ACA1007 "flying like a rubber band"): second by second, how far each aircraft was
+        // drawn against its speed, and its climb or descent — a change of more than 8% (and 15 kt) in pace, or 1,000 ft/min
+        // in vertical speed, from one second to the next. The frame check above only catches sudden stutters.
+        public int SurgeSecs, SurgeH, SurgeV;
+        public readonly Dictionary<string, int> SurgeWho = new();
     }
 
     private sealed class Obj
@@ -338,6 +343,7 @@ internal sealed class TrafficRenderer : IAsyncDisposable
         public double GroundAlt = double.NaN, CgFt = double.NaN, SmoothGround = double.NaN, StaticPitch, RestPitch;
         public bool StaticLogged, RestMeasured, CreatedOnGround;
         public double PrevLat = double.NaN, PrevLon, PrevRto = double.NaN, LastSmEvent = double.NaN;
+        public double WinDist, WinExpect, WinTime, WinAlt0 = double.NaN, PrevPace = double.NaN, PrevVsDrawn = double.NaN, PrevAlt = double.NaN;
         public double LastLights = -100, LastGear = -100, GearPos = -1, GearTime;
         public int SentLights = -1, SentGear = -1, RigLights = -1;
         public double LastRig = -100;
@@ -830,6 +836,10 @@ internal sealed class TrafficRenderer : IAsyncDisposable
                         var who = _stats.SmWho.Count == 0 ? "" : " — most: " + string.Join(", ", _stats.SmWho.OrderByDescending(x => x.Value).Take(5).Select(x => $"{x.Key} {x.Value}"));
                         Log.Write($"Traffic smoothness as drawn: {_stats.SmFrames} moving-aircraft frames checked ({_stats.SmGround} on the ground); {_stats.SmHes} hesitations and {_stats.SmLurch} lurches (on the ground {_stats.SmHesG} and {_stats.SmLurchG}); {_stats.SmAtSample} of them on the frame a new update was reached{every}{who}");
                     }
+                    if (count > 0 && _stats.SurgeSecs > 0)
+                        Log.Write($"Traffic surges as drawn (second to second, in the air): {_stats.SurgeSecs} aircraft-seconds checked; {_stats.SurgeH} with the pace changing by over 8%, {_stats.SurgeV} with the climb or descent changing by over 1,000 ft/min" +
+                                  (_stats.SurgeWho.Count == 0 ? "" : " — most: " + string.Join(", ", _stats.SurgeWho.OrderByDescending(x => x.Value).Take(5).Select(x => $"{x.Key} {x.Value}"))));
+                    _stats.SurgeSecs = 0; _stats.SurgeH = 0; _stats.SurgeV = 0; _stats.SurgeWho.Clear();
                     _stats.SmFrames = 0; _stats.SmGround = 0; _stats.SmHes = 0; _stats.SmLurch = 0; _stats.SmHesG = 0; _stats.SmLurchG = 0; _stats.SmAtSample = 0; _stats.SmGaps.Clear(); _stats.SmWho.Clear();
                     _stats.Frames = 0; _stats.Updates = 0; _stats.LateSamples = 0; _stats.Bunched = 0; _stats.Busy = 0; _stats.MaxBusy = 0; _stats.MaxFrameGap = 0; _stats.MaxSampleGap = 0; _stats.OffsetAdjust = 0;
                     _stats.Since = now;
@@ -918,7 +928,26 @@ internal sealed class TrafficRenderer : IAsyncDisposable
                                 _stats.SmWho[cs] = _stats.SmWho.GetValueOrDefault(cs) + 1;
                             }
                         }
-                        o.PrevLat = p.lat; o.PrevLon = p.lon; o.PrevRto = rto;
+                        // A second's worth: pace (drawn distance over what its speed gives) and drawn vertical speed.
+                        if (!double.IsNaN(o.PrevLat) && frameDt > 0 && gsNow >= 60 && !p.ground)
+                        {
+                            if (double.IsNaN(o.WinAlt0)) o.WinAlt0 = o.PrevAlt;
+                            o.WinDist += DistM(o.PrevLat, o.PrevLon, p.lat, p.lon); o.WinExpect += gsNow * 0.5144 * frameDt; o.WinTime += frameDt;
+                            if (o.WinTime >= 1.0)
+                            {
+                                var pace = o.WinDist / Math.Max(0.01, o.WinExpect);
+                                var vsDrawn = double.IsNaN(o.WinAlt0) ? double.NaN : (p.alt - o.WinAlt0) / o.WinTime * 60;
+                                _stats.SurgeSecs++;
+                                var cs = o.Latest.Callsign; var hit = false;
+                                if (!double.IsNaN(o.PrevPace) && Math.Abs(pace - o.PrevPace) > 0.08 && Math.Abs(pace - o.PrevPace) * gsNow > 15) { _stats.SurgeH++; hit = true; }
+                                if (!double.IsNaN(o.PrevVsDrawn) && !double.IsNaN(vsDrawn) && Math.Abs(vsDrawn - o.PrevVsDrawn) > 1000) { _stats.SurgeV++; hit = true; }
+                                if (hit) _stats.SurgeWho[cs] = _stats.SurgeWho.GetValueOrDefault(cs) + 1;
+                                o.PrevPace = pace; o.PrevVsDrawn = vsDrawn;
+                                o.WinDist = 0; o.WinExpect = 0; o.WinTime = 0; o.WinAlt0 = p.alt;
+                            }
+                        }
+                        else { o.WinDist = 0; o.WinExpect = 0; o.WinTime = 0; o.WinAlt0 = double.NaN; o.PrevPace = double.NaN; o.PrevVsDrawn = double.NaN; }
+                        o.PrevLat = p.lat; o.PrevLon = p.lon; o.PrevRto = rto; o.PrevAlt = p.alt;
                     }
 
                     // Near the ground, height comes from the sim's own terrain under the aircraft, so the

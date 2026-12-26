@@ -7,7 +7,7 @@ namespace Laia.Server;
 /// on a grid over the US (free, no key; 3,000–39,000 ft), else the FD/FB text where it can still be had. The user's own sim wind is added by the traffic
 /// engine as they fly.
 /// </summary>
-public sealed class WindsAloftReader(WorldAirports airports, NasrDb nasr, ILogger<WindsAloftReader> log) : BackgroundService
+public sealed class WindsAloftReader(WorldAirports airports, NasrDb nasr, SettingsStore settings, ILogger<WindsAloftReader> log) : BackgroundService
 {
     // region=us: the service lists "all" in its help but no longer accepts it (400 Bad Request from 18 Nov 2026 — every
     // aircraft away from the user then flew the surface wind at every height); "us" is the whole contiguous US set.
@@ -81,13 +81,45 @@ public sealed class WindsAloftReader(WorldAirports airports, NasrDb nasr, ILogge
         return null;
     }
 
+    /// <summary>When a pilot last flew with this box or asked it where World is (set by the traffic engine and the Hub's
+    /// "where is World" answer) — the Hub reads the winds hourly while pilots are about, every 3 hours otherwise.</summary>
+    public static DateTime PilotSeenUtc { get; set; } = DateTime.MinValue;
+    private static bool PilotsAbout => DateTime.UtcNow - PilotSeenUtc < TimeSpan.FromMinutes(5);
+
+    /// <summary>The forecast for World (GET /api/sync/winds on the Hub).</summary>
+    public object? ForWorld()
+    {
+        var (st, at) = Field.Forecast();
+        if (st.Count == 0) return null;
+        return new { at, stations = st.Select(x => new { id = x.Id, lat = x.Lat, lon = x.Lon, elev = x.ElevFt, w = x.Winds.Select(v => v is { } q ? new[] { q.X, q.Y } : null) }) };
+    }
+
+    private sealed record WStation(string Id, double Lat, double Lon, double Elev, double[]?[] W);
+    private sealed record WForecast(DateTime At, List<WStation> Stations);
+
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("LAIA-Server/1.0 (+https://github.com/dlunior/LAIA)");
         await Task.Delay(TimeSpan.FromSeconds(20), ct).ContinueWith(_ => { });
+        // LAIA World (user, 25 Dec: the NAS, the NUC and the Learning PC each read Open-Meteo every hour from the one home
+        // address, and the NUC was refused for 1–7 hours at a time — traffic away from the pilot flew surface winds): only
+        // the Hub reads the forecast; World takes it from the Hub; the Learning PC flies no traffic and needs none.
+        if (ServerRole.IsLearning) { Status = "not needed on the Learning PC (it flies no traffic)"; return; }
+        if (ServerRole.IsWorld) { await FromHubLoop(http, ct); return; }
+        var lastTry = DateTime.MinValue; var wasAbout = false; var refusedUntil = DateTime.MinValue;
         while (!ct.IsCancellationRequested)
         {
+            // Hourly while pilots are about, every 3 hours otherwise; at once when the first pilot comes along and the
+            // forecast is over an hour old; an hour's wait after a refusal (it used to try again every 10 minutes).
+            var about = PilotsAbout;
+            var age = DateTime.UtcNow - _lastOk;
+            var due = DateTime.UtcNow >= refusedUntil && (lastTry == DateTime.MinValue
+                || DateTime.UtcNow - lastTry >= (about ? TimeSpan.FromMinutes(60) : TimeSpan.FromHours(3))
+                || (about && !wasAbout && age > TimeSpan.FromHours(1)));
+            wasAbout = about;
+            if (!due) { try { await Task.Delay(TimeSpan.FromSeconds(30), ct); } catch (OperationCanceledException) { break; } continue; }
+            lastTry = DateTime.UtcNow;
             var ok = false;
             try
             {
@@ -134,7 +166,50 @@ public sealed class WindsAloftReader(WorldAirports airports, NasrDb nasr, ILogge
                     log.LogWarning("Winds aloft forecast unavailable for {h:0} h: traffic away from you flies the airports' surface wind at every height", (DateTime.UtcNow - _lastOk).TotalHours);
                 }
             }
-            try { await Task.Delay(ok ? TimeSpan.FromMinutes(60) : TimeSpan.FromMinutes(10), ct); } catch (OperationCanceledException) { break; }
+            if (!ok) refusedUntil = DateTime.UtcNow.AddHours(1);
+        }
+    }
+
+    /// <summary>World: the forecast from the Hub every 5 minutes; only if the Hub has had none to give for 3 hours does World
+    /// read it itself (the last resort), at most hourly.</summary>
+    private async Task FromHubLoop(HttpClient http, CancellationToken ct)
+    {
+        Status = "from the Hub";
+        var lastOwn = DateTime.MinValue; var said = false;
+        while (!ct.IsCancellationRequested)
+        {
+            var got = false;
+            try
+            {
+                var hub = await LogShipper.FindHub(settings, ct);
+                if (hub is not null)
+                {
+                    var f = await System.Net.Http.Json.HttpClientJsonExtensions.GetFromJsonAsync<WForecast>(http, $"{hub.BaseUrl}/api/sync/winds", new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web), ct);
+                    if (f is { Stations.Count: > 0 } && f.At > Field.ForecastAt)
+                    {
+                        Field.SetForecast(f.Stations.Select(x => new WindsAloft.Station(x.Id, x.Lat, x.Lon, x.Elev, x.W.Select(v => v is { Length: 2 } q ? (V2?)new V2(q[0], q[1]) : null).ToArray())), f.At);
+                        Status = $"{f.Stations.Count} stations from the Hub {hub.Machine} (read {f.At:HH:mm}Z)";
+                        if (!said) { said = true; log.LogInformation("Winds aloft: taken from the Hub {m} ({n} stations, read {at:HH:mm}Z) — World doesn't read Open-Meteo itself", hub.Machine, f.Stations.Count, f.At); }
+                    }
+                    got = f is { Stations.Count: > 0 };
+                    if (got) _lastOk = f!.At > _lastOk ? f.At : _lastOk;
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (Exception ex) { log.LogDebug("Winds from the Hub: {msg}", ex.Message); }
+            if (!got && DateTime.UtcNow - _lastOk > TimeSpan.FromHours(3) && DateTime.UtcNow - lastOwn > TimeSpan.FromHours(1))
+            {
+                lastOwn = DateTime.UtcNow;
+                var why = new List<string>();
+                if (await OpenMeteoAsync(http, why, ct) is { } om)
+                {
+                    Field.SetForecast(om.st, DateTime.UtcNow); _lastOk = DateTime.UtcNow;
+                    Status = $"{om.st.Count} stations read here — the Hub had none for 3 hours";
+                    log.LogInformation("Winds aloft: the Hub has had none for 3 hours — read here ({n} stations)", om.st.Count);
+                }
+                else log.LogInformation("Winds aloft: none from the Hub for 3 hours, and not read here either ({why})", string.Join(" · ", why));
+            }
+            try { await Task.Delay(TimeSpan.FromMinutes(5), ct); } catch (OperationCanceledException) { break; }
         }
     }
 }

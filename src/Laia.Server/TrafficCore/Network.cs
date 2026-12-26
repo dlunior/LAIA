@@ -177,6 +177,15 @@ public static class NetworkModel
     };
 
     /// <summary>Minutes of lag from the current speed change since it was last counted (flown smoothly between updates).</summary>
+    /// <summary>Minutes a vector has cost so far against flying the route: (1 − cos angle) of the time out and back.</summary>
+    public static double VecLagMin(NetLeg l, double clock)
+    {
+        if (double.IsNaN(l.VecStart) || l.VecOutMin <= 0) return 0;
+        var dt = ((clock - l.VecStart) % 10080 + 15120) % 10080 - 5040;
+        if (dt <= 0) return 0;
+        return (1 - Math.Cos(Math.Abs(l.VecAngle) * Math.PI / 180)) * Math.Min(dt, 2 * l.VecOutMin);
+    }
+
     public static double SepExtra(NetLeg l, double clock)
     {
         if (l.SpdKt == 0 || double.IsNaN(l.SepLagAt) || l.SepGsKt < 60) return 0;
@@ -283,7 +292,14 @@ public static class NetworkModel
         // when the airport took them over (WJA1272 at 26,490 ft 52 nm out).
         // The cruise ends where that path meets the cruise level, so the top of descent is where an airliner's would be.
         var (lat, lon, hdg) = l.PointAt(s);
-        // On a vector: off to the side of its route and back.
+        // On a vector: off to the side of its route and back — and behind its schedule by the longer way flown (25 Dec,
+        // ACA1007: with the sideways offset simply added on top of its schedule's progress, it covered ground at 564–578 kt
+        // during a 25° vector instead of falling behind).
+        if (!double.IsNaN(l.VecStart) && l.VecOutMin > 0)
+        {
+            var lagMin = VecLagMin(l, clock);
+            if (lagMin > 0) { s = Math.Max(0, s - v * lagMin); (lat, lon, hdg) = l.PointAt(s); }
+        }
         if (!double.IsNaN(l.VecStart) && l.VecOutMin > 0)
         {
             var dt = ((clock - l.VecStart) % 10080 + 15120) % 10080 - 5040;

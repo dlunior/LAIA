@@ -44,13 +44,21 @@
   #prepBox .tick{color:var(--ok);font-weight:700} #prepBox .wait{color:var(--warn);font-weight:700}
   #prepBox .ready{color:var(--ok);font-weight:600;margin-top:14px}
   #prepBox .row{display:flex;justify-content:space-between;align-items:center;gap:12px}
+  /* Which box this is, unmistakably (user, 25 Dec): Hub blue, World green, Learning purple. */
+  #band{display:none;padding:8px 32px;font-weight:700;letter-spacing:.06em;font-size:14px;color:#fff}
+  #band.hub{display:block;background:#2563eb} #band.world{display:block;background:#059669} #band.learning{display:block;background:#7c3aed}
+  #band .sub2{font-weight:500;letter-spacing:0;opacity:.9;margin-left:12px}
+  #roNote{display:none;margin:0 32px 12px;padding:10px 14px;border-radius:10px;background:rgba(251,191,36,.12);border:1px solid rgba(251,191,36,.4);color:#fde68a}
+  body.ro .ctl{display:none!important}
 </style>
 </head>
 <body>
+<div id="band"></div>
 <header>
   <img src="/logo.png" alt="">
   <div><h1 id="title">LAIA Server</h1><div class="sub" id="machine">Connecting…</div><div class="sub" id="learnline"></div></div>
 </header>
+<div id="roNote"></div>
 <main>
   <section class="card wide" id="worldCard" hidden>
     <h2>LAIA World</h2>
@@ -64,18 +72,18 @@
     <div class="muted" id="sdetail"></div>
     <dl id="sinfo"></dl>
   </section>
-  <section class="card">
+  <section class="card" id="simCard">
     <h2>Flight sim PC</h2>
     <div class="big"><span class="dot" id="pdot"></span><span id="ptext">Not connected yet</span></div>
     <div class="muted" id="pdetail">Install LAIA Sim on your flight sim PC. It finds this server on its own.</div>
   </section>
-  <section class="card">
+  <section class="card" id="flightCard">
     <h2>Your flight</h2>
     <div class="big"><span class="dot" id="fdot"></span><span id="ftext">Waiting for MSFS</span></div>
     <div class="muted" id="fdetail">Start MSFS on your sim PC and load a flight. LAIA Sim connects on its own.</div>
     <dl id="finfo"></dl>
-    <div style="margin-top:12px"><button id="reload" class="ghost">Reload SimBrief plan</button> <span class="muted" id="planStatus"></span></div>
-    <div id="gates" style="margin-top:12px" hidden>
+    <div style="margin-top:12px"><button id="reload" class="ghost ctl">Reload SimBrief plan</button> <span class="muted" id="planStatus"></span></div>
+    <div id="gates" class="ctl" style="margin-top:12px" hidden>
       <div class="muted" style="margin-bottom:6px">Your gates — LAIA keeps your arrival gate free and tells you the taxi route to expect.</div>
       <label class="muted">Departure gate <span id="gDepApt"></span><br><select id="gDep"></select></label>
       <span class="muted" id="gDepWhy"></span><br>
@@ -88,9 +96,9 @@
     <form id="say"><input id="sayText" value="Delta twelve thirty-four, LaGuardia Ground, runway one three, taxi via Bravo, hold short of runway four." aria-label="Text to speak"><button id="sayBtn">Speak</button></form>
     <div class="muted" id="sayMsg" style="margin-top:8px"></div>
   </section>
-  <section class="card wide">
+  <section class="card wide" id="trafficCard">
     <h2>AI traffic</h2>
-    <div class="muted">Traffic level: <span class="lvl"><button data-l="off" class="ghost">Off</button> <button data-l="light" class="ghost" title="A quarter of the real schedule">Light</button> <button data-l="medium" class="ghost" title="Half of the real schedule">Medium</button> <button data-l="busy" class="ghost" title="Three quarters of the real schedule">Busy</button> <button data-l="real" class="ghost" title="The whole real schedule">Real world</button> <button data-l="peak" class="ghost" title="Stress test: this airport's busiest 3 hours from its real schedule, replayed now in full with no limits">Peak (stress test)</button></span> <div class="muted" id="gateWarn" style="color:#fbbf24" hidden></div><div class="muted" style="margin-top:6px"><button id="speedBtn" class="ghost" title="How many busy airports at once this machine keeps under the update budget (for LAIA World). Run while parked or with traffic off; it takes 10–30 minutes.">Speed test</button> <span id="speedMsg"></span></div><div class="muted" id="tOnOff" title="Traffic turns on by itself at a gate of your SimBrief origin and off after 5 minutes at the gate after your flight. Pick a level to turn it on by hand; Off turns it off for this flight."></div></div>
+    <div class="muted ctl">Traffic level: <span class="lvl"><button data-l="off" class="ghost">Off</button> <button data-l="light" class="ghost" title="A quarter of the real schedule">Light</button> <button data-l="medium" class="ghost" title="Half of the real schedule">Medium</button> <button data-l="busy" class="ghost" title="Three quarters of the real schedule">Busy</button> <button data-l="real" class="ghost" title="The whole real schedule">Real world</button> <button data-l="peak" class="ghost" title="Stress test: this airport's busiest 3 hours from its real schedule, replayed now in full with no limits">Peak (stress test)</button></span> <div class="muted" id="gateWarn" style="color:#fbbf24" hidden></div><div class="muted" style="margin-top:6px"><button id="speedBtn" class="ghost" title="How many busy airports at once this machine keeps under the update budget (for LAIA World). Run while parked or with traffic off; it takes 10–30 minutes.">Speed test</button> <span id="speedMsg"></span></div><div class="muted" id="tOnOff" title="Traffic turns on by itself at a gate of your SimBrief origin and off after 5 minutes at the gate after your flight. Pick a level to turn it on by hand; Off turns it off for this flight."></div></div>
     <div id="tPrep" style="margin-top:8px;display:none"></div>
     <div id="prepBox" role="dialog" aria-modal="true" aria-labelledby="prepTitle"><div class="panel">
       <div class="row"><h3 id="prepTitle">Getting the traffic ready</h3><button id="prepClose" class="ghost" type="button" aria-label="Hide">Hide</button></div>
@@ -99,7 +107,7 @@
       <div id="prepDone" class="ready" style="display:none">All data ready — traffic is starting.</div>
     </div></div>
     <div class="muted" id="tAirport" style="margin-top:8px"></div>
-    <div style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap"><button id="tDep" class="ghost">Send a test departure</button><button id="tArr" class="ghost">Send a test arrival</button><button id="tClr" class="ghost">Remove traffic</button><button id="tRst" class="ghost" title="Stops and starts the LAIA Server service on this PC (about 20 seconds)">Restart LAIA Server</button><a href="/map" target="_blank" style="text-decoration:none"><button class="ghost" type="button">Open the live map</button></a></div>
+    <div class="ctl" style="margin-top:12px;display:flex;gap:10px;flex-wrap:wrap"><button id="tDep" class="ghost">Send a test departure</button><button id="tArr" class="ghost">Send a test arrival</button><button id="tClr" class="ghost">Remove traffic</button><button id="tRst" class="ghost" title="Stops and starts the LAIA Server service on this PC (about 20 seconds)">Restart LAIA Server</button><a href="/map" target="_blank" style="text-decoration:none"><button class="ghost" type="button">Open the live map</button></a></div>
     <div class="muted" id="tMsg" style="margin-top:8px"></div>
     <dl id="tList"></dl>
   </section>
@@ -111,6 +119,28 @@
 <script>
 const $=id=>document.getElementById(id);
 let boxesStarted=false;
+// The flight and traffic shown and controlled here are World's (one admin page, user 25 Dec): on the Hub they go through
+// /w/… to World while it's up; everywhere else (and on the Hub while World is down) they're this box's own.
+let W="", myRole="", roleSet=false;
+async function whereIsWorld(){
+  if(myRole!=="hub"){W="";return;}
+  try{const w=await (await fetch("/api/world",{cache:"no-store"})).json();W=w.self?"":"/w";
+    $("roNote").style.display="none";}catch{W="";}
+}
+async function setRole(s){
+  if(roleSet)return;roleSet=true;myRole=s.role||"full";
+  const names={hub:"HUB",world:"WORLD",learning:"LEARNING"};
+  if(names[myRole]){$("band").className=myRole;$("band").innerHTML=`${names[myRole]}<span class="sub2">${esc(s.machine)} · ${esc(location.host)}</span>`;}
+  if(myRole==="world"){
+    // World's own page: everything is done on the Hub's — sent there whenever the Hub answers.
+    try{const h=await (await fetch("/api/hub",{cache:"no-store"})).json();if(h.url){location.replace(h.url+"/");return;}}catch{}
+    document.body.classList.add("ro");
+    $("roNote").style.display="block";
+    $("roNote").textContent="This is World's own page, shown because the Hub isn't answering. Status only: the controls are on the Hub's page.";
+  }
+  if(myRole==="learning"){for(const id of ["simCard","flightCard","trafficCard"])$(id).hidden=true;}
+  if(myRole==="hub"){await whereIsWorld();setInterval(whereIsWorld,10000);$("tRst").textContent="Restart World";$("tRst").title="Restarts the box running World (the NUC, or this Hub while it stands in) — about 20 seconds";}
+}
 async function boxes(){
   try{
     const b=await (await fetch("/api/boxes")).json();
@@ -125,8 +155,11 @@ function dur(s){if(s<60)return s+"s";if(s<3600)return Math.floor(s/60)+" min";re
 async function poll(){
   try{
     const r=await fetch("/api/status");const s=await r.json();
+    await setRole(s);
+    // On the Hub, the flight is World's.
+    if(W){try{const ws=await (await fetch(W+"/api/status",{cache:"no-store"})).json();s.flight=ws.flight;s.sim=ws.sim;}catch{}}
     $("machine").textContent=`${s.machine} · version ${s.version} · up ${dur(s.uptimeSeconds)}`;
-    const title={hub:"LAIA Hub",learning:"LAIA Learning"}[s.role]||"LAIA Server";$("title").textContent=title;document.title=title;
+    const title={hub:"LAIA Hub",learning:"LAIA Learning",world:"LAIA World"}[s.role]||"LAIA Server";$("title").textContent=title;document.title=title;
     // LAIA World (25 Dec): no speech engine on the Hub or the Learning PC — its cards are hidden there; the Hub shows
     // the three boxes and "Update all now".
     for(const id of ["speechCard","voiceCard","radioCard"])$(id).hidden=s.role&&s.role!=="full";
@@ -173,7 +206,7 @@ $("say").addEventListener("submit",async e=>{
     const url=URL.createObjectURL(await r.blob());new Audio(url).play();$("sayMsg").textContent="";
   }catch(err){$("sayMsg").textContent="Failed: "+err}
 });
-async function traffic(path){$("tMsg").textContent="…";for(let i=0;i<30;i++){try{const r=await fetch(path,{method:"POST"});$("tMsg").textContent=(await r.json()).message;return;}catch(e){$("tMsg").textContent="LAIA Server isn't answering — it may be restarting after an update. Trying again… ("+(i+1)+")";await new Promise(z=>setTimeout(z,4000));}}$("tMsg").textContent="LAIA Server didn't answer for two minutes. Check that the LAIA PC is on, or click Restart LAIA Server.";}
+async function traffic(path){$("tMsg").textContent="…";for(let i=0;i<30;i++){try{const r=await fetch(W+path,{method:"POST"});$("tMsg").textContent=(await r.json()).message;return;}catch(e){$("tMsg").textContent="LAIA Server isn't answering — it may be restarting after an update. Trying again… ("+(i+1)+")";await new Promise(z=>setTimeout(z,4000));}}$("tMsg").textContent="LAIA Server didn't answer for two minutes. Check that the LAIA PC is on, or click Restart LAIA Server.";}
 $("tDep").addEventListener("click",()=>traffic("/api/traffic/test/departure"));
 $("tArr").addEventListener("click",()=>traffic("/api/traffic/test/arrival"));
 $("tClr").addEventListener("click",()=>traffic("/api/traffic/clear"));
@@ -181,7 +214,7 @@ $("tRst").addEventListener("click",()=>{if(confirm("Restart LAIA Server? Traffic
 let prepWanted=false,prepHidden=false,prepShown=false;
 document.querySelectorAll(".lvl button").forEach(b=>b.addEventListener("click",()=>{if(b.dataset.l!=="off"){prepWanted=true;prepHidden=false;}traffic("/api/traffic/level/"+b.dataset.l);}));
 $("prepClose").addEventListener("click",()=>{prepHidden=true;prepShown=false;$("prepBox").style.display="none";});
-async function pollTraffic(){try{const r=await fetch("/api/traffic");const t=await r.json();const st=t.status||{};
+async function pollTraffic(){if(myRole==="learning")return;try{const r=await fetch(W+"/api/traffic");const t=await r.json();const st=t.status||{};
   document.querySelectorAll(".lvl button").forEach(b=>{const on=b.dataset.l===st.level;b.classList.toggle("ghost",!on);});
   if($("speedMsg")&&st.speedTest)$("speedMsg").textContent=st.speedTest;
   if($("gateWarn")){$("gateWarn").textContent=st.gateData||"";$("gateWarn").hidden=!st.gateData;}
@@ -244,7 +277,7 @@ function fillGate(sel, g, apt, whyEl, aptEl){
 }
 async function loadGates(){
   try {
-    const r = await fetch("/api/usergates", { cache: "no-store" }); const d = await r.json();
+    const r = await fetch(W + "/api/usergates", { cache: "no-store" }); const d = await r.json();
     if (!d.ok) { $("gates").hidden = true; return; }
     $("gates").hidden = false;
     if (document.activeElement !== $("gDep") && document.activeElement !== $("gArr")) {
@@ -254,14 +287,14 @@ async function loadGates(){
   } catch {}
 }
 async function saveGates(){
-  try { await fetch("/api/usergates", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dep: $("gDep").value, arr: $("gArr").value }) }); } catch {}
+  try { await fetch(W + "/api/usergates", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dep: $("gDep").value, arr: $("gArr").value }) }); } catch {}
   loadGates();
 }
 $("gDep").addEventListener("change", saveGates);
 $("gArr").addEventListener("change", saveGates);
 loadGates(); setInterval(loadGates, 30000);
-$("speedBtn").addEventListener("click",async()=>{try{const r=await fetch("/api/speedtest",{method:"POST"});$("speedMsg").textContent=(await r.json()).message;}catch{$("speedMsg").textContent="Failed";}});
-$("reload").addEventListener("click",async()=>{$("planStatus").textContent="Loading…";try{const r=await fetch("/api/simbrief/reload",{method:"POST"});$("planStatus").textContent=(await r.json()).status;}catch(e){$("planStatus").textContent="Failed";}});
+$("speedBtn").addEventListener("click",async()=>{try{const r=await fetch(W+"/api/speedtest",{method:"POST"});$("speedMsg").textContent=(await r.json()).message;}catch{$("speedMsg").textContent="Failed";}});
+$("reload").addEventListener("click",async()=>{$("planStatus").textContent="Loading…";try{const r=await fetch(W+"/api/simbrief/reload",{method:"POST"});$("planStatus").textContent=(await r.json()).status;}catch(e){$("planStatus").textContent="Failed";}});
 poll();setInterval(poll,2000);
 </script>
 <p class="muted" style="text-align:center;font-size:12px;margin:18px 0 10px">Live and real traffic data: <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> · <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a></p>

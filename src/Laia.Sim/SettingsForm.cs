@@ -345,7 +345,7 @@ internal sealed class SettingsForm : Form
         };
         p.Controls.Add(Row(_cloudAddress, test));
         p.Controls.Add(testResult);
-        p.Controls.Add(Hint("Usually laia-nas (or laia-nuc). LAIA World works on your home network for now; reaching it from anywhere comes with sign-in."));
+        p.Controls.Add(Hint("laia-nas: the Hub. It sends LAIA Sim to World by itself (and to the Hub when World is down). LAIA World works on your home network for now; reaching it from anywhere comes with sign-in."));
 
         p.Controls.Add(FieldTitle("Connected to"));
         var status = _server is null

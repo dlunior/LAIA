@@ -63,6 +63,7 @@
   <div class="card">
     <div class="head"><img src="/logo.png" alt=""><h1>LAIA Live Map</h1><a href="/">Control page ›</a></div>
     <div class="sub" id="status">Connecting…</div>
+    <div class="sub" id="dest" style="margin-top:4px"></div>
     <div class="legend">
       <span><i class="sw" style="background:var(--warn)"></i>You</span>
       <span><i class="sw" style="background:var(--accent)"></i>Drawn in the sim</span>
@@ -424,7 +425,9 @@ function updateSky() {
   const show = $("tSky").checked;
   const seen = new Set(), seenDrawn = new Set();
   const showLabels = $("tLabels").checked;
+  const inList = new Set((data?.flights || []).map(x => x.id));
   if (show) for (const f of sky) {
+    if (inList.has(f.id)) continue;   // drawn near you: shown with the every-second list
     if (f.drawn) {
       seenDrawn.add(f.id);
       const icon = planeIcon(f.id === selected ? "#ffffff" : COLORS.drawn, f.hdg, 22);
@@ -720,6 +723,8 @@ async function poll() {
     const moving = data.flights.filter(f => !(f.kind === "parked" && f.phase === "parked")).length;
     $("status").textContent = a ? `${a.icao} ${a.name} · ${moving} moving, ${data.flights.length} in all · level ${data.level}${data.approach ? " · " + data.approach : ""}${data.peak ? " · peak test" : ""}${sky.length ? ` · ${sky.length} more in the sky nearby` : ""}${data.user ? "" : " · MSFS not connected"}`
       : (data.user ? "No traffic airport near you yet" : "Waiting for MSFS");
+    // Your flight (user, 25 Dec: the map is the pilots' page): the destination ahead, the runway to expect, the flights running.
+    $("dest").textContent = data.destination ? "Destination: " + data.destination : "";
     if (!centred && (a || data.user)) { centred = true; map.setView(a ? [a.lat, a.lon] : [data.user.lat, data.user.lon], 11); }
     render();
     drawPath(false);

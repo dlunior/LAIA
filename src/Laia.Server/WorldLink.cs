@@ -16,11 +16,13 @@ public sealed class WorldLocator(ServerState state, SettingsStore settings, ILog
     private DateTime _foundAt = DateTime.MinValue;
     private (ServerInfo? world, DateTime at) _active = (null, DateTime.MinValue);
     private bool? _wasUp;
+    private bool _stoodIn;   // World had been up and went down: the Hub stood in (a later return is a hand-back)
 
     /// <summary>The World box pilots should fly with, or null for "this box" (not the Hub, or World isn't answering).</summary>
-    public async Task<ServerInfo?> Active(CancellationToken ct)
+    public async Task<ServerInfo?> Active(CancellationToken ct, bool pilot = false)
     {
         if (!ServerRole.IsHub) return null;
+        if (pilot) WindsAloftReader.PilotSeenUtc = DateTime.UtcNow;   // a pilot's LAIA Sim asking: pilots are about
         await _gate.WaitAsync(ct);
         try
         {
@@ -44,9 +46,9 @@ public sealed class WorldLocator(ServerState state, SettingsStore settings, ILog
             var isUp = up is not null;
             if (_wasUp != isUp)
             {
-                if (isUp) log.LogInformation("World: {m} ({v}) answering — pilots fly with it{back}", up!.Machine, up.Version, _wasUp == false ? " (handed back from the Hub)" : "");
-                else if (_found is not null || _wasUp == true) log.LogInformation("World: {m} not answering on {v} — the Hub stands in for it until it's back", _found?.Machine ?? "the World box", state.Version);
-                else log.LogInformation("World: no World box found on the network — pilots fly with the Hub");
+                if (isUp) { log.LogInformation("World: {m} ({v}) answering — pilots fly with it{back}", up!.Machine, up.Version, _stoodIn ? " (handed back from the Hub)" : ""); _stoodIn = false; }
+                else if (_wasUp == true) { log.LogInformation("World: {m} not answering on {v} — the Hub stands in for it until it's back", _found?.Machine ?? "the World box", state.Version); _stoodIn = true; }
+                else log.LogInformation("World: no World box answering on {v} — pilots fly with the Hub", state.Version);
                 _wasUp = isUp;
             }
             _active = (up, DateTime.UtcNow);
@@ -116,7 +118,8 @@ public sealed class LogShipper(SettingsStore settings, ILogger<LogShipper> log) 
         var cutoff = DateTime.UtcNow.AddDays(-2);
         var files = new List<(string kind, string path)>();
         if (Directory.Exists(Paths.LogsDir))
-            files.AddRange(Directory.GetFiles(Paths.LogsDir, "*.log").Where(f => File.GetLastWriteTimeUtc(f) > cutoff).Select(f => ("logs", f)));
+            // The dated logs only: server.log and learning.log are the same lines again (25 Dec: everything was sent twice).
+            files.AddRange(Directory.GetFiles(Paths.LogsDir, "*.log").Where(f => File.GetLastWriteTimeUtc(f) > cutoff && Path.GetFileName(f) is not ("server.log" or "learning.log")).Select(f => ("logs", f)));
         var td = Laia.Server.TrafficCore.TrackRecorder.Dir;
         if (Directory.Exists(td))
             files.AddRange(Directory.GetFiles(td, "tracks-*").Where(f => File.GetLastWriteTimeUtc(f) > cutoff).Select(f => ("tracks", f)));

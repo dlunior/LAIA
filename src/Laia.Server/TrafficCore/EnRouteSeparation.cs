@@ -29,6 +29,8 @@ public sealed class EnRouteSeparation
         public double Cap = double.PositiveInfinity, Floor = double.NegativeInfinity, Lvl;
         public string? Why;
         public int? Side; public bool? SideUp;   // kept once chosen: above (+1) or below (−1) the other; up or down for a level change
+        public double ClearSince = double.NaN;   // when it was first seen clear (the decision is kept a while after)
+        public double Target = double.NaN;       // the height it was last sent to (every change is logged)
         public double AltAt(double clock) => Shown + Rate * (clock - At) * 1;   // clock in minutes, rate in ft/min
     }
 
@@ -232,6 +234,11 @@ public sealed class EnRouteSeparation
             var l0 = legs[i];
             double cap = double.PositiveInfinity, floor = double.NegativeInfinity, lvl = 0; string? why = null;
             _st.TryGetValue(l0.Id, out var st0);
+            // Where it actually is now — its decisions are made from here, not from its timetable's level (25 Dec, ACA1007:
+            // already held at 38,800 above the pilot, it was still judged "at your level" from its timetable's 37,000, and
+            // sent to 35,000 — through the pilot's level 0.8 nm away).
+            var cur = st0 is not null ? st0.AltAt(clock) : alt[i, 0];
+            double pFloor = double.NegativeInfinity, pCap = double.PositiveInfinity;   // the limits a pilot set (they win)
             var vectorFor = (string?)null; var vectorSign = 0;
             if (_trailObs.TryGetValue(l0.Id, out var to))
             {
@@ -257,7 +264,9 @@ public sealed class EnRouteSeparation
                     var isUser = o.Name.EndsWith("(you)");
                     var sameWay = Math.Abs(Geo2.Diff(hdg[i], o.Track)) <= 60 && o.GsKt > 60;
                     var onLevelChange = st0 is { Lvl: not 0, Why: not null };   // already given a level: kept, not switched back
-                    if (level[i] && Math.Abs(o.AltFt - alt[i, 0]) < 500 && sameWay && !onLevelChange)
+                    // Already kept above or below this one: that side stays for the whole encounter (handled below).
+                    var sideKept = st0 is { Side: not null, Why: not null } && st0.Why == o.Name;
+                    if (level[i] && Math.Abs(o.AltFt - cur) < 500 && sameWay && !onLevelChange && !sideKept)
                     {
                         // At its level going the same way: in trail by speed if it can be (user, 25 Nov: speed up the one
                         // ahead first — "that's usually the first thing they'll do"; the one behind slower; then a level,
@@ -289,16 +298,20 @@ public sealed class EnRouteSeparation
                             _trailObs[l0.Id] = (o.Name, newSpd[i]);
                             break;
                         }
-                        // Speed can't: a level of its own direction 2,000 ft away, chosen once and kept; or a vector.
-                        var upSide = st0?.SideUp ?? (alt[i, 0] < 39000);
-                        var target = DirLevel(l0, alt[i, 0] + (upSide ? 1500 : -1500), upSide);
+                        // Speed can't: a level of its own direction 2,000 ft away, chosen once and kept; or a vector. Never one
+                        // on the far side of the other aircraft from where it is now: once it's 300 ft or more to one side, only
+                        // that side (no crossing the other's level); level with it, either, the preferred first.
+                        var off = cur - o.AltFt;
+                        var upSide = Math.Abs(off) >= 300 ? off > 0 : st0?.SideUp ?? (cur < 39000);
+                        var target = DirLevel(l0, o.AltFt + (upSide ? 1500 : -1500), upSide);
                         if (LevelFree(i, target)) { var w = target - alt[i, 0]; if (lvl == 0 || Math.Abs(w) < Math.Abs(lvl)) { lvl = w; why = o.Name; } }
-                        else
+                        else if (Math.Abs(off) < 300)
                         {
-                            var other = DirLevel(l0, alt[i, 0] + (upSide ? -1500 : 1500), !upSide);
+                            var other = DirLevel(l0, o.AltFt + (upSide ? -1500 : 1500), !upSide);
                             if (LevelFree(i, other)) { var w = other - alt[i, 0]; if (lvl == 0 || Math.Abs(w) < Math.Abs(lvl)) { lvl = w; why = o.Name; } }
                             else { vectorFor = o.Name; vectorSign = V2.Cross(dir, o.p0 - pos[i, 0]) > 0 ? -1 : 1; }
                         }
+                        else { vectorFor = o.Name; vectorSign = V2.Cross(dir, o.p0 - pos[i, 0]) > 0 ? -1 : 1; }
                         break;
                     }
                     // Climbing or descending into it, or crossing at its level: kept 1,000 ft clear on the side it's on now —
@@ -306,11 +319,11 @@ public sealed class EnRouteSeparation
                     // 24 Nov: DAL8948 was told 37,000 above the user, then 35,000 below, as the user's altitude read a few feet
                     // either way of 36,000 — straight through the user's level twice).
                     var aboveNow = st0?.Side is { } sd ? sd > 0
-                        : baseRate[i] > 300 ? alt[i, 0] > o.AltFt + 300
-                        : baseRate[i] < -300 ? alt[i, 0] > o.AltFt - 300
-                        : alt[i, 0] >= o.AltFt;
-                    if (aboveNow) { var fl = DirLevel(l0, Math.Max(oAlt, o.AltFt) + 1000, true); if (fl > floor) { floor = fl; why = o.Name; } }
-                    else { var fl = DirLevel(l0, Math.Min(oAlt, o.AltFt) - 1000, false); if (fl < cap) { cap = fl; why = o.Name; } }
+                        : baseRate[i] > 300 ? cur > o.AltFt + 300
+                        : baseRate[i] < -300 ? cur > o.AltFt - 300
+                        : cur >= o.AltFt;
+                    if (aboveNow) { var fl = DirLevel(l0, Math.Max(oAlt, o.AltFt) + 1000, true); if (fl > floor) { floor = fl; why = o.Name; } if (isUser) pFloor = Math.Max(pFloor, fl); }
+                    else { var fl = DirLevel(l0, Math.Min(oAlt, o.AltFt) - 1000, false); if (fl < cap) { cap = fl; why = o.Name; } if (isUser) pCap = Math.Min(pCap, fl); }
                     break;
                 }
             }
@@ -359,6 +372,8 @@ public sealed class EnRouteSeparation
             {
                 var ang = 25.0;
                 var outMin = Math.Clamp(6 / (gs[i] / 60 * Math.Sin(ang * Math.PI / 180)), 2, 8);
+                // The time an earlier vector cost stays (it doesn't jump back to its schedule).
+                if (!double.IsNaN(l0.VecStart)) l0.SepLagMin += NetworkModel.VecLagMin(l0, clock);
                 l0.VecStart = clock; l0.VecOutMin = outMin; l0.VecAngle = vectorSign * ang;
                 Limits++;
                 events.Add(new Event(l0, $"turns {ang:0}° {(vectorSign > 0 ? "right" : "left")} for {outMin:0.#} min, then back on its route (no level free)", vectorFor));
@@ -366,8 +381,25 @@ public sealed class EnRouteSeparation
             var leg = legs[i];
             var baseNow = alt[i, 0];
             var limited = !double.IsInfinity(cap) || !double.IsInfinity(floor) || lvl != 0;
+            // A decision is kept until it's clearly over (25 Dec, ACA1007: dropped the moment one 2-second look found no
+            // conflict, and decided afresh — often the other way — on the next: 35,000 then 39,000 ten seconds apart): at
+            // least 2 minutes clear, and for a pilot, until they're 15 nm away or 3,000 ft apart.
+            if (_st.TryGetValue(leg.Id, out var sk) && sk.Why is not null)
+            {
+                if (limited) sk.ClearSince = double.NaN;
+                else
+                {
+                    if (double.IsNaN(sk.ClearSince)) sk.ClearSince = clock;
+                    var pilot = sk.Why.EndsWith("(you)") ? obs.FirstOrDefault(x => x.Name == sk.Why) : default;
+                    var pilotNear = pilot.Name is not null && (pilot.p0 - pos[i, 0]).Length < 15 * nm && Math.Abs(pilot.AltFt - cur) < 3000;
+                    if ((clock - sk.ClearSince) * 60 < 120 || pilotNear)
+                    { cap = sk.Cap; floor = sk.Floor; lvl = sk.Lvl; why = sk.Why; limited = true; }
+                }
+            }
             var held = Math.Max(Math.Min(baseNow, cap), floor);
-            if (floor > cap) held = cap;
+            // Limits that can't both be met: a pilot's wins — kept on its side of the pilot, never back to the pilot's level
+            // for another whole-sky flight (that one moves instead).
+            if (floor > cap) held = !double.IsNegativeInfinity(pFloor) && floor <= pFloor ? floor : cap;
             var target2 = held + lvl;
             var heldAtLimit = Math.Abs(held - baseNow) > 1;
             if (!_st.TryGetValue(leg.Id, out var s))
@@ -384,12 +416,15 @@ public sealed class EnRouteSeparation
             var wantRate = Math.Clamp((target2 - shown) * 2 + (heldAtLimit ? 0 : baseRate[i]), -maxR, maxR);
             var dtS = Math.Clamp((clock - s.At) * 60, 0, 10);
             var rate = s.Rate + Math.Clamp(wantRate - s.Rate, -500 * dtS, 500 * dtS);
-            if (limited && s.Why is null && why is not null)
+            // Every decision and every change of the height it's sent to is logged (25 Dec: ACA1007's turn back down
+            // through the pilot's level left no line in the log).
+            if (limited && why is not null && (s.Why is null || double.IsNaN(s.Target) || Math.Abs(target2 - s.Target) >= 500))
             {
                 Limits++;
                 var what = lvl != 0 ? $"to {target2:N0} ft (level change)" : held < baseNow ? $"levels at {target2:N0} ft, below" : $"levels at {target2:N0} ft, above";
-                events.Add(new Event(leg, what, why));
+                events.Add(new Event(leg, s.Why is null ? what : "now " + what, why));
             }
+            s.Target = limited ? target2 : double.NaN;
             if (limited) { s.Side ??= floor > double.NegativeInfinity ? 1 : cap < double.PositiveInfinity ? -1 : null; if (lvl != 0) s.SideUp ??= lvl > 0; }
             s.Shown = shown; s.Rate = rate; s.At = clock; s.Cap = cap; s.Floor = floor; s.Lvl = lvl; s.Why = limited ? why : null;
             if (!limited) { s.Side = null; s.SideUp = null; }
