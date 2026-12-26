@@ -109,6 +109,7 @@ public sealed class Flight
     /// <summary>Seconds its current delay vectors add (cleared when its route is built again); the planner counts
     /// without them. Whether the runway planner has seen it yet.</summary>
     public double DetourSec;
+    public double PredLogAt = -999;
     /// <summary>The real arrival flow it belongs to (the 30° sector it comes from, AirportProfile.Sector), or null.</summary>
     public int? FlowSector;
     public double FlowHdg = double.NaN;   // the runway heading it was measured from
@@ -1518,6 +1519,29 @@ public sealed partial class TrafficWorld
             catch (Exception ex) { Log($"{f.Callsign}: re-plan onto the real data failed: {ex.Message}"); }
             finally { f.ConeFollow = false; }
             if (!built) continue;
+            // Never a shortcut in place of spacing (agreed 26 Dec, KBOS: AAL469's spacing turn was refused for its 66° join
+            // and the re-plan from where it was cut straight in, the 49 s it was turned for gone — 1.0 nm from JBU1922):
+            // the time the new way saves is put back — the downwind extended (straight or curved), else a longer way in
+            // inside the real cone; if neither can, it keeps the way it had.
+            if (oPath is not null && f.Rwy is not null)
+            {
+                var gsMs = Math.Max(140, f.Gs) * Kt;
+                var lostSec = ((oThr - oS) - (f.ThrS - f.S)) / gsMs;
+                if (lostSec > 15)
+                {
+                    var left = Trombone(f, lostSec, $"keeping the {lostSec:0} s its spacing turn gave");
+                    if ((double.IsNaN(left) || left > 30) && f.ConeWays is not null)
+                        left = ConePick(f, double.IsNaN(left) ? lostSec : left, $"keeping the {lostSec:0} s its spacing turn gave");
+                    if (double.IsNaN(left) || left > 30)
+                    {
+                        f.Path = oPath; f.S = oS; f.ThrS = oThr; f.Via = oVia; f.ConeWays = oWays; f.ConeInside = oIn;
+                        (f.Route, f.StarNm, f.AppNm, f.VectorRejoinS, f.DetourSec) = (oRoute, oStar, oApp, oRej, oDet);
+                        (f.SpeedLimits, f.AltLimits, f.Checks, f.Fixes) = (oSpd, oAlt, oChk, oFix);
+                        Log($"{f.Callsign}: re-plan onto the real-data path not made — it would cut {lostSec:0} s off the spacing it was turned for, and no longer downwind or way in could put it back; keeps its way");
+                        continue;
+                    }
+                }
+            }
             var saveS = f.S; f.S = 0;
             var meet = PlannedMeet(f);
             static string Who(string? m) => m is null ? "" : m.Split(" in ")[0];
@@ -2142,14 +2166,20 @@ public sealed partial class TrafficWorld
     /// </summary>
     internal Flight? SpawnFromNetwork(ScheduleLeg l, NetPos np)
     {
-        var b0 = _builds; var bms0 = _buildTicks;
+        var b0 = _builds; var bms0 = _buildTicks; var rh0 = _rvHits; var rm0 = _rvMisses; var rt0 = _rvTicks;
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var f = SpawnFromNetworkCore(l, np);
         var ms = sw.Elapsed.TotalMilliseconds;
         if (ms > 100 && !_testTake)
         {
             var nb = _builds - b0; var bms = (_buildTicks - bms0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            Log($"{Apt.Icao}: take-over of {l.Callsign} took {ms:0} ms — {nb} way{(nb == 1 ? "" : "s")} in built ({bms:0} ms), the rest {ms - bms:0} ms{(f is null && _takePending ? "; placing it goes on next update" : f is null ? $"; not taken ({_takeWhy})" : "")}");
+            var rm = _rvMisses - rm0; var rh = _rvHits - rh0; var rms = (_rvTicks - rt0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            Log($"{Apt.Icao}: take-over of {l.Callsign} took {ms:0} ms — {nb} way{(nb == 1 ? "" : "s")} in built ({bms:0} ms; real-track search {rm} worked out ({rms:0} ms), {rh} remembered), the rest {ms - bms:0} ms{(f is null && _takePending ? "; placing it goes on next update" : f is null ? $"; not taken ({_takeWhy})" : "")}");
+        }
+        else if (!_testTake && _rvMisses - rm0 > 0)
+        {
+            var rms = (_rvTicks - rt0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            Log($"{Apt.Icao}: take-over of {l.Callsign} took {ms:0} ms — real-track search worked out {_rvMisses - rm0} time{(_rvMisses - rm0 == 1 ? "" : "s")} ({rms:0} ms), {_rvHits - rh0} remembered");
         }
         return f;
     }
@@ -4807,13 +4837,29 @@ public sealed partial class TrafficWorld
             {
                 if (o == f || o.Done || o.OnGround || o.Path is null) continue;
                 if ((o.Pos - f.Pos).Length > 40 * nm) continue;
-                // Two arrivals to the same runway are spaced by the sequence, not by this check.
-                if (o.Kind == "arrival" && f.Kind == "arrival" && o.Rwy?.Runway == f.Rwy?.Runway) continue;
+                // Two arrivals to the same runway count too, until both are lined up on the final in order (agreed 26 Dec,
+                // KBOS: AAL469 was re-planned straight across JBU1922's way in, both for 22L — this check skipped them as
+                // "spaced by the sequence" — and came within 1.0 nm and 311 ft). Near the user (within their drawing range,
+                // or at the airport they're landing at): 10 nm on a STAR, 7 on downwind or vectors, 5 on the final, by
+                // distance alone; elsewhere 3 nm or 1,000 ft.
+                var sameRwy = o.Kind == "arrival" && f.Kind == "arrival" && f.Rwy is not null && o.Rwy?.Runway == f.Rwy.Runway;
                 var so = o.S + Math.Max(120, o.Gs) * Kt * t;
-                // An arrival on its final by then (15 nm or less to go): the sequence and the runway rules own it — side-by-side
-                // finals to parallel runways are normal, not a meeting.
-                if (o.Kind == "arrival" && o.Phase != "go-around" && o.ThrS - so < 15 * nm) continue;
+                // An arrival to another runway on its final by then (15 nm or less to go): the runway rules own it —
+                // side-by-side finals to parallel runways are normal, not a meeting.
+                if (!sameRwy && o.Kind == "arrival" && o.Phase != "go-around" && o.ThrS - so < 15 * nm) continue;
                 var po = o.Path.At(Math.Min(o.Path.Length, so)).p;
+                if (sameRwy)
+                {
+                    var r = f.Rwy!;
+                    bool Lined(V2 q) => Math.Abs(r.Offset(q)) < 0.6 * nm && r.Along(q) < 0 && r.Along(q) > -15 * nm;
+                    if (o.Phase != "go-around" && Lined(pf) && Lined(po)) continue;
+                    var nearUser = UserArr is not null || (UserPos is { } up0 && !UserOnGround && (up0 - pf).Length < 60 * nm);
+                    var toGoNm = Math.Max(f.ThrS - f.S - gs * Kt * t, o.ThrS - so) / nm;
+                    var appNm = double.IsNaN(f.AppNm) || f.AppNm <= 0 ? 20 : f.AppNm;
+                    var needNm = !nearUser ? 3 : Lined(pf) || Lined(po) ? 5 : toGoNm <= appNm + 0.5 ? 7 : 10;
+                    if ((pf - po).Length < needNm * nm && (nearUser || Math.Abs(zf - Z(o, t)) < 1000)) return $"{o.Callsign} in {t / 60:0.0} min";
+                    continue;
+                }
                 if ((pf - po).Length < 3 * nm && Math.Abs(zf - Z(o, t)) < 1000) return $"{o.Callsign} in {t / 60:0.0} min";
             }
             // The user too, along their predicted way at their speed (user, 13 Dec, KORD–KSEA: QXE2016 vectored to 2.5 nm
@@ -7379,6 +7425,41 @@ public sealed partial class TrafficWorld
     /// than three real arrivals flew the STAR, or they stayed on it to its end (then the STAR and the usual vectors apply).
     /// </summary>
     private (int cut, List<V2> pts)? RealVectors(RunwayEnd rwy, List<AirPoint> starPts)
+    {
+        if (Learned is not { Samples.Count: > 0 } prof0) return null;
+        // Remembered per runway, STAR and departure runways in use (agreed 26 Dec, KBOS: take-overs took 200–400 ms, nearly
+        // all of it building the way in — this went through every learned real track, point by point, for every aircraft):
+        // worked out again only when one of those or the learned tracks change. Timed, first try and remembered, for the
+        // take-over line.
+        var deps = (DepRwys.Count > 0 ? DepRwys : DepRwy is null ? new List<RunwayEnd>() : new() { DepRwy }).Select(d => d.Ident).OrderBy(x => x);
+        var key = $"{rwy.Ident}|{starPts.Count}|{(starPts.Count > 0 ? $"{starPts[0].P.X:0},{starPts[0].P.Y:0},{starPts[^1].P.X:0},{starPts[^1].P.Y:0},{starPts[starPts.Count / 2].P.X:0}" : "")}|{string.Join(",", deps)}";
+        lock (_rvCache)
+        {
+            if (!ReferenceEquals(_rvFor, prof0)) { _rvCache.Clear(); _rvFor = prof0; }
+            if (_rvCache.TryGetValue(key, out var hit))
+            {
+                Interlocked.Increment(ref _rvHits);
+                _fanFound = hit.fan;
+                _depIdsNow = deps.ToHashSet();
+                return hit.res;
+            }
+        }
+        var t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+        (int cut, List<V2> pts)? res = null;
+        try { res = RealVectorsCore(rwy, starPts); }
+        finally
+        {
+            Interlocked.Increment(ref _rvMisses); Interlocked.Add(ref _rvTicks, System.Diagnostics.Stopwatch.GetTimestamp() - t0);
+            lock (_rvCache) if (ReferenceEquals(_rvFor, prof0)) _rvCache[key] = (res, res is null ? null : _fanFound);
+        }
+        return res;
+    }
+    private readonly Dictionary<string, ((int cut, List<V2> pts)? res, List<(double leaveNm, V2 leave, List<V2> rest)>? fan)> _rvCache = new();
+    private object? _rvFor;
+    private int _rvHits, _rvMisses;
+    private long _rvTicks;
+
+    private (int cut, List<V2> pts)? RealVectorsCore(RunwayEnd rwy, List<AirPoint> starPts)
     {
         if (Learned is not { Samples.Count: > 0 } prof) return null;
         var nm = Geo2.MPerNm;
@@ -10417,7 +10498,7 @@ public sealed partial class TrafficWorld
             if (leg.Length > 300 && V2.Dot(leg.Unit, rwy.Dir) > -0.5) continue;
             ia = i; break;
         }
-        if (ia < 0) { f.BaseTurnNm = double.NaN; return double.NaN; }
+        if (ia < 0) { f.BaseTurnNm = double.NaN; return CurvedTrombone(f, addSec, why); }
         V2 pA = pts0[ia], pB = pts0[ia + 1], pC = pts0[ia + 2];
         var side = Math.Sign(rwy.Offset(pA));
         var dw = Math.Abs(rwy.Offset(pA));
@@ -10558,6 +10639,119 @@ public sealed partial class TrafficWorld
         return (wantNm - newNm) * 2 * nm / gs;
     }
     private int _trombones;
+
+    /// <summary>The closest two arrivals to the same runway come in the next 2 minutes, both flown as planned (nm), and
+    /// whether that's inside 3 nm and 1,000 ft — positions where both are lined up on the final in order don't count.</summary>
+    private (double nm, bool loss) PredictedGap(Flight f, Flight leader, double dth)
+    {
+        var nm = Geo2.MPerNm; var r = f.Rwy!;
+        bool Lined(V2 q) => Math.Abs(r.Offset(q)) < 0.6 * nm && r.Along(q) < 0 && r.Along(q) > -15 * nm;
+        double best = double.PositiveInfinity; var loss = false;
+        var gf = Math.Max(120, f.Gs) * Kt; var gl = Math.Max(120, leader.Gs) * Kt;
+        for (var t = 10.0; t <= 120; t += 10)
+        {
+            var sf = f.S + gf * t; var sl = leader.S + gl * t;
+            if (sf >= f.ThrS || sl >= leader.ThrS) break;
+            var pf = f.Path!.At(Math.Min(f.Path.Length, sf)).p; var pl = leader.Path!.At(Math.Min(leader.Path.Length, sl)).p;
+            if (Lined(pf) && Lined(pl)) continue;
+            var d = (pf - pl).Length / nm;
+            var zf = f.AltFt + Math.Clamp(f.Vs, -3000, 3000) * t / 60; var zl = leader.AltFt + Math.Clamp(leader.Vs, -3000, 3000) * t / 60;
+            if (d < best) best = d;
+            if (d < 3 && Math.Abs(zf - zl) < 1000) loss = true;
+        }
+        return (best, loss);
+    }
+
+    /// <summary>
+    /// The downwind extended on a curved way in (agreed 26 Dec, KBOS: AAL469, 49 s short on a real-track path north beside
+    /// the airport, got a dogleg instead — the trombone only knew a square downwind/base corner, and real-track paths turn
+    /// in on a curve): the point where the way in stops heading out beside the runway and turns in is found; the aircraft
+    /// keeps going out that way for longer and turns in along the same curve, moved further out, onto a longer final —
+    /// half the time to lose each way, 4 nm at a time, no further out than controllers really turn this flow, inside the
+    /// real-data cone. NaN when the way ahead has no such outbound leg beside the runway (or nothing to lose).
+    /// </summary>
+    private double CurvedTrombone(Flight f, double addSec, string why)
+    {
+        if (addSec <= 10 || f.Path is not { } path || f.Rwy is not { } rwy) return double.NaN;
+        var nm = Geo2.MPerNm;
+        var pts0 = path.Points; var keptS = path.KeptS;
+        var first = -1;
+        for (var i = 0; i < pts0.Count; i++) if (keptS[i] > f.S + 1) { first = i; break; }
+        var thrIndex0 = pts0.Count - 2;
+        if (first < 0 || thrIndex0 <= first + 1) return double.NaN;
+        // Where it joins the final (within 0.3 nm of the centreline, more than a mile out).
+        var j = -1;
+        for (var i = first; i < thrIndex0; i++) if (Math.Abs(rwy.Offset(pts0[i])) < 0.3 * nm && rwy.Along(pts0[i]) < -1 * nm) { j = i; break; }
+        if (j <= first) return double.NaN;
+        // The turn-in point: the furthest out along the runway's line before the join.
+        var k = first;
+        for (var i = first; i < j; i++) if (rwy.Along(pts0[i]) < rwy.Along(pts0[k])) k = i;
+        if (k <= first || keptS[k] - f.S < 1.5 * nm) return double.NaN;   // already turning in: speed does the rest
+        // Reached along a downwind: beside the runway (a mile or more off its line), heading out, at least 1.5 nm of it.
+        var into = pts0[k] - pts0[k - 1];
+        if (Math.Abs(rwy.Offset(pts0[k])) < 1.0 * nm || into.Length < 50 || V2.Dot(into.Unit, rwy.Dir) > -0.5) return double.NaN;
+        var outFrom = Math.Max(rwy.Along(f.Pos), rwy.Along(pts0[first]));
+        if (outFrom - rwy.Along(pts0[k]) < 1.5 * nm) return double.NaN;
+        var gs = Math.Max(140, (Math.Min(f.Gs, 230) + f.P.Vapp + 20) / 2) * Kt;
+        var baseNm = -rwy.Along(pts0[k]) / nm;
+        var maxNm = f != UserArr && ConeFor(rwy) is not null ? 30.0
+            : FlowFor(rwy, f.FlowSector) is { BaseP90: var p90 } && !double.IsNaN(p90) ? Math.Clamp(p90 + 2, 12, 30) : 25.0;
+        var wantNm = addSec * gs / 2 / nm;
+        var dNm = Math.Min(Math.Min(wantNm, 4), maxNm - baseNm);
+        if (dNm < 0.3) return addSec;
+        var outDir = rwy.Dir * -1;
+        (List<V2> pts, int kNew, int thr) Build(double d)
+        {
+            var l = new List<V2> { f.Pos };
+            for (var i = first; i <= k; i++) l.Add(pts0[i]);
+            var kn = l.Count;
+            for (var i = k; i <= j; i++) l.Add(pts0[i] + outDir * (d * nm));
+            for (var i = j; i < pts0.Count; i++) l.Add(pts0[i]);
+            return (l, kn, l.Count - 2);
+        }
+        var b = Build(dNm);
+        if (f != UserArr && ConeFor(rwy) is { } tcone)
+        {
+            var cur = new List<V2> { f.Pos };
+            for (var i = first; i < pts0.Count; i++) cur.Add(pts0[i]);
+            var oldOut = ConeOut(tcone, cur, rwy);
+            while (ConeOut(tcone, b.pts, rwy) > oldOut + 0.5)
+            {
+                dNm -= 0.5;
+                if (dNm < 0.3) { f.LastTrombone = Time; return addSec; }
+                b = Build(dNm);
+            }
+        }
+        if (RouteProblem(b.pts, b.thr, rwy) is { } bad)
+        {
+            _routesRefused++;
+            if (f.RefusedNote != "cbase") { f.RefusedNote = "cbase"; Log($"{f.Callsign}: route refused — downwind extended {dNm:0.0} nm on its curved way in: {bad}; keeps its way in"); }
+            f.LastTrombone = Time;
+            return double.NaN;
+        }
+        var oldS = f.S; var oldKS = keptS[k];
+        var oldLimits = f.SpeedLimits.Where(l => l.S > oldS).ToList();
+        var oldAlt = f.AltLimits.Where(c => c.S > oldS).ToList();
+        var oldChecks = f.Checks.Where(c => c.S > oldS).ToList();
+        var oldFixes = f.Fixes.Where(c => c.S > oldS).ToList();
+        f.Path = AirPath(b.pts, i => i >= b.thr ? 1 : i == 0 ? Math.Max(f.Ias, 160) : 200, f.AltFt, from: f);
+        var newKS = f.Path.PointS[b.kNew];
+        double Map(double sOld) => sOld <= oldKS ? sOld - oldS : sOld - oldKS + newKS;
+        f.SpeedLimits = oldLimits.Select(l => (Map(l.S), l.Kt)).ToList();
+        f.AltLimits = oldAlt.Select(c => (Map(c.S), c.Min, c.Max)).ToList();
+        f.Checks = oldChecks.Select(c => (Map(c.S), c.Fix, c.Min, c.Max, c.Kt)).ToList();
+        f.Fixes = oldFixes.Select(c => (Map(c.S), c.Fix)).ToList();
+        f.ThrS = f.Path.PointS[b.thr];
+        f.S = 0;
+        ReapplyRealBand(f);
+        f.EtaAt = -99;
+        f.LastTrombone = Time;
+        f.BaseTurnNm = baseNm + dNm;
+        f.Mgr = "downwind extended";
+        _trombones++;
+        Log($"{f.Callsign}: downwind extended {dNm:0.0} nm on its curved way in, turning in {baseNm + dNm:0.0} nm out (was {baseNm:0.0}) — {why}");
+        return Math.Max(0, (wantNm - dNm) * 2 * nm / gs);
+    }
 
     private int _vectors, _speedAssigns, _holds, _orbits, _breakoffs;
     private readonly Dictionary<int, (Flight f, double t)> _lastLanding = new();
@@ -13157,6 +13351,21 @@ public sealed partial class TrafficWorld
                 // floor): a hold only when the shortfall is more than that.
                 if (!(gap > 0 && tooCloseNow(gap, needNm))) short_ -= Math.Max(0, dth - 20) * (3600 / 210.0 - 3600 / 250.0) + (dth > 12 ? 10 : 0);
                 var tooClose = gap > 0 && tooCloseNow(gap, needNm);
+                // Heading for too close within 2 minutes, both flown as planned (agreed 26 Dec, KBOS: AAL469 closed on
+                // JBU1922 from 5.5 to 1.0 nm in under two minutes and was only broken off at 1.1 nm): not both lined up on
+                // the final in order. Near the user 10 nm on a STAR, 7 on downwind or vectors, 5 on the final — speed and
+                // the downwind take that; under 3 nm and 1,000 ft (radar separation about to go) vectors or a break-off
+                // come now, not at 1 nm.
+                var (predNm, predLoss) = leader != UserArr && leader.Path is not null && f.Path is not null ? PredictedGap(f, leader, dth) : (double.PositiveInfinity, false);
+                var nearU = UserArr is not null || (UserPos is { } upz && !UserOnGround && (upz - f.Pos).Length < 60 * Geo2.MPerNm);
+                var predNeed = !nearU ? 3 : OnFinal(f, dth) || OnFinal(leader, leaderD) ? 5 : dth <= (double.IsNaN(f.AppNm) || f.AppNm <= 0 ? 20 : f.AppNm) + 0.5 ? 7 : 10;
+                var predClose = !tooClose && predNm < predNeed;
+                if (predClose && (predLoss || f.PredLogAt < Time - 60))
+                {
+                    f.PredLogAt = Time;
+                    Log($"{f.Callsign}: heading for {predNm:0.0} nm from {leader.Callsign} within 2 minutes ({predNeed:0} nm needed here){(predLoss ? " — radar separation about to go: acting now" : " — spacing it now")}");
+                }
+                if (predLoss) tooClose = true;
                 // The "one ahead" predicted to land well after this one is a mix-up in the order for the sequence to sort
                 // out, not a reason to stretch, vector or break off (22 Nov, KMSP: one pass put the user on final 279 s
                 // behind SWA4367 as its leader; its downwind went from a 10.6 to a 22.2 nm base turn, then back, and it
@@ -13174,6 +13383,7 @@ public sealed partial class TrafficWorld
                     f.LastTrombone = Time;
                     var wantGap = ThresholdGapNeeded(leader, f, forDepartures: false) + 10;
                     var add = Math.Max(wantGap - gapSec, depAdd);
+                    if (predClose) add = Math.Max(add, 30);   // heading for too close: the downwind takes it first
                     // Never catching up on a leader that isn't on its plan — broken off, rejoining, on vectors or just
                     // gone around: its predicted time is far too late (21 Nov, KATL: SWA727 took a shorter real track to
                     // close "405 s behind DAL3127" while DAL3127 was on its second break-off loop; DAL3127 landed first

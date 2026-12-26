@@ -36,14 +36,54 @@ public static class HostUpdate
         catch (Exception ex) { log.LogInformation("Update helper not written ({msg})", ex.Message); }
     }
 
-    /// <summary>The control page asks for an update: the helper picks it up within 5 minutes.</summary>
+    /// <summary>The control page asks for an update: the helper picks it up within 5 minutes — once nobody flying on this
+    /// box is in the air (user, 26 Dec: "Update all now" restarted World at 22,000 ft and the traffic around him was
+    /// rebuilt from scratch). Asked again within 15 minutes while held, it updates anyway.</summary>
     public static (bool ok, string message) Request()
     {
         if (!InContainer) return (false, "This box doesn't run in a container.");
         if (!HelperRunning)
             return (false, "This box's update helper isn't running yet: its scheduled task needs setting up once (Claude has the steps). It updates itself only when that's done.");
+        var who = AirborneWho?.Invoke();
+        if (who is not null)
+        {
+            var again = File.Exists(Flag) && File.ReadAllText(Flag).StartsWith("held") && DateTime.UtcNow - File.GetLastWriteTimeUtc(Flag) < TimeSpan.FromMinutes(15);
+            if (again)
+            {
+                File.WriteAllText(Flag, "force " + DateTime.UtcNow.ToString("o"));
+                return (true, $"Updating anyway (asked twice): within 5 minutes it restarts on the newest LAIA — {who}'s traffic is rebuilt.");
+            }
+            File.WriteAllText(Flag, "held " + DateTime.UtcNow.ToString("o"));
+            return (true, $"World will update after {who} lands (press Update all now again to update anyway).");
+        }
         File.WriteAllText(Flag, DateTime.UtcNow.ToString("o"));
         return (true, "Update asked for: within 5 minutes it fetches the newest LAIA and restarts if there's a new version.");
+    }
+
+    /// <summary>Who is in the air flying on this box (null when nobody): set at start.</summary>
+    public static Func<string?>? AirborneWho { get; set; }
+    private static string Hold => Path.Combine(Paths.DataDir, "update-hold");
+
+    /// <summary>Every 30 s: the "update-hold" file is kept fresh while someone is in the air here, so the helper waits
+    /// (the nightly update too); removed when everyone's down.</summary>
+    public static async Task HoldLoop(ILogger log, CancellationToken ct)
+    {
+        if (!InContainer) return;
+        string? was = null;
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var who = AirborneWho?.Invoke();
+                if (who is not null) File.WriteAllText(Hold, who);
+                else if (File.Exists(Hold)) File.Delete(Hold);
+                if (who != was && (who is null) != (was is null))
+                    log.LogInformation(who is not null ? "Updates held: {who} is in the air (this box updates once everyone's down)" : "Updates no longer held: nobody in the air{x}", who ?? "", File.Exists(Flag) ? " — the update asked for goes ahead" : "");
+                was = who;
+            }
+            catch { }
+            try { await Task.Delay(TimeSpan.FromSeconds(30), ct); } catch (OperationCanceledException) { break; }
+        }
     }
 
     /// <summary>One line for the control page: how this box updates and when it last did.</summary>
@@ -72,9 +112,16 @@ export PATH="$PATH:/usr/local/bin:/usr/bin:/bin"
 D="$(cd "$(dirname "$0")" && pwd)"
 touch "$D/host-update.seen"
 why=""
-if [ -f "$D/update-now" ]; then rm -f "$D/update-now"; why="asked from the control page"; fi
+# Held while a pilot flying on this box is in the air (LAIA keeps "update-hold" fresh then): the asked-for update waits,
+# and so does the nightly one — unless the control page was asked twice ("force").
+hold=""
+if [ -n "$(find "$D/update-hold" -mmin -2 2>/dev/null)" ]; then hold=1; fi
+if [ -f "$D/update-now" ]; then
+  if [ -n "$hold" ] && ! grep -q '^force' "$D/update-now"; then exit 0; fi
+  rm -f "$D/update-now"; why="asked from the control page"
+fi
 today=$(date +%F); now=$(date +%H%M)
-if [ -z "$why" ] && (( 10#$now >= 430 )) && [ "$(cat "$D/host-update.night" 2>/dev/null)" != "$today" ]; then
+if [ -z "$why" ] && [ -z "$hold" ] && (( 10#$now >= 430 )) && [ "$(cat "$D/host-update.night" 2>/dev/null)" != "$today" ]; then
   echo "$today" > "$D/host-update.night"; why="nightly"
 fi
 [ -n "$why" ] || exit 0

@@ -101,7 +101,7 @@ public sealed class WindsAloftReader(WorldAirports airports, NasrDb nasr, Settin
     {
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(45) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("LAIA-Server/1.0 (+https://github.com/dlunior/LAIA)");
-        await Task.Delay(TimeSpan.FromSeconds(20), ct).ContinueWith(_ => { });
+        if (!ServerRole.IsWorld) await Task.Delay(TimeSpan.FromSeconds(20), ct).ContinueWith(_ => { });
         // LAIA World (user, 25 Dec: the NAS, the NUC and the Learning PC each read Open-Meteo every hour from the one home
         // address, and the NUC was refused for 1–7 hours at a time — traffic away from the pilot flew surface winds): only
         // the Hub reads the forecast; World takes it from the Hub; the Learning PC flies no traffic and needs none.
@@ -175,7 +175,23 @@ public sealed class WindsAloftReader(WorldAirports airports, NasrDb nasr, Settin
     private async Task FromHubLoop(HttpClient http, CancellationToken ct)
     {
         Status = "from the Hub";
-        var lastOwn = DateTime.MinValue; var said = false;
+        var lastOwn = DateTime.MinValue; var said = false; var ever = false;
+        // The last forecast taken, kept on disk (user, 26 Dec, KBOS–KCRW: after World restarted mid-flight its traffic flew
+        // the pilot's own wind at every height for 5.5 minutes, until its first 5-minute check with the Hub): loaded at
+        // start when under 3 hours old; then the Hub is asked every 30 s until it answers.
+        var cache = Path.Combine(Paths.DataDir, "winds-from-hub.json");
+        try
+        {
+            if (File.Exists(cache) && System.Text.Json.JsonSerializer.Deserialize<WForecast>(await File.ReadAllTextAsync(cache, ct), new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)) is { Stations.Count: > 0 } c
+                && DateTime.UtcNow - c.At < TimeSpan.FromHours(3))
+            {
+                Field.SetForecast(c.Stations.Select(x => new WindsAloft.Station(x.Id, x.Lat, x.Lon, x.Elev, x.W.Select(v => v is { Length: 2 } q ? (V2?)new V2(q[0], q[1]) : null).ToArray())), c.At);
+                _lastOk = c.At;
+                Status = $"{c.Stations.Count} stations kept from the Hub's last forecast (read {c.At:HH:mm}Z)";
+                log.LogInformation("Winds aloft: the Hub's last forecast loaded at start ({n} stations, read {at:HH:mm}Z)", c.Stations.Count, c.At);
+            }
+        }
+        catch (Exception ex) { log.LogDebug("Winds cache: {msg}", ex.Message); }
         while (!ct.IsCancellationRequested)
         {
             var got = false;
@@ -190,8 +206,10 @@ public sealed class WindsAloftReader(WorldAirports airports, NasrDb nasr, Settin
                         Field.SetForecast(f.Stations.Select(x => new WindsAloft.Station(x.Id, x.Lat, x.Lon, x.Elev, x.W.Select(v => v is { Length: 2 } q ? (V2?)new V2(q[0], q[1]) : null).ToArray())), f.At);
                         Status = $"{f.Stations.Count} stations from the Hub {hub.Machine} (read {f.At:HH:mm}Z)";
                         if (!said) { said = true; log.LogInformation("Winds aloft: taken from the Hub {m} ({n} stations, read {at:HH:mm}Z) — World doesn't read Open-Meteo itself", hub.Machine, f.Stations.Count, f.At); }
+                        try { await File.WriteAllTextAsync(cache, System.Text.Json.JsonSerializer.Serialize(f, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)), ct); } catch { }
                     }
                     got = f is { Stations.Count: > 0 };
+                    if (got) ever = true;
                     if (got) _lastOk = f!.At > _lastOk ? f.At : _lastOk;
                 }
             }
@@ -209,7 +227,7 @@ public sealed class WindsAloftReader(WorldAirports airports, NasrDb nasr, Settin
                 }
                 else log.LogInformation("Winds aloft: none from the Hub for 3 hours, and not read here either ({why})", string.Join(" · ", why));
             }
-            try { await Task.Delay(TimeSpan.FromMinutes(5), ct); } catch (OperationCanceledException) { break; }
+            try { await Task.Delay(ever ? TimeSpan.FromMinutes(5) : TimeSpan.FromSeconds(30), ct); } catch (OperationCanceledException) { break; }
         }
     }
 }

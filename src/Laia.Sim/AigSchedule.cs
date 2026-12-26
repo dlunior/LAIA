@@ -73,10 +73,11 @@ internal static class AigSchedules
     /// tab-separated file (header "LAIA-NET 1 time", then airline, operator, type, reg, flight, dep, arr,
     /// dep minute, arr minute, title). The server reads it in TrafficCore/Network.cs: keep the two in step.
     /// </summary>
-    public static (byte[] gz, int legs)? ReadAll(string community, AigCatalog catalog)
+    public static (byte[] gz, int legs, string hash)? ReadAll(string community, AigCatalog catalog)
     {
         using var ms = new MemoryStream();
         var n = 0;
+        using var sha = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
         (int files, int notInstalled, double seconds)? stats;
         using (var z = new GZipStream(ms, CompressionLevel.Optimal, leaveOpen: true))
         using (var w = new StreamWriter(z, new System.Text.UTF8Encoding(false)))
@@ -86,12 +87,14 @@ internal static class AigSchedules
             stats = Scan(community, catalog, (_, _) => true, l =>
             {
                 n++;
-                w.Write($"{C(l.Airline)}\t{C(l.Operator)}\t{C(l.Type)}\t{C(l.Reg)}\t{C(l.Flight)}\t{C(l.Dep)}\t{C(l.Arr)}\t{l.DepMin}\t{l.ArrMin}\t{C(l.Title)}\n");
+                var line = $"{C(l.Airline)}\t{C(l.Operator)}\t{C(l.Type)}\t{C(l.Reg)}\t{C(l.Flight)}\t{C(l.Dep)}\t{C(l.Arr)}\t{l.DepMin}\t{l.ArrMin}\t{C(l.Title)}\n";
+                sha.AppendData(System.Text.Encoding.UTF8.GetBytes(line));
+                w.Write(line);
             });
         }
         if (stats is null) return null;
         Log.Write($"AIG schedules: whole sky — {n} flights a week from {stats.Value.files} airline files ({ms.Length / 1024} kB), {stats.Value.notInstalled} more need models that aren't installed; read in {stats.Value.seconds:0.0} s");
-        return (ms.ToArray(), n);
+        return (ms.ToArray(), n, Convert.ToHexString(sha.GetHashAndReset()));
     }
 
     /// <summary>One pass over the AIG flight plans, handing over every wanted leg flown by an installed model.</summary>
@@ -182,9 +185,19 @@ internal sealed class ScheduleUploader
                 Log.Write("AIG schedules: reading every schedule for the whole sky");
                 var data = AigSchedules.ReadAll(catalog.Community, catalog);
                 if (data is null) { Log.Write("AIG schedules: no AIG flight plans found"); return; }
+                using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
+                // The same schedule as last time (user, 26 Dec: an unchanged daily re-send made LAIA World reload 470,000
+                // flights twice): just say so — nothing sent, nothing reloaded.
+                try
+                {
+                    using var fresh = await http.PostAsync(serverBase + "/api/network/fresh?hash=" + data.Value.hash, null, ct);
+                    if (fresh.IsSuccessStatusCode) { Log.Write($"AIG schedules: unchanged since last sent ({data.Value.legs} flights a week) — LAIA World keeps its copy"); return; }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { }
                 using var content = new ByteArrayContent(data.Value.gz);
                 content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/gzip");
-                using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
+                content.Headers.Add("X-Laia-Aig", data.Value.hash);
                 using var resp = await http.PostAsync(serverBase + "/api/network", content, ct);
                 Log.Write(resp.IsSuccessStatusCode ? $"AIG schedules: whole sky sent ({data.Value.legs} flights a week)" : $"AIG schedules: the ATC PC refused the whole sky ({(int)resp.StatusCode})");
             }

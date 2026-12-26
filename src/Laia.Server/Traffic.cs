@@ -1521,6 +1521,32 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     private string? DestinationLine() => _ahead is { } ah ? $"{ah.Apt.Icao} {ah.Apt.Name}: " + (_aheadPrep is { Ready: true } ? $"ready — landing {string.Join(", ", ah.ArrRwys.Select(e => e.Ident).DefaultIfEmpty(ah.ArrRwy?.Ident ?? "?"))}{(ah.ApproachInUse is { Length: > 0 } aa ? $" ({aa})" : "")}{(ah.ExpectedRunway is { } er ? $"; expect runway {er}, {ah.ExpectedApproach}" : "")}; {ah.Flights.Count(f => !f.Done && f.Kind != "parked")} flights running ahead of you"
                     : _aheadPrep is { } ap ? "preparing (" + string.Join("; ", ap.Items.Where(i => !i.done).Select(i => i.item)) + ")" : "preparing") : null;
 
+    /// <summary>
+    /// The map's colours (user, 26 Dec): how each aircraft relates to the pilot's field — the one they're at or climbing out
+    /// of, then their destination. "field": at, to or from it; "sat": to or from one of its satellite fields; "ahead": the
+    /// one aircraft directly ahead of the pilot (traffic to follow); "": the rest.
+    /// </summary>
+    private (string? field, HashSet<string> sats, string? ahead) MapRelations(bool onGround)
+    {
+        var org = simBrief.Plan?.Origin; var dest = simBrief.Plan?.Destination;
+        var w = _world;
+        string? field = onGround || (w is not null && org is { Length: > 0 } && w.Apt.Icao.Equals(org, StringComparison.OrdinalIgnoreCase))
+            ? w?.Apt.Icao : dest is { Length: > 0 } ? dest : w?.Apt.Icao;
+        var fw = Worlds().FirstOrDefault(x => field is not null && x.Apt.Icao.Equals(field, StringComparison.OrdinalIgnoreCase) && x.ClockOwner is null);
+        var sats = new HashSet<string>(Worlds().Where(x => fw is not null && x.ClockOwner == fw && x != fw).Select(x => x.Apt.Icao), StringComparer.OrdinalIgnoreCase);
+        if (fw is not null && fw == _ahead) foreach (var i in _aheadNeighbourWant) sats.Add(i);
+        if (fw is not null && fw == _world) foreach (var i in _neighbourWant) sats.Add(i);
+        var ahead = fw?.UserArr?.LeaderCs is { Length: > 0 } lc ? lc : fw?.Sequence?.AheadCallsign;
+        return (field, sats, ahead);
+    }
+    private static string Rel((string? field, HashSet<string> sats, string? ahead) r, string cs, params string?[] ends)
+    {
+        if (r.ahead is not null && cs == r.ahead) return "ahead";
+        if (r.field is not null && ends.Any(e => e is not null && e.Equals(r.field, StringComparison.OrdinalIgnoreCase))) return "field";
+        if (ends.Any(e => e is not null && r.sats.Contains(e))) return "sat";
+        return "";
+    }
+
     public object MapData(bool withSky = false)
     {
         var sim = state.Sim;
@@ -1528,6 +1554,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         lock (_gate)
         {
             var w = _world;
+            var rel = MapRelations(sim?.OnGround ?? true);
             var flights = new List<object>();
             var drawnIds = DrawnIds(forMap: true);
             foreach (var wd in Worlds())
@@ -1559,6 +1586,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                         fixes = own && f.Kind == "arrival" && !f.OnGround && f.FixEtas.Count > 0
                             ? f.FixEtas.Take(4).Select(x => new { fix = x.Fix, eta = Math.Round(Math.Max(0, x.At - wd.Time)) }).ToList() : null,
                         etd = own && f.Kind == "departure" && f.OnGround && !double.IsNaN(f.TakeoffAt) && f.Phase != "takeoff roll" ? Math.Round(Math.Max(0, f.TakeoffAt - wd.Time)) : (double?)null,
+                        rel = Rel(rel, f.Callsign, wd.Apt.Icao, f.Other),
                     });
                 }
             // The aircraft in cruise drawn in the pilot's sim, every second at the positions actually drawn (user, 25 Dec:
@@ -1578,6 +1606,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                         other = l.Arr, reg = l.Reg, wake = "", title = l.Title,
                         eta = (double?)null, seq = 0, meter = (double?)null, depSeq = 0, mgr = _sep.Why(l), slotdev = (double?)null, gapnm = (double?)null,
                         dth = (double?)null, fixes = (object?)null, etd = (double?)null,
+                        rel = Rel(rel, l.Callsign, l.Dep, l.Arr),
                     });
                 }
             }
@@ -1640,6 +1669,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         var exclude = new HashSet<string>(Worlds().SelectMany(x => x.Flights).Select(f => f.Reg).Where(r => r.Length > 0), StringComparer.OrdinalIgnoreCase);
         var clock = w?.ScheduleClock ?? WeekMinuteNow();
         var worlds = Worlds().ToList();
+        var rel = MapRelations(state.Sim?.OnGround ?? true);
         foreach (var p0 in network.Around(clock, clat, clon, NetRadiusNm, exclude))
         {
             // Flights to or from the airports run here fly their filed STAR or SID (the same route the hand-over uses).
@@ -1652,6 +1682,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 hdg = Math.Round(p.Heading), phase = p.Phase, cruise = p.CruiseFt, eta = Math.Round(p.EtaMin), reg = p.Leg.Reg, title = p.Leg.Title,
                 drawn = _drawnLast.Contains(p.Leg.Id),
                 why = WhyNotDrawn(p.Leg, p.Lat, p.Lon, NetAlt(p.Leg, NetClock, p.AltFt)),
+                rel = Rel(rel, p.Leg.Callsign, p.Leg.Dep, p.Leg.Arr),
             });
         }
         return list;

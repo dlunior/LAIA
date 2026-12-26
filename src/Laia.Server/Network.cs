@@ -156,15 +156,17 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
             using var f = File.OpenRead(File_);
             var (legs, read) = NetworkModel.Parse(f);
             legs = legs.Where(l => !Laia.Server.TrafficCore.TrafficWorld.LeaveOut(l.Airline, l.Operator)).ToList();
-            lock (_gate) SetAig(legs, read == DateTime.MinValue ? File.GetLastWriteTimeUtc(File_) : read);
+            var hash = Fingerprint(legs);
+            lock (_gate) { SetAig(legs, read == DateTime.MinValue ? File.GetLastWriteTimeUtc(File_) : read); _aigHash = hash; }
             log.LogInformation("Network schedule from cache: {n} flights a week", legs.Count);
         }
         catch (Exception ex) { log.LogWarning("Network cache unreadable: {msg}", ex.Message); }
     }
 
     /// <summary>LAIA Sim's upload: the gzipped schedule file.</summary>
-    public async Task<int> AddAsync(Stream body, CancellationToken ct)
+    public async Task<int> AddAsync(Stream body, CancellationToken ct, string? simHash = null)
     {
+        if (!string.IsNullOrEmpty(simHash)) { lock (_gate) _simHash = simHash; try { File.WriteAllText(File_ + ".sim", simHash); } catch { } }
         using var ms = new MemoryStream();
         await body.CopyToAsync(ms, ct);
         ms.Position = 0;
@@ -172,10 +174,49 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
         var (legs, read) = NetworkModel.Parse(new MemoryStream(bytes));
         legs = legs.Where(l => !Laia.Server.TrafficCore.TrafficWorld.LeaveOut(l.Airline, l.Operator)).ToList();
         if (legs.Count == 0) return 0;
-        lock (_gate) SetAig(legs, read == DateTime.MinValue ? DateTime.UtcNow : read);
-        try { Directory.CreateDirectory(Paths.DataDir); await File.WriteAllBytesAsync(File_, bytes, ct); } catch { }
+        var stamp = read == DateTime.MinValue ? DateTime.UtcNow : read;
+        // The same flights as already loaded (user, 26 Dec, KBOS–KCRW: the daily re-send of an unchanged AIG schedule, then
+        // the NUC → NAS → NUC bounce, reloaded 470,000 flights twice for nothing — 440 ms hiccups): only marked fresh.
+        var hash = Fingerprint(legs);
+        bool same; lock (_gate) same = hash == _aigHash && _aig.Count > 0;
+        if (same)
+        {
+            lock (_gate) if (stamp > _readUtc) _readUtc = stamp;
+            try { if (File.Exists(File_) && stamp > File.GetLastWriteTimeUtc(File_)) File.SetLastWriteTimeUtc(File_, stamp); } catch { }
+            log.LogInformation("Network schedule received: unchanged ({n} flights a week) — kept as it is, marked fresh (read {at:yyyy-MM-dd HH:mm}Z)", legs.Count, stamp);
+            return legs.Count;
+        }
+        lock (_gate) { SetAig(legs, stamp); _aigHash = hash; }
+        // Saved with the date LAIA Sim read it, not today's: passed between the boxes it keeps that date, so the Hub's copy
+        // never looks newer than World's own and bounces back.
+        try { Directory.CreateDirectory(Paths.DataDir); await File.WriteAllBytesAsync(File_, bytes, ct); File.SetLastWriteTimeUtc(File_, stamp); } catch { }
         log.LogInformation("Network schedule received: {n} flights a week ({kb:N0} kB)", legs.Count, bytes.Length / 1024);
         return legs.Count;
+    }
+
+    /// <summary>LAIA Sim's word that its AIG schedule is the same as the one it last sent (its own fingerprint of what it
+    /// read): only marked fresh, nothing sent or reloaded. False when this box has a different one (then it's sent).</summary>
+    public bool MarkFresh(string simHash)
+    {
+        lock (_gate)
+        {
+            if (_simHash.Length == 0) try { if (File.Exists(File_ + ".sim")) _simHash = File.ReadAllText(File_ + ".sim").Trim(); } catch { }
+            if (_aig.Count == 0 || simHash.Length == 0 || simHash != _simHash) return false;
+            _readUtc = DateTime.UtcNow;
+        }
+        log.LogInformation("Network schedule: LAIA Sim's AIG files unchanged — kept as it is, marked fresh");
+        return true;
+    }
+    public string AigHash { get { lock (_gate) return _aigHash; } }
+    private string _aigHash = "", _simHash = "";
+
+    /// <summary>The flights' fingerprint (what they are, not when they were read).</summary>
+    public static string Fingerprint(IEnumerable<NetLeg> legs)
+    {
+        using var sha = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        foreach (var l in legs)
+            sha.AppendData(System.Text.Encoding.UTF8.GetBytes($"{l.Airline}\t{l.Operator}\t{l.Type}\t{l.Reg}\t{l.Flight}\t{l.Dep}\t{l.Arr}\t{l.DepMin}\t{l.ArrMin}\t{l.Title}\n"));
+        return Convert.ToHexString(sha.GetHashAndReset());
     }
 
     /// <summary>True when the server should ask LAIA Sim for the schedules (none yet, or a day old), at most every 15 minutes.</summary>
@@ -316,17 +357,30 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
         }
     }
 
+    /// <summary>Weekly flights (departures plus arrivals) at every airport, counted once per timetable (user, 26 Dec,
+    /// KBOS–KCRW: "airport check" took ~140 ms every 2 minutes — picking the neighbours counted the ~470,000 weekly
+    /// flights 5 times over). Call inside the lock.</summary>
+    private Dictionary<string, int> Counts()
+    {
+        if (ReferenceEquals(_countsFor, _legs)) return _counts;
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var l in _legs)
+        {
+            counts[l.Dep] = counts.GetValueOrDefault(l.Dep) + 1;
+            counts[l.Arr] = counts.GetValueOrDefault(l.Arr) + 1;
+        }
+        _counts = counts; _countsFor = _legs;
+        return counts;
+    }
+    private Dictionary<string, int> _counts = new(StringComparer.OrdinalIgnoreCase);
+    private List<NetLeg>? _countsFor;
+
     /// <summary>Airports within a radius with at least this many scheduled flights a week, busiest first.</summary>
     public List<string> BusyAirportsNear(double lat, double lon, double radiusNm, int minWeekly, string except)
     {
         lock (_gate)
         {
-            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            foreach (var l in _legs)
-            {
-                counts[l.Dep] = counts.GetValueOrDefault(l.Dep) + 1;
-                counts[l.Arr] = counts.GetValueOrDefault(l.Arr) + 1;
-            }
+            var counts = Counts();
             return counts.Where(kv => kv.Value >= minWeekly && !kv.Key.Equals(except, StringComparison.OrdinalIgnoreCase))
                 .Select(kv => (kv.Key, kv.Value, p: world.Find(kv.Key)))
                 .Where(x => x.p is { } p && Geo2.DistanceNm(lat, lon, p.lat, p.lon) <= radiusNm)
@@ -339,14 +393,7 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
     public Dictionary<string, int> WeeklyCounts(IEnumerable<string> icaos)
     {
         var want = new HashSet<string>(icaos, StringComparer.OrdinalIgnoreCase);
-        var counts = want.ToDictionary(i => i, _ => 0, StringComparer.OrdinalIgnoreCase);
-        lock (_gate)
-            foreach (var l in _legs)
-            {
-                if (want.Contains(l.Dep)) counts[l.Dep]++;
-                if (want.Contains(l.Arr)) counts[l.Arr]++;
-            }
-        return counts;
+        lock (_gate) { var all = Counts(); return want.ToDictionary(i => i, i => all.GetValueOrDefault(i), StringComparer.OrdinalIgnoreCase); }
     }
 
     public List<string> BusyAmong(IEnumerable<string> icaos, int minWeekly)
@@ -354,13 +401,8 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
         var want = new HashSet<string>(icaos, StringComparer.OrdinalIgnoreCase);
         lock (_gate)
         {
-            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            foreach (var l in _legs)
-            {
-                if (want.Contains(l.Dep)) counts[l.Dep] = counts.GetValueOrDefault(l.Dep) + 1;
-                if (want.Contains(l.Arr)) counts[l.Arr] = counts.GetValueOrDefault(l.Arr) + 1;
-            }
-            return counts.Where(kv => kv.Value >= minWeekly).OrderByDescending(kv => kv.Value).Select(kv => kv.Key).ToList();
+            var all = Counts();
+            return want.Select(i => new KeyValuePair<string, int>(i, all.GetValueOrDefault(i))).Where(kv => kv.Value >= minWeekly).OrderByDescending(kv => kv.Value).Select(kv => kv.Key).ToList();
         }
     }
 

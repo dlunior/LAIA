@@ -1363,8 +1363,10 @@ public sealed partial class TrafficWorld
                 if (rest.Count >= 2 && Time - _userTaxiAt >= 3)
                 {
                     _userTaxiAt = Time;
-                    var w2 = RouteWords(rest);
-                    var t2 = $"{head}{(w2.Length > 0 ? " via " + w2 : "")}{(_flow?.KnowsLines == true ? " (the way real traffic goes)" : "")}";
+                    // The words stay as given (user, 26 Dec, KBOS: the same route was announced 6 times in 4 minutes as each
+                    // part went by, twice jumbled — "via cross 15R, N, cross 15L at N"): only the drawn route loses the part
+                    // behind the user; the text changes only with a real re-route.
+                    var t2 = UserTaxi?.text ?? $"{head}{(RouteWords(rest) is { Length: > 0 } w2 ? " via " + w2 : "")}{(_flow?.KnowsLines == true ? " (the way real traffic goes)" : "")}";
                     var p2 = new List<double[]> { Apt.Map.ToLatLon(u) is var q0 ? new[] { q0.lat, q0.lon } : new double[2] };
                     p2.AddRange(rest.Select(n => Apt.Map.ToLatLon(Apt.Nodes[n])).Select(q => new[] { Math.Round(q.lat, 6), Math.Round(q.lon, 6) }));
                     UserTaxi = (p2, t2);
@@ -1598,6 +1600,17 @@ public sealed partial class TrafficWorld
     {
         var fwd = V2.FromBearing(UserTrack);
         var ums = Math.Max(UserGs, 5) * 0.5144;
+        // One notice per aircraft per hold (user, 26 Dec, KBOS: JBU1922 holding once gave four — "from the left is holding
+        // for you", "from the left gives way", "from the right gives way", "from the right is holding" — the side worked
+        // out again from his heading as he turned, and two wordings for the same hold): the side is decided at the first
+        // notice and kept; one wording; it stays shown 10 s past a flicker; a new one only after a minute without it.
+        var shown = new HashSet<string>();
+        void Holding(Flight o, string side)
+        {
+            if (!_gwKept.TryGetValue(o.Id, out var k) || Time - k.last > 60) k = (side, Time);
+            _gwKept[o.Id] = (k.side, Time);
+            if (shown.Add(o.Id)) list.Add(new Notice("gwy-" + o.Id, $"{o.Callsign} ({o.Type}), from your {k.side}, is holding for you — continue", false));
+        }
         foreach (var o in Flights)
         {
             if (o.Done || !o.OnGround || o.Path is null || o.Phase is "landing roll" or "takeoff roll" or "lined up" or "lining up" or "parked" or "boarding" or "at gate") continue;
@@ -1608,7 +1621,7 @@ public sealed partial class TrafficWorld
             // when LAIA's aircraft is holding for the user, the user is told so — never to give way to it as well.
             if (o.HeadOnHold)
             {
-                list.Add(new Notice("gwy-" + o.Id, $"{o.Callsign} ({o.Type}) from the {side} is holding for you — continue", false));
+                Holding(o, side);
                 continue;
             }
             // Coming the other way on the user's taxiway: ahead, nearly on the user's line, heading back at them.
@@ -1645,9 +1658,17 @@ public sealed partial class TrafficWorld
                     ? $"Hold short of {theirs}{(mine is not null ? $" on {mine}" : "")} for {o.Callsign} ({o.Type}) crossing from the {side}"
                     : $"Give way: {o.Callsign} ({o.Type}) {what} ahead from the {side}", true));
             else if (o.Phase != "pushback")
-                list.Add(new Notice("gw-" + o.Id, $"{o.Callsign} ({o.Type}) from the {side} gives way to you", false));
+                Holding(o, side);
+        }
+        foreach (var (id, k) in _gwKept.ToList())
+        {
+            if (Time - k.last > 60) { _gwKept.Remove(id); continue; }
+            if (shown.Contains(id) || Time - k.last > 10) continue;
+            if (Flights.FirstOrDefault(f => f.Id == id) is { Done: false, OnGround: true } o && (o.Pos - u).Length <= 600)
+                list.Add(new Notice("gwy-" + o.Id, $"{o.Callsign} ({o.Type}), from your {k.side}, is holding for you — continue", false));
         }
     }
+    private readonly Dictionary<string, (string side, double last)> _gwKept = new();
 
     /// <summary>The named taxiway at a point (nearest named taxi line within 40 m, preferring one going this way), or null.</summary>
     private string? TaxiwayAt(V2 p, double brg)

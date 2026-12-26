@@ -68,6 +68,13 @@ builder.Services.AddHttpClient("speech", c =>
 
 var app = builder.Build();
 HostUpdate.WriteScript(app.Services.GetRequiredService<ILogger<Updater>>());
+{
+    var st0 = app.Services.GetRequiredService<ServerState>();
+    var sb0 = app.Services.GetRequiredService<SimBriefService>();
+    HostUpdate.AirborneWho = () => st0.Sim is { Connected: true, OnGround: false } && DateTime.UtcNow - st0.SimUpdatedUtc < TimeSpan.FromMinutes(2)
+        ? (sb0.Plan?.Callsign is { Length: > 0 } cs ? cs : "a pilot") : null;
+    _ = HostUpdate.HoldLoop(app.Services.GetRequiredService<ILogger<Updater>>(), app.Lifetime.ApplicationStopping);
+}
 { var wl = app.Services.GetRequiredService<WorldLocator>(); ServerState.WorldLine = () => wl.Line; }
 var jsonOpts = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 
@@ -249,9 +256,12 @@ app.MapPost("/api/schedule", async (HttpContext ctx, ScheduleStore store) =>
 });
 app.MapPost("/api/network", async (HttpContext ctx, NetworkStore net) =>
 {
-    var n = await net.AddAsync(ctx.Request.Body, ctx.RequestAborted);
+    var n = await net.AddAsync(ctx.Request.Body, ctx.RequestAborted, ctx.Request.Headers["X-Laia-Aig"].ToString());
     return n > 0 ? Results.Json(new { ok = true, flights = n }, jsonOpts) : Results.BadRequest();
 });
+// LAIA Sim: "my AIG schedule is the one I sent before" — 200 when this box has it (marked fresh), 409 to send it.
+app.MapPost("/api/network/fresh", (HttpContext ctx, NetworkStore net) =>
+    net.MarkFresh(ctx.Request.Query["hash"].ToString()) ? Results.Json(new { ok = true }, jsonOpts) : Results.StatusCode(409));
 app.MapGet("/api/notices", (TrafficEngine t) => Results.Json(t.UserNotices(), jsonOpts));
 app.MapGet("/notices", () => Results.Content(NoticesPage.Html, "text/html; charset=utf-8"));
 app.MapGet("/api/map/taxiways", (TrafficEngine t) => t.TaxiwayMap() is { } r ? Results.Json(r, jsonOpts) : Results.NotFound());

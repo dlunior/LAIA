@@ -66,9 +66,11 @@
     <div class="sub" id="dest" style="margin-top:4px"></div>
     <div class="legend">
       <span><i class="sw" style="background:var(--warn)"></i>You</span>
-      <span><i class="sw" style="background:var(--accent)"></i>Drawn in the sim</span>
-      <span><i class="sw" style="background:var(--sim)"></i>Simulated, not drawn</span>
-      <span><i class="sw" style="background:var(--sim);width:7px;height:7px;border-radius:50%"></i>Rest of the sky (on schedule)</span>
+      <span title="Airplane: drawn in your sim. Dot: simulated, not drawn.">✈ drawn · ● not drawn</span>
+      <span title="At, to or from your field — the one you're at or climbing out of, then your destination"><i class="sw" style="background:#38bdf8"></i>Your field</span>
+      <span title="To or from a satellite field near yours"><i class="sw" style="background:#2dd4bf"></i>Satellite field</span>
+      <span title="The one directly ahead of you on your STAR or in your runway's line"><i class="sw" style="background:#f472b6"></i>Traffic to follow</span>
+      <span><i class="sw" style="background:#9aa3b5"></i>Other traffic</span>
       <span title="Click an aircraft"><i style="display:inline-block;width:16px;border-top:2px solid var(--warn)"></i>Flown</span>
       <span title="Click an aircraft"><i style="display:inline-block;width:16px;border-top:2px dashed #fff"></i>Upcoming</span>
     </div>
@@ -112,7 +114,7 @@
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-const COLORS = { user: "#fbbf24", drawn: "#38bdf8", sim: "#7c8aa8", path: "#38bdf8", landing: "#34d399", departing: "#fb923c", both: "#a78bfa", idle: "#56607a" };
+const COLORS = { user: "#fbbf24", drawn: "#38bdf8", sim: "#7c8aa8", field: "#38bdf8", sat: "#2dd4bf", ahead: "#f472b6", other: "#9aa3b5", path: "#38bdf8", landing: "#34d399", departing: "#fb923c", both: "#a78bfa", idle: "#56607a" };
 const NM = 1852;
 
 const map = L.map("map", { zoomControl: true, attributionControl: true, preferCanvas: false }).setView([40.7769, -73.874], 11);
@@ -143,7 +145,16 @@ function phaseText(f) {
   const map = { "taxi in": "taxiing in", "landing roll": "landing roll", "takeoff roll": "takeoff roll", "lined up": "lined up", "holding short": "holding short", "lining up": "lining up", "at gate": "at the gate", "engine start": "engine start", pushback: "pushing back", boarding: "boarding", parked: "parked", climbing: "climbing", arriving: "arriving", approach: "approach", final: "final", flare: "landing", "go-around": "going around", taxi: "taxiing out" };
   return map[p] || p;
 }
-function colorFor(f) { return f.drawn ? COLORS.drawn : COLORS.sim; }
+// Colours (user, 26 Dec): how the aircraft relates to your field — the one you're at or climbing out of, then your
+// destination. Blue: at, to or from it; teal: to or from a satellite field near it; pink: the one directly ahead of you
+// (traffic to follow); grey: the rest. The shape says whether it's drawn in your sim: an airplane, or a dot when not.
+function relColor(f) { return f.rel === "ahead" ? COLORS.ahead : f.rel === "field" ? COLORS.field : f.rel === "sat" ? COLORS.sat : COLORS.other; }
+function colorFor(f) { return relColor(f); }
+function dotIcon(color, size) {
+  const s = size || 9;
+  return L.divIcon({ html: `<span style="display:block;width:${s}px;height:${s}px;border-radius:50%;background:${color};border:1px solid #0b1020;box-shadow:0 0 2px #000"></span>`, className: "", iconSize: [s, s], iconAnchor: [s / 2, s / 2] });
+}
+function acIcon(f, col, size) { return f.drawn ? planeIcon(col, f.hdg, size) : dotIcon(col, f.id === selected ? 12 : 9); }
 
 function labelHtml(f) {
   const l2 = f.ground ? `${f.type} · ${phaseText(f)}` : `${Math.round(f.alt / 100).toString().padStart(3, "0")} · ${f.gs} kt`;
@@ -161,11 +172,11 @@ function updateAircraft(list) {
     if (f.kind === "parked" && f.phase === "parked") continue;   // parked aircraft only clutter the map
     seen.add(f.id);
     let m = markers.get(f.id);
-    const col = f.id === selected ? "#ffffff" : colorFor(f), size = f.ground ? 18 : 22;
+    const col = f.id === selected ? "#ffffff" : colorFor(f), size = (f.ground ? 18 : 22) + (f.drawn ? 0 : 1000);
     const inView = view.contains([f.lat, f.lon]);
     if (!m) {
       if (!inView) continue;
-      m = L.marker([f.lat, f.lon], { icon: planeIcon(col, f.hdg, size), keyboard: false }).addTo(layers.ac);
+      m = L.marker([f.lat, f.lon], { icon: acIcon(f, col, size % 1000), keyboard: false }).addTo(layers.ac);
       m.on("click", () => select(f.id));
       m._laia = { col, size, hdg: f.hdg, label: "" };
       markers.set(f.id, m);
@@ -173,7 +184,7 @@ function updateAircraft(list) {
       if (!inView) { layers.ac.removeLayer(m); markers.delete(f.id); continue; }
       m.setLatLng([f.lat, f.lon]);
       const st = m._laia;
-      if (st.col !== col || st.size !== size) { m.setIcon(planeIcon(col, f.hdg, size)); st.col = col; st.size = size; st.hdg = f.hdg; if (m.getTooltip()) { m.unbindTooltip(); st.label = ""; } }
+      if (st.col !== col || st.size !== size) { m.setIcon(acIcon(f, col, size % 1000)); st.col = col; st.size = size; st.hdg = f.hdg; if (m.getTooltip()) { m.unbindTooltip(); st.label = ""; } }
       else if (Math.abs(st.hdg - f.hdg) >= 2) {
         const svg = m.getElement()?.querySelector("svg");
         if (svg) svg.style.transform = `rotate(${f.hdg}deg)`;
@@ -430,7 +441,7 @@ function updateSky() {
     if (inList.has(f.id)) continue;   // drawn near you: shown with the every-second list
     if (f.drawn) {
       seenDrawn.add(f.id);
-      const icon = planeIcon(f.id === selected ? "#ffffff" : COLORS.drawn, f.hdg, 22);
+      const icon = planeIcon(f.id === selected ? "#ffffff" : relColor(f), f.hdg, 22);
       let d = skyDrawn.get(f.id);
       if (!d) { d = L.marker([f.lat, f.lon], { icon, keyboard: false }).addTo(layers.ac); d.on("click", () => select(f.id)); skyDrawn.set(f.id, d); }
       else { d.setLatLng([f.lat, f.lon]); d.setIcon(icon); }
@@ -443,12 +454,12 @@ function updateSky() {
     let m = skyMarkers.get(f.id);
     const on = f.id === selected;
     if (!m) {
-      m = L.circleMarker([f.lat, f.lon], { renderer: skyRenderer, radius: 3, weight: 1, color: "#0b1020", fillColor: COLORS.sim, fillOpacity: .9 }).addTo(skyLayer);
+      m = L.circleMarker([f.lat, f.lon], { renderer: skyRenderer, radius: 3, weight: 1, color: "#0b1020", fillColor: relColor(f), fillOpacity: .9 }).addTo(skyLayer);
       m.on("click", e => { L.DomEvent.stopPropagation(e); select(f.id); });
       m.bindTooltip("", { direction: "right", offset: [6, 0], className: "ac-label" });
       skyMarkers.set(f.id, m);
     } else m.setLatLng([f.lat, f.lon]);
-    m.setStyle({ radius: on ? 5 : 3, fillColor: on ? "#ffffff" : COLORS.sim });
+    m.setStyle({ radius: on ? 5 : f.rel ? 4 : 3, fillColor: on ? "#ffffff" : relColor(f) });
     m.setTooltipContent(`${f.cs}<br><span class="l2">${f.type} · ${f.dep}→${f.arr} · ${Math.round(f.alt / 100).toString().padStart(3, "0")}</span>`);
   }
   for (const [id, m] of skyMarkers) if (!seen.has(id)) { skyLayer.removeLayer(m); skyMarkers.delete(id); }
