@@ -13417,7 +13417,7 @@ public sealed partial class TrafficWorld
                 // KORD: "could have easily been sequenced for 28C instead") — before vectoring off or breaking off.
                 if (!trombone && (short_ > (dth > 20 ? 45 : 20) || tooClose) && dth > 6 && !OnFinal(f, dth)
                     && OtherRunway(f, Math.Max(short_, 0), $"{gapText}, {short_:0} s short at the runway")) return;
-                if (!trombone && (short_ > (dth > 20 ? 45 : 20) || tooClose) && dth > 13 && short_ <= 300 && Time - f.LastVector > (tooClose ? 30 : 240)
+                if (!trombone && (short_ > (dth > 20 ? 45 : 20) || tooClose) && dth > 13 && short_ <= 300 && Time - f.LastVector > 240
                     && Vector(f, Math.Max(short_, 45) + 15, $"{gapText}, {short_:0} s short at the runway")) return;
                 // Short only because the one ahead was just turned off on a detour while this one is on the final, well
                 // behind it: it'll be put ahead in the next sequence pass, so no break-off for that (AAL2740, 19 Nov).
