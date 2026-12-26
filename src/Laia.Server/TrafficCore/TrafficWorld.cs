@@ -13370,7 +13370,7 @@ public sealed partial class TrafficWorld
                 if (predClose && f.PredLogAt < Time - 60)
                 {
                     f.PredLogAt = Time;
-                    Log($"{f.Callsign}: heading for {predNm:0.0} nm from {leader.Callsign} within 2 minutes, both as planned — radar separation would go (watched)");
+                    Log($"{f.Callsign}: closing on {leader.Callsign} — {predNm:0.0} nm apart within 2 minutes, both as planned: radar separation would go (watched)");
                 }
                 // The "one ahead" predicted to land well after this one is a mix-up in the order for the sequence to sort
                 // out, not a reason to stretch, vector or break off (22 Nov, KMSP: one pass put the user on final 279 s
