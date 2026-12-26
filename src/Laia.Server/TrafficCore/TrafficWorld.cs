@@ -10690,6 +10690,10 @@ public sealed partial class TrafficWorld
         // Reached along a downwind: beside the runway (a mile or more off its line), heading out, at least 1.5 nm of it.
         var into = pts0[k] - pts0[k - 1];
         if (Math.Abs(rwy.Offset(pts0[k])) < 1.0 * nm || into.Length < 50 || V2.Dot(into.Unit, rwy.Dir) > -0.5) return double.NaN;
+        // A curve, not a corner: a sharp turn at the turn-in point (a drawn hairpin, not a real track) is left to the
+        // square-pattern trombone and speed — moving a hairpin out makes a loop.
+        var outOf = pts0[k + 1] - pts0[k];
+        if (outOf.Length < 50 || Math.Abs(Geo2.Diff(outOf.Bearing, into.Bearing)) > 60) return double.NaN;
         var outFrom = Math.Max(rwy.Along(f.Pos), rwy.Along(pts0[first]));
         if (outFrom - rwy.Along(pts0[k]) < 1.5 * nm) return double.NaN;
         var gs = Math.Max(140, (Math.Min(f.Gs, 230) + f.P.Vapp + 20) / 2) * Kt;
@@ -10722,6 +10726,7 @@ public sealed partial class TrafficWorld
                 b = Build(dNm);
             }
         }
+        if (TotalTurn(b.pts, 25 * nm) > 300) { f.LastTrombone = Time; return double.NaN; }
         if (RouteProblem(b.pts, b.thr, rwy) is { } bad)
         {
             _routesRefused++;
@@ -13359,13 +13364,12 @@ public sealed partial class TrafficWorld
                 var (predNm, predLoss) = leader != UserArr && leader.Path is not null && f.Path is not null ? PredictedGap(f, leader, dth) : (double.PositiveInfinity, false);
                 var nearU = UserArr is not null || (UserPos is { } upz && !UserOnGround && (upz - f.Pos).Length < 60 * Geo2.MPerNm);
                 var predNeed = !nearU ? 3 : OnFinal(f, dth) || OnFinal(leader, leaderD) ? 5 : dth <= (double.IsNaN(f.AppNm) || f.AppNm <= 0 ? 20 : f.AppNm) + 0.5 ? 7 : 10;
-                var predClose = !tooClose && predNm < predNeed;
-                if (predClose && (predLoss || f.PredLogAt < Time - 60))
+                var predClose = !tooClose && predLoss;
+                if (predClose && f.PredLogAt < Time - 60)
                 {
                     f.PredLogAt = Time;
-                    Log($"{f.Callsign}: heading for {predNm:0.0} nm from {leader.Callsign} within 2 minutes ({predNeed:0} nm needed here){(predLoss ? " — radar separation about to go: acting now" : " — spacing it now")}");
+                    Log($"{f.Callsign}: heading for {predNm:0.0} nm from {leader.Callsign} within 2 minutes — radar separation would go: spaced now{(dth > 13 ? " (vectors allowed at once)" : "")}");
                 }
-                if (predLoss) tooClose = true;
                 // The "one ahead" predicted to land well after this one is a mix-up in the order for the sequence to sort
                 // out, not a reason to stretch, vector or break off (22 Nov, KMSP: one pass put the user on final 279 s
                 // behind SWA4367 as its leader; its downwind went from a 10.6 to a 22.2 nm base turn, then back, and it
@@ -13383,7 +13387,6 @@ public sealed partial class TrafficWorld
                     f.LastTrombone = Time;
                     var wantGap = ThresholdGapNeeded(leader, f, forDepartures: false) + 10;
                     var add = Math.Max(wantGap - gapSec, depAdd);
-                    if (predClose) add = Math.Max(add, 30);   // heading for too close: the downwind takes it first
                     // Never catching up on a leader that isn't on its plan — broken off, rejoining, on vectors or just
                     // gone around: its predicted time is far too late (21 Nov, KATL: SWA727 took a shorter real track to
                     // close "405 s behind DAL3127" while DAL3127 was on its second break-off loop; DAL3127 landed first
@@ -13414,7 +13417,7 @@ public sealed partial class TrafficWorld
                 // KORD: "could have easily been sequenced for 28C instead") — before vectoring off or breaking off.
                 if (!trombone && (short_ > (dth > 20 ? 45 : 20) || tooClose) && dth > 6 && !OnFinal(f, dth)
                     && OtherRunway(f, Math.Max(short_, 0), $"{gapText}, {short_:0} s short at the runway")) return;
-                if (!trombone && (short_ > (dth > 20 ? 45 : 20) || tooClose) && dth > 13 && short_ <= 300 && Time - f.LastVector > 240
+                if (!trombone && (short_ > (dth > 20 ? 45 : 20) || tooClose || predClose) && dth > 13 && short_ <= 300 && Time - f.LastVector > (tooClose || predClose ? 30 : 240)
                     && Vector(f, Math.Max(short_, 45) + 15, $"{gapText}, {short_:0} s short at the runway")) return;
                 // Short only because the one ahead was just turned off on a detour while this one is on the final, well
                 // behind it: it'll be put ahead in the next sequence pass, so no break-off for that (AAL2740, 19 Nov).
