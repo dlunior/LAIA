@@ -1,0 +1,69 @@
+== publish src\Laia.Server\Laia.Server.csproj
+  Determining projects to restore...
+  Restored D:\a\LAIA\LAIA\src\Laia.Common\Laia.Common.csproj (in 13.35 sec).
+  Restored D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj (in 13.43 sec).
+  Laia.Common -> D:\a\LAIA\LAIA\src\Laia.Common\bin\Release\net8.0\Laia.Common.dll
+D:\a\LAIA\LAIA\src\Laia.Server\TrafficCore\EnRouteSeparation.cs(457,72): warning CS8602: Dereference of a possibly null reference. [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\TrafficCore\EnRouteSeparation.cs(458,39): warning CS8602: Dereference of a possibly null reference. [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\TrafficCore\TrafficWorld.cs(9524,113): warning CS8602: Dereference of a possibly null reference. [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\TrafficCore\TrafficWorld.cs(9525,84): warning CS8602: Dereference of a possibly null reference. [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\TrafficCore\TrafficWorld.cs(9520,42): warning CS8604: Possible null reference argument for parameter 'source' in 'bool Enumerable.Any<Flight>(IEnumerable<Flight> source, Func<Flight, bool> predicate)'. [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\TrafficCore\TrafficWorld.cs(9521,29): warning CS8602: Dereference of a possibly null reference. [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\TrafficCore\TrafficWorld.cs(12172,170): warning CS8602: Dereference of a possibly null reference. [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\TrafficCore\TrafficWorld.cs(12172,191): warning CS8602: Dereference of a possibly null reference. [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\TrafficCore\TrafficWorld.cs(12179,167): warning CS8602: Dereference of a possibly null reference. [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\TrafficCore\TrafficWorld.cs(12179,188): warning CS8602: Dereference of a possibly null reference. [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\TrafficCore\UserAdvisor.cs(1822,13): warning CS0219: The variable 'nm' is assigned but its value is never used [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\Traffic.cs(898,41): warning CS0649: Field 'TrafficEngine._stopShadow' is never assigned to, and will always have its default value false [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\TrafficCore\TrafficWorld.cs(2186,18): warning CS0649: Field 'TrafficWorld._testTake' is never assigned to, and will always have its default value false [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\Traffic.cs(257,28): warning CS0649: Field 'TrafficEngine.Prep.Forced' is never assigned to, and will always have its default value false [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\Traffic.cs(1214,20): warning CS0414: The field 'TrafficEngine._farSlowLogAt' is assigned but its value is never used [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Server\TrafficCore\UserAdvisor.cs(41,18): warning CS0414: The field 'TrafficWorld._userReplanned' is assigned but its value is never used [D:\a\LAIA\LAIA\src\Laia.Server\Laia.Server.csproj]
+  Laia.Server -> D:\a\LAIA\LAIA\src\Laia.Server\bin\Release\net8.0\win-x64\Laia.Server.dll
+  Laia.Server -> D:\a\LAIA\LAIA\out\server-payload\app\
+== publish src\Laia.Sim\Laia.Sim.csproj
+  Determining projects to restore...
+  Restored D:\a\LAIA\LAIA\src\Laia.Common\Laia.Common.csproj (in 2.21 sec).
+  Restored D:\a\LAIA\LAIA\src\Laia.Sim\Laia.Sim.csproj (in 2.28 sec).
+  Laia.Common -> D:\a\LAIA\LAIA\src\Laia.Common\bin\Release\net8.0\Laia.Common.dll
+D:\a\LAIA\LAIA\src\Laia.Sim\TrayApp.cs(147,13): warning CS0162: Unreachable code detected [D:\a\LAIA\LAIA\src\Laia.Sim\Laia.Sim.csproj]
+D:\a\LAIA\LAIA\src\Laia.Sim\SettingsForm.cs(607,24): warning CS8600: Converting null literal or possible null value to non-nullable type. [D:\a\LAIA\LAIA\src\Laia.Sim\Laia.Sim.csproj]
+D:\a\LAIA\LAIA\src\Laia.Sim\SettingsForm.cs(608,47): warning CS8602: Dereference of a possibly null reference. [D:\a\LAIA\LAIA\src\Laia.Sim\Laia.Sim.csproj]
+  Laia.Sim -> D:\a\LAIA\LAIA\src\Laia.Sim\bin\Release\net8.0-windows\win-x64\LaiaSim.dll
+  Laia.Sim -> D:\a\LAIA\LAIA\out\sim-payload\
+== publish src\Laia.Setup.Server\Laia.Setup.Server.csproj
+  Determining projects to restore...
+  Restored D:\a\LAIA\LAIA\src\Laia.Common\Laia.Common.csproj (in 26 ms).
+  Restored D:\a\LAIA\LAIA\src\Laia.Setup.Common\Laia.Setup.Common.csproj (in 26 ms).
+  Restored D:\a\LAIA\LAIA\src\Laia.Setup.Server\Laia.Setup.Server.csproj (in 28 ms).
+  Laia.Common -> D:\a\LAIA\LAIA\src\Laia.Common\bin\Release\net8.0\Laia.Common.dll
+  Laia.Setup.Common -> D:\a\LAIA\LAIA\src\Laia.Setup.Common\bin\Release\net8.0-windows\Laia.Setup.Common.dll
+D:\a\LAIA\LAIA\src\Laia.Setup.Server\Program.cs(277,21): warning CS8604: Possible null reference argument for parameter 'child' in 'Border Ui.Card(UIElement child, double top = 16)'. [D:\a\LAIA\LAIA\src\Laia.Setup.Server\Laia.Setup.Server.csproj]
+D:\a\LAIA\LAIA\src\Laia.Setup.Server\Program.cs(251,23): warning CS0649: Field 'UninstallFlow._purge' is never assigned to, and will always have its default value null [D:\a\LAIA\LAIA\src\Laia.Setup.Server\Laia.Setup.Server.csproj]
+  Laia.Setup.Server -> D:\a\LAIA\LAIA\src\Laia.Setup.Server\bin\Release\net8.0-windows\win-x64\LAIA-Server-Setup.dll
+  Laia.Setup.Server -> D:\a\LAIA\LAIA\out\setup-server\
+== publish src\Laia.Setup.Sim\Laia.Setup.Sim.csproj
+  Determining projects to restore...
+  Restored D:\a\LAIA\LAIA\src\Laia.Setup.Sim\Laia.Setup.Sim.csproj (in 23 ms).
+  2 of 3 projects are up-to-date for restore.
+  Laia.Common -> D:\a\LAIA\LAIA\src\Laia.Common\bin\Release\net8.0\Laia.Common.dll
+  Laia.Setup.Common -> D:\a\LAIA\LAIA\src\Laia.Setup.Common\bin\Release\net8.0-windows\Laia.Setup.Common.dll
+  Laia.Setup.Sim -> D:\a\LAIA\LAIA\src\Laia.Setup.Sim\bin\Release\net8.0-windows\win-x64\LAIA-Sim-Setup.dll
+  Laia.Setup.Sim -> D:\a\LAIA\LAIA\out\setup-sim\
+== publish src\Laia.Setup.Learning\Laia.Setup.Learning.csproj
+  Determining projects to restore...
+  Restored D:\a\LAIA\LAIA\src\Laia.Setup.Learning\Laia.Setup.Learning.csproj (in 31 ms).
+  2 of 3 projects are up-to-date for restore.
+  Laia.Common -> D:\a\LAIA\LAIA\src\Laia.Common\bin\Release\net8.0\Laia.Common.dll
+  Laia.Setup.Common -> D:\a\LAIA\LAIA\src\Laia.Setup.Common\bin\Release\net8.0-windows\Laia.Setup.Common.dll
+D:\a\LAIA\LAIA\src\Laia.Setup.Server\Program.cs(108,9): warning CS0162: Unreachable code detected [D:\a\LAIA\LAIA\src\Laia.Setup.Learning\Laia.Setup.Learning.csproj]
+D:\a\LAIA\LAIA\src\Laia.Setup.Server\Program.cs(273,9): warning CS0162: Unreachable code detected [D:\a\LAIA\LAIA\src\Laia.Setup.Learning\Laia.Setup.Learning.csproj]
+D:\a\LAIA\LAIA\src\Laia.Setup.Server\ServerPlan.cs(348,17): warning CS0162: Unreachable code detected [D:\a\LAIA\LAIA\src\Laia.Setup.Learning\Laia.Setup.Learning.csproj]
+  Laia.Setup.Learning -> D:\a\LAIA\LAIA\src\Laia.Setup.Learning\bin\Release\net8.0-windows\win-x64\LAIA-Learning-Setup.dll
+  Laia.Setup.Learning -> D:\a\LAIA\LAIA\out\setup-learning\
+== packing D:\a\LAIA\LAIA\out\dist\LAIA-Server-Setup.exe
+   313 MB
+== packing D:\a\LAIA\LAIA\out\dist\LAIA-Sim-Setup.exe
+   179 MB
+== packing D:\a\LAIA\LAIA\out\dist\LAIA-Learning-Setup.exe
+   313 MB
