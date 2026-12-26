@@ -1509,7 +1509,7 @@ public sealed partial class TrafficWorld
             // real-data path straight into DAL1049's climb, 0.7 nm apart): the new way is kept only when it meets nobody
             // within 3 nm and 1,000 ft over the next 4 minutes that the old way didn't meet anyway; otherwise the old way
             // stays (logged) and it's tried again in a minute.
-            var oldMeet = PlannedMeet(f);
+            var oldMeet = PlannedMeet(f, sameRunway: true);
             var (oPath, oS, oThr, oVia, oWays, oIn) = (f.Path, f.S, f.ThrS, f.Via, f.ConeWays, f.ConeInside);
             var (oRoute, oStar, oApp, oRej, oDet) = (f.Route, f.StarNm, f.AppNm, f.VectorRejoinS, f.DetourSec);
             var (oSpd, oAlt, oChk, oFix) = (f.SpeedLimits.ToList(), f.AltLimits.ToList(), f.Checks.ToList(), f.Fixes.ToList());
@@ -1543,7 +1543,7 @@ public sealed partial class TrafficWorld
                 }
             }
             var saveS = f.S; f.S = 0;
-            var meet = PlannedMeet(f);
+            var meet = PlannedMeet(f, sameRunway: true);
             static string Who(string? m) => m is null ? "" : m.Split(" in ")[0];
             if (meet is not null && Who(meet) != Who(oldMeet) && oPath is not null)
             {
@@ -4798,10 +4798,10 @@ public sealed partial class TrafficWorld
     /// neighbouring field's or the whole sky's — it would come within 3 nm and 1,000 ft of over the next 4 minutes, both
     /// flown as planned (its path at its speed, climbing or descending as now, towards its limits). Null when clear.
     /// </summary>
-    internal string? PlannedMeet(Flight f, double seconds = 240)
+    internal string? PlannedMeet(Flight f, double seconds = 240, bool sameRunway = false)
     {
         if (f.Path is not { } path) return null;
-        return PlannedMeetAlong(f, d => path.At(Math.Min(path.Length, f.S + d)).p, seconds);
+        return PlannedMeetAlong(f, d => path.At(Math.Min(path.Length, f.S + d)).p, seconds, sameRunway);
     }
 
     /// <summary>The same check along a way not yet flown (points from where it is).</summary>
@@ -4817,10 +4817,10 @@ public sealed partial class TrafficWorld
             var seg = cum[i] - cum[i - 1];
             return seg < 1 ? pts[i] : pts[i - 1] + (pts[i] - pts[i - 1]) * ((d - cum[i - 1]) / seg);
         }
-        return PlannedMeetAlong(f, At, seconds);
+        return PlannedMeetAlong(f, At, seconds, false);
     }
 
-    private string? PlannedMeetAlong(Flight f, Func<double, V2> along, double seconds)
+    private string? PlannedMeetAlong(Flight f, Func<double, V2> along, double seconds, bool sameRunwayToo)
     {
         var nm = Geo2.MPerNm;
         var gs = Math.Max(140, f.Gs);
@@ -4843,6 +4843,8 @@ public sealed partial class TrafficWorld
                 // or at the airport they're landing at): 10 nm on a STAR, 7 on downwind or vectors, 5 on the final, by
                 // distance alone; elsewhere 3 nm or 1,000 ft.
                 var sameRwy = o.Kind == "arrival" && f.Kind == "arrival" && f.Rwy is not null && o.Rwy?.Runway == f.Rwy.Runway;
+                // (Elsewhere — vectors, break-offs, go-arounds, runway changes — the landing sequence spaces them.)
+                if (sameRwy && !sameRunwayToo) continue;
                 var so = o.S + Math.Max(120, o.Gs) * Kt * t;
                 // An arrival to another runway on its final by then (15 nm or less to go): the runway rules own it —
                 // side-by-side finals to parallel runways are normal, not a meeting.
