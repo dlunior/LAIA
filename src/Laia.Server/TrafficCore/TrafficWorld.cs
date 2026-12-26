@@ -13368,7 +13368,7 @@ public sealed partial class TrafficWorld
                 if (predClose && f.PredLogAt < Time - 60)
                 {
                     f.PredLogAt = Time;
-                    Log($"{f.Callsign}: heading for {predNm:0.0} nm from {leader.Callsign} within 2 minutes — radar separation would go: spaced now{(dth > 13 ? " (vectors allowed at once)" : "")}");
+                    Log($"{f.Callsign}: heading for {predNm:0.0} nm from {leader.Callsign} within 2 minutes, both as planned — radar separation would go (watched)");
                 }
                 // The "one ahead" predicted to land well after this one is a mix-up in the order for the sequence to sort
                 // out, not a reason to stretch, vector or break off (22 Nov, KMSP: one pass put the user on final 279 s
@@ -13417,7 +13417,7 @@ public sealed partial class TrafficWorld
                 // KORD: "could have easily been sequenced for 28C instead") — before vectoring off or breaking off.
                 if (!trombone && (short_ > (dth > 20 ? 45 : 20) || tooClose) && dth > 6 && !OnFinal(f, dth)
                     && OtherRunway(f, Math.Max(short_, 0), $"{gapText}, {short_:0} s short at the runway")) return;
-                if (!trombone && (short_ > (dth > 20 ? 45 : 20) || tooClose || predClose) && dth > 13 && short_ <= 300 && Time - f.LastVector > (tooClose || predClose ? 30 : 240)
+                if (!trombone && (short_ > (dth > 20 ? 45 : 20) || tooClose) && dth > 13 && short_ <= 300 && Time - f.LastVector > (tooClose ? 30 : 240)
                     && Vector(f, Math.Max(short_, 45) + 15, $"{gapText}, {short_:0} s short at the runway")) return;
                 // Short only because the one ahead was just turned off on a detour while this one is on the final, well
                 // behind it: it'll be put ahead in the next sequence pass, so no break-off for that (AAL2740, 19 Nov).
