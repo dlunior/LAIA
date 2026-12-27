@@ -28,6 +28,7 @@ builder.Services.AddSingleton<SettingsStore>();
 builder.Services.AddSingleton<FrequencyDb>();
 builder.Services.AddHostedService<FrequencyUpdater>();
 builder.Services.AddSingleton<SimBriefService>();
+builder.Services.AddSingleton<Pilots>();
 builder.Services.AddSingleton<RunwayDb>();
 builder.Services.AddHostedService<RunwayUpdater>();
 builder.Services.AddSingleton<AirportStore>();
@@ -55,6 +56,7 @@ builder.Services.AddSingleton<RealTimetableService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RealTimetableService>());
 builder.Services.AddSingleton<PerfMonitor>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PerfMonitor>());
+builder.Services.AddHostedService<ReportService>();
 builder.Services.AddSingleton<TrafficEngine>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<TrafficEngine>());
 builder.Services.AddSingleton<SpeechWorker>();
@@ -89,6 +91,21 @@ var indexHtml = Resource("index.html");
 var logoPng = Resource("logo.png");
 var mapHtml = Resource("map.html");
 
+// Release D: the other pilots for the whole sky to keep clear of, and every pilot for the map.
+{
+    var pl = app.Services.GetRequiredService<Pilots>();
+    TrafficEngine.OtherPilots = () =>
+    {
+        var drv = pl.Driver();
+        return pl.Live().Where(p => p != drv && p.State.Connected)
+            .Select(p => (Pilots.Name(p), p.State.Lat, p.State.Lon, p.State.HeadingTrue, p.State.GroundSpeed, p.State.AltitudeFt, p.State.VerticalSpeed, p.State.OnGround)).ToList();
+    };
+    TrafficEngine.PilotsForMap = pl.MapList;
+    var te = app.Services.GetRequiredService<TrafficEngine>();
+    PerfMonitor.WorldNow = () => (pl.Live().Count, te.AirportsAwake, te.SkyFlights);
+    var stg = app.Services.GetRequiredService<SettingsStore>();
+    TrafficEngine.Motd = () => stg.Get("motd");
+}
 app.MapGet("/", () => Results.Bytes(indexHtml, "text/html; charset=utf-8"));
 app.MapGet("/logo.png", () => Results.Bytes(logoPng, "image/png"));
 
@@ -151,16 +168,30 @@ app.MapGet("/api/logs/day/{name}/{date}", (string name, string date, long? from)
 app.MapGet("/api/status", (ServerState s, FrequencyDb f, SimBriefService sb) => Results.Json(s.Snapshot(FlightInfo(s, f, sb)), jsonOpts));
 
 // LAIA Sim posts the user's aircraft about once a second.
-app.MapPost("/api/sim/state", async (HttpContext ctx, ServerState s, SimBriefService sb, TrafficEngine traffic, FlightSource src, NetworkStore net) =>
+app.MapPost("/api/sim/state", async (HttpContext ctx, ServerState s, SimBriefService sb, TrafficEngine traffic, FlightSource src, NetworkStore net, Pilots pilots) =>
 {
     var st = await JsonSerializer.DeserializeAsync<Laia.Common.SimConnect.AircraftState>(ctx.Request.Body, jsonOpts);
     if (st is null) return Results.BadRequest();
+    // Release D: every LAIA Sim is a pilot of its own. For now (D1) the airports and notices are built around one of them —
+    // the first to connect who isn't in VATSIM mode — as they were around the single pilot; the others are drawn in each
+    // other's sims and shown on the map.
+    var pilot = pilots.Seen(st, ctx.Connection.RemoteIpAddress?.ToString());
+    var driver = pilots.Driver();
+    var drives = driver == pilot;
+    var reply = new Laia.Common.SimConnect.SimStateReply { ServerTimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Motion = traffic.Motion, VatsimBecause = pilot.VatsimBecause };
+    if (!drives)
+    {
+        if (st.Connected) reply.Traffic = pilots.DrawFor(pilot);
+        return Results.Json(reply, jsonOpts);
+    }
     s.TouchSim(ctx.Connection.RemoteIpAddress?.ToString(), null);
     var justConnected = s.SetSim(st);
+    if (st.SimBriefUser.Length > 0) sb.UserOverride = st.SimBriefUser;
     if (st.Connected && (justConnected || DateTime.UtcNow - sb.LastAttemptUtc > TimeSpan.FromMinutes(15)))
         _ = Task.Run(sb.RefreshAsync);
-    // The reply carries the AI traffic for LAIA Sim to draw.
-    var reply = new Laia.Common.SimConnect.SimStateReply { Traffic = st.Connected ? traffic.Snapshot() : new(), ServerTimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Motion = traffic.Motion };
+    // The reply carries the AI traffic for LAIA Sim to draw, and the other pilots near them.
+    reply.Traffic = st.Connected ? traffic.Snapshot() : new();
+    if (st.Connected && pilots.DrawFor(pilot) is { Count: > 0 } others) reply.Traffic = reply.Traffic.Concat(others).ToList();   // a copy: the snapshot is shared
     if (st.Connected)
     {
         try { var need = traffic.NeededAirports(st); if (need.Count > 0) reply.NeedAirports = need; } catch { }
@@ -173,8 +204,25 @@ app.MapPost("/api/sim/state", async (HttpContext ctx, ServerState s, SimBriefSer
 });
 
 // Release B: the map is World's; the Hub's address points the browser to it (a pointer, not a relay).
-app.MapGet("/map", async (WorldLocator wl, CancellationToken ct) =>
-    await wl.Active(ct, pilot: false) is { } w ? Results.Redirect($"{w.BaseUrl}/map") : Results.Bytes(mapHtml, "text/html; charset=utf-8"));
+app.MapGet("/map", async (HttpContext ctx, WorldLocator wl, CancellationToken ct) =>
+    await wl.Active(ct, pilot: false) is { } w ? Results.Redirect($"{w.BaseUrl}/map{ctx.Request.QueryString}") : Results.Bytes(mapHtml, "text/html; charset=utf-8"));
+// The users' page's feedback form (Release D, user 27 Dec: "a feedback form thats nearly identical to the one i use for our
+// routegen project"): sent on by World through the same route as RouteGen's (emailed to ideas@ or bugs@sageks.dev).
+app.MapPost("/api/feedback", async (HttpContext ctx, SettingsStore st, ServerState s) =>
+{
+    using var doc = await JsonDocument.ParseAsync(ctx.Request.Body);
+    var r = doc.RootElement;
+    string G(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+    if (G("website").Length > 0) return Results.Json(new { ok = true });   // a bot filled the hidden field
+    var text = G("text").Trim();
+    if (text.Length < 5 || text.Length > 5000) return Results.Json(new { ok = false, error = "please write a little more" });
+    var (ok, err) = await ReportService.SendFeedback(st, G("kind"), text, G("reply").Trim(), $"LAIA World {s.Version} · {G("details")}", ctx.RequestAborted);
+    return Results.Json(new { ok, error = err });
+});
+// LAIA Sim for the users' page (Release D): the .zip of the release this World runs, so pilots get the matching version.
+app.MapGet("/download/laia-sim", (ServerState s) => Results.Redirect($"https://github.com/dlunior/LAIA/releases/download/v{s.Version}/LAIA-Sim-Setup.zip"));
+// Who's flying (Release D): every pilot, for the users' page and the admin page.
+app.MapGet("/api/pilots", (Pilots p) => Results.Json(p.MapList(), jsonOpts));
 // One admin page (user, 25 Dec: "having two spots with the same info and options is confusing" — Real world was set on
 // the NAS's page while the NUC ran Peak): the Hub's page shows and controls World through the Hub (/w/... is passed to
 // World when World is up; while it's down the Hub runs the world and its page works on itself).

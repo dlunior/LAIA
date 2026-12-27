@@ -54,6 +54,27 @@
   .leaflet-container{font:inherit;background:#0a0f1c}
   .leaflet-control-attribution{background:rgba(11,16,32,.7)!important;color:var(--muted)!important}
   .leaflet-control-attribution a{color:#9fb4dd!important}
+  /* Release D: the users' page — pilots in gold, who's flying, message of the day, feedback */
+  .pilot-label{background:transparent;border:0;box-shadow:none;color:#fbbf24;font-size:11.5px;font-weight:700;text-shadow:0 0 3px #000,0 0 3px #000,0 0 2px #000;white-space:nowrap;padding:0}
+  .leaflet-tooltip.pilot-label:before{display:none}
+  #motd{margin-top:8px;padding:8px 10px;border:1px solid rgba(251,191,36,.45);background:rgba(251,191,36,.08);border-radius:8px;font-size:12.5px;white-space:pre-wrap}
+  #who .row{display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:center;padding:4px 2px;border-bottom:1px solid rgba(36,49,79,.6);cursor:pointer;font-size:12.5px}
+  #who .row:hover{background:rgba(251,191,36,.07)}
+  #who .gold{color:#fbbf24;font-weight:700}
+  .links{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .links a,.links button{font-size:12px;color:var(--text);text-decoration:none;border:1px solid var(--line);border-radius:8px;padding:5px 10px;background:transparent;cursor:pointer}
+  .links a:hover,.links button:hover{border-color:var(--accent)}
+  .links a.dl{border-color:rgba(56,189,248,.6)}
+  dialog#fbDlg{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:12px;padding:16px;width:min(460px,92vw)}
+  dialog#fbDlg::backdrop{background:rgba(0,0,0,.55)}
+  #fbDlg h2{margin:0 0 6px;font-size:17px}
+  #fbDlg textarea,#fbDlg input[type=email]{width:100%;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;font-size:13.5px}
+  #fbDlg textarea{min-height:140px}
+  #fbDlg label{display:block;font-size:12px;color:var(--muted);margin:10px 0 4px}
+  .fbTrap{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}
+  #fbMsg.ok{color:var(--ok)} #fbMsg.err{color:var(--bad)}
+  .fbBtns{display:flex;gap:6px;margin-top:12px;align-items:center}
+  body.user .admin{display:none!important}
   @media (max-width:640px){.panel{width:calc(100% - 24px);max-height:48%}#list{display:none}.panel.open #list{display:block}}
 </style>
 </head>
@@ -61,11 +82,17 @@
 <div id="map"></div>
 <div class="panel" id="panel">
   <div class="card">
-    <div class="head"><img src="/logo.png" alt=""><h1>LAIA Live Map</h1><a href="/">Control page ›</a></div>
+    <div class="head"><img src="/logo.png" alt=""><h1 id="title">LAIA World</h1><a href="/" class="admin">Control page ›</a></div>
     <div class="sub" id="status">Connecting…</div>
     <div class="sub" id="dest" style="margin-top:4px"></div>
+    <div id="motd" hidden></div>
+    <div class="links">
+      <a class="dl" href="/download/laia-sim" title="LAIA Sim: the one app every pilot uses (Windows). Unzip it and run LAIA-Sim-Setup.exe — Windows may warn on the first install.">Download LAIA Sim</a>
+      <button type="button" id="ideaLink">Have an idea?</button>
+      <button type="button" id="bugLink">Found a bug?</button>
+    </div>
     <div class="legend">
-      <span><i class="sw" style="background:var(--warn)"></i>You</span>
+      <span><i class="sw" style="background:var(--warn)"></i>Pilots</span>
       <span title="Airplane: drawn in your sim. Dot: simulated, not drawn.">✈ drawn · ● not drawn</span>
       <span title="At, to or from your field — the one you're at or climbing out of, then your destination"><i class="sw" style="background:#3b82f6"></i>Your field</span>
       <span title="To or from a satellite field near yours"><i class="sw" style="background:#10e0a0"></i>Satellite field</span>
@@ -79,16 +106,17 @@
       <label><input type="checkbox" id="tRwy" checked>Runways</label>
       <label title="Taxiways from the sim's airport layout, with their names when zoomed in"><input type="checkbox" id="tTwy" checked>Taxiways</label>
       <label><input type="checkbox" id="tLabels" checked>Labels</label>
-      <label><input type="checkbox" id="tAllPaths">All routes</label>
+      <label class="admin"><input type="checkbox" id="tAllPaths">All routes</label>
       <label><input type="checkbox" id="tFollow">Follow me</label>
       <label><input type="checkbox" id="tSky" checked>Whole sky</label>
-      <label><input type="checkbox" id="tReal">Real tracks</label>
-      <label title="Satellite fields' real tracks: arrivals amber, departures pink"><input type="checkbox" id="tRealSat" checked>…satellites too</label>
-      <label title="The planned direction of each one-way stretch of taxiway: violet arrivals, teal departures, white both; solid from real taxi tracks, dashed worked out from the layout"><input type="checkbox" id="tFlow">Taxi flow</label>
+      <label class="admin"><input type="checkbox" id="tReal">Real tracks</label>
+      <label class="admin" title="Satellite fields' real tracks: arrivals amber, departures pink"><input type="checkbox" id="tRealSat" checked>…satellites too</label>
+      <label class="admin" title="The planned direction of each one-way stretch of taxiway: violet arrivals, teal departures, white both; solid from real taxi tracks, dashed worked out from the layout"><input type="checkbox" id="tFlow">Taxi flow</label>
     </div>
-    <div style="margin-top:8px;display:flex;gap:6px"><button id="bAirport">Airport</button><button id="bMe">Me</button><button id="bList">Flights</button><button id="bReplay" title="Play back what LAIA's traffic flew (its own track recording)">Replay</button></div>
+    <div style="margin-top:8px;display:flex;gap:6px"><button id="bAirport">Airport</button><button id="bMe">Me</button><button id="bList" class="admin">Flights</button><button id="bReplay" class="admin" title="Play back what LAIA's traffic flew (its own track recording)">Replay</button></div>
   </div>
-  <div class="card" id="rpCard" hidden>
+  <div class="card" id="whoCard"><div class="tag" style="margin-bottom:4px">Who's flying <span id="whoCount"></span></div><div id="who"></div></div>
+  <div class="card admin" id="rpCard" hidden>
     <div class="tag" style="margin-bottom:6px">Replay — LAIA's own track recording</div>
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
       <input type="datetime-local" id="rpFrom" step="60" style="background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:4px 6px;font:inherit;font-size:12px">
@@ -108,12 +136,28 @@
   </div>
   <div class="card" id="sel" hidden></div>
   <div class="card" id="seqCard"><div class="tag" style="margin-bottom:4px">Arrival sequence</div><div id="seq"></div></div>
-  <div class="card" id="listCard"><div class="tag" style="margin-bottom:4px">Flights <span id="count"></span></div><div id="list"></div></div>
+  <div class="card admin" id="listCard"><div class="tag" style="margin-bottom:4px">Flights <span id="count"></span></div><div id="list"></div></div>
 </div>
+<dialog id="fbDlg" aria-labelledby="fbTitle">
+  <h2 id="fbTitle">Share an idea</h2>
+  <div class="sub" id="fbIntro" style="margin-top:0"></div>
+  <label for="fbText" id="fbTextLbl">Your idea</label>
+  <textarea id="fbText" maxlength="5000" spellcheck="true"></textarea>
+  <label for="fbReply">Your email, if you'd like a reply (optional)</label>
+  <input type="email" id="fbReply" maxlength="200" autocomplete="email" placeholder="you@example.com">
+  <input type="text" id="fbWebsite" class="fbTrap" tabindex="-1" autocomplete="off" aria-hidden="true">
+  <div class="sub" id="fbIncl"></div>
+  <div class="sub" id="fbMsg" role="status"></div>
+  <div class="fbBtns"><button type="button" id="fbCopy" hidden>Copy message</button><span style="flex:1"></span><button type="button" id="fbCancel">Cancel</button><button type="button" id="fbSend">Send</button></div>
+</dialog>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
+// Release D: this is the users' page; the troubleshooting tools show with ?admin=1 (opened from the admin page).
+const ADMIN = new URLSearchParams(location.search).has("admin");
+document.body.classList.toggle("user", !ADMIN);
+if (ADMIN) document.getElementById("title").textContent = "LAIA Live Map (admin)";
 const COLORS = { user: "#fbbf24", drawn: "#38bdf8", sim: "#7c8aa8", field: "#3b82f6", sat: "#10e0a0", ahead: "#f472b6", other: "#9aa3b5", path: "#38bdf8", landing: "#34d399", departing: "#fb923c", both: "#a78bfa", idle: "#56607a" };
 const NM = 1852;
 
@@ -251,7 +295,107 @@ function declutter(list) {
   }
 }
 
+// ---- Release D: pilots in gold, always labelled "callsign DEP-ARR altitude" (user, 27 Dec: "Gold is good, with callsign
+// DEP-ARR ATL"), click for their flight; "Who's flying"; message of the day; the feedback form.
+const pilotMarkers = new Map();
+let pilotSel = null;
+const escH = x => String(x ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+function pilotAlt(p) { if (p.onGround) return "ground"; const a = Math.round(p.alt / 100); return a >= 180 ? "FL" + a : Math.round(p.alt).toLocaleString() + " ft"; }
+function pilotLabel(p) { return `${escH(p.callsign)}${p.dep || p.arr ? " " + escH(p.dep || "?") + "-" + escH(p.arr || "?") : ""} ${pilotAlt(p)}`; }
+function updatePilots(list) {
+  list = list || [];
+  const seen = new Set();
+  for (const p of list) {
+    seen.add(p.id);
+    let m = pilotMarkers.get(p.id);
+    if (!m) {
+      m = L.marker([p.lat, p.lon], { icon: planeIcon(COLORS.user, p.hdg, 26), zIndexOffset: 2000, keyboard: false }).addTo(layers.ac);
+      m.on("click", e => { L.DomEvent.stopPropagation(e); selectPilot(p.id); });
+      m.bindTooltip(pilotLabel(p), { permanent: true, direction: "right", offset: [13, 0], className: "pilot-label" });
+      m._hdg = p.hdg; pilotMarkers.set(p.id, m);
+    } else {
+      m.setLatLng([p.lat, p.lon]);
+      if (Math.abs((m._hdg ?? 0) - p.hdg) >= 2) { const svg = m.getElement()?.querySelector("svg"); if (svg) svg.style.transform = `rotate(${p.hdg}deg)`; m._hdg = p.hdg; }
+      m.setTooltipContent(pilotLabel(p));
+    }
+  }
+  for (const [id, m] of pilotMarkers) if (!seen.has(id)) { layers.ac.removeLayer(m); pilotMarkers.delete(id); }
+  $("whoCount").textContent = list.length ? `(${list.length})` : "";
+  const html = list.length ? list.map(p => `<div class="row" data-pid="${escH(p.id)}"><span class="gold">${escH(p.callsign)}</span><span class="ph">${escH(p.dep || "?")}–${escH(p.arr || "?")}${p.type ? " · " + escH(p.type) : ""}${p.vatsim ? " · VATSIM" : ""}</span><span class="num">${pilotAlt(p)}</span></div>`).join("")
+    : `<div class="sub" style="margin-top:0">Nobody's flying right now.</div>`;
+  if ($("who").innerHTML !== html) $("who").innerHTML = html;
+  if (pilotSel) { const p = list.find(x => x.id === pilotSel); if (p) renderPilot(p); else { pilotSel = null; $("sel").hidden = true; } }
+}
+function renderPilot(p) {
+  $("sel").hidden = false;
+  $("sel").innerHTML = `<h2><span style="color:#fbbf24">${escH(p.callsign)}</span> <small>a pilot${p.vatsim ? " · VATSIM mode" : ""}</small></h2>
+    <dl><dt>Flight</dt><dd>${escH(p.dep || "?")} to ${escH(p.arr || "?")}</dd>${p.type ? `<dt>Aircraft</dt><dd>${escH(p.type)}</dd>` : ""}
+    <dt>Altitude</dt><dd>${pilotAlt(p)}</dd><dt>Speed</dt><dd>${p.gs} kt ground speed</dd><dt>Flying for</dt><dd>${p.minutes} min</dd></dl>
+    <div style="margin-top:8px;display:flex;gap:6px"><button id="bZoomP">Zoom to them</button><button id="bCloseP">Close</button></div>`;
+  $("bZoomP").onclick = () => centreOn([p.lat, p.lon], 11);
+  $("bCloseP").onclick = () => { pilotSel = null; $("sel").hidden = true; };
+}
+function selectPilot(id) {
+  const p = (data?.pilots || []).find(x => x.id === id); if (!p) return;
+  selected = null; layers.sel.clearLayers(); pilotSel = id; renderPilot(p);
+}
+$("who").addEventListener("click", e => { const r = e.target.closest(".row"); if (!r) return; const p = (data?.pilots || []).find(x => x.id === r.dataset.pid); if (p) { centreOn([p.lat, p.lon], Math.max(map.getZoom(), 9)); selectPilot(p.id); } });
+
+let fbKind = "idea", fbBusy = false;
+function fbDetails() {
+  const ua = navigator.userAgent || "";
+  const br = /Edg\//.test(ua) ? "Edge" : /OPR\//.test(ua) ? "Opera" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Unknown browser";
+  const os = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Mac OS X/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "";
+  return `LAIA World map${data?.version ? " V" + data.version : ""} · ${br}${os ? " on " + os : ""}`;
+}
+function fbAddress() { return fbKind === "bug" ? "bugs@sageks.dev" : "ideas@sageks.dev"; }
+function openFeedback(kind) {
+  fbKind = kind === "bug" ? "bug" : "idea";
+  const bug = fbKind === "bug";
+  $("fbTitle").textContent = bug ? "Report a bug" : "Share an idea";
+  $("fbIntro").textContent = bug ? "What went wrong, and what were you doing when it happened? Steps to make it happen again help most." : "What would make LAIA better for you?";
+  $("fbTextLbl").textContent = bug ? "What happened" : "Your idea";
+  $("fbIncl").innerHTML = "Sent along with your message: <b>" + escH(fbDetails()) + "</b>";
+  $("fbMsg").className = "sub"; $("fbMsg").textContent = "";
+  $("fbCopy").hidden = true; $("fbSend").disabled = false; $("fbSend").textContent = "Send";
+  $("fbDlg").showModal(); setTimeout(() => $("fbText").focus(), 30);
+}
+async function sendFeedback() {
+  if (fbBusy) return;
+  const text = $("fbText").value.trim(), reply = $("fbReply").value.trim(), msg = $("fbMsg");
+  if (text.length < 5) { msg.className = "sub err"; msg.textContent = "Please write a little more before sending."; $("fbText").focus(); return; }
+  if (reply && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(reply)) { msg.className = "sub err"; msg.textContent = "That email address doesn't look right — fix it or leave it blank."; $("fbReply").focus(); return; }
+  fbBusy = true; $("fbSend").disabled = true; $("fbSend").textContent = "Sending…"; msg.className = "sub"; msg.textContent = "";
+  let err = "";
+  try {
+    const r = await fetch("/api/feedback", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: fbKind, text, reply, details: fbDetails(), website: $("fbWebsite").value }) });
+    let j = {}; try { j = await r.json(); } catch (e) {}
+    if (!r.ok || !j.ok) err = j.error || ("the server answered " + r.status);
+  } catch (e) { err = "couldn't reach LAIA World"; }
+  fbBusy = false;
+  if (!err) {
+    msg.className = "sub ok"; msg.textContent = "Sent — thank you!"; $("fbText").value = ""; $("fbSend").textContent = "Sent";
+    setTimeout(() => { if ($("fbDlg").open && $("fbSend").textContent === "Sent") $("fbDlg").close(); }, 1800);
+    return;
+  }
+  $("fbSend").disabled = false; $("fbSend").textContent = "Try again";
+  msg.className = "sub err"; msg.textContent = `Not sent (${err}). Your message is still here — try again, or copy it and email it to ${fbAddress()}.`;
+  $("fbCopy").hidden = false;
+}
+async function copyFeedback() {
+  const body = $("fbText").value.trim() + "\n\n" + fbDetails();
+  try { await navigator.clipboard.writeText(body); $("fbCopy").textContent = "Copied"; } catch (e) { $("fbText").select(); $("fbCopy").textContent = "Press Ctrl+C"; }
+  setTimeout(() => { $("fbCopy").textContent = "Copy message"; }, 2500);
+}
+$("ideaLink").onclick = () => openFeedback("idea");
+$("bugLink").onclick = () => openFeedback("bug");
+$("fbSend").onclick = sendFeedback;
+$("fbCancel").onclick = () => $("fbDlg").close();
+$("fbCopy").onclick = copyFeedback;
+
 function updateUser(u) {
+  // With pilots shown in gold (Release D), the flying pilot is one of them.
+  if (u && data?.pilots?.length) u = null;
   if (!u) { if (userMarker) { layers.ac.removeLayer(userMarker); userMarker = null; } return; }
   const icon = planeIcon(COLORS.user, u.hdg, 26);
   if (!userMarker) {
@@ -310,7 +454,7 @@ function detailsHtml(f) {
   if (f.eta != null) rows.splice(6, 0, ["Lands in", `${fmtEta(f.eta)} (${new Date(Date.now() + f.eta * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})${f.seq ? ` · number ${f.seq} for ${f.runway}` : f.meter ? ` · metering: about ${f.meter} min to lose` : ""}`]);
   return `<h2>${f.cs} <small>${f.airline}</small></h2>
     <dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>
-    <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"><button id="bZoomSel">Zoom to it</button>${f.user ? "" : `<button id="bRemove" title="Take this aircraft out of the sim (for one that's stuck)">Remove</button>`}<button id="bClose">Close</button></div>`;
+    <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap"><button id="bZoomSel">Zoom to it</button>${f.user || !ADMIN ? "" : `<button id="bRemove" title="Take this aircraft out of the sim (for one that's stuck)">Remove</button>`}<button id="bClose">Close</button></div>`;
 }
 
 function findSel(id) { return (data && data.flights.find(x => x.id === id)) || sky.find(x => x.id === id); }
@@ -718,6 +862,10 @@ function render() {
   updateRing(data);
   updateAircraft(data.flights);
   updateUser(data.user);
+  updatePilots(data.pilots);
+  const motd = data.motd || "";
+  if ($("motd").textContent !== motd) $("motd").textContent = motd;
+  $("motd").hidden = !motd;
   updateUserTaxi(data.userTaxi);
   updateSky();
   updateReal();
@@ -755,7 +903,8 @@ async function poll() {
     const a = data.airport;
     const moving = data.flights.filter(f => !(f.kind === "parked" && f.phase === "parked")).length;
     $("status").textContent = a ? `${a.icao} ${a.name} · ${moving} moving, ${data.flights.length} in all · level ${data.level}${data.approach ? " · " + data.approach : ""}${data.peak ? " · peak test" : ""}${sky.length ? ` · ${sky.length} more in the sky nearby` : ""}${data.user ? "" : " · MSFS not connected"}`
-      : (data.user ? "No traffic airport near you yet" : `LAIA World is running · ${sky.length} flights in the sky here · nobody flying right now`);
+      : (data.user ? "No traffic airport near you yet" : `LAIA World is running · ${sky.length} flights in the sky here · ${(data.pilots || []).length ? (data.pilots.length === 1 ? "1 pilot flying" : data.pilots.length + " pilots flying") : "nobody flying right now"}`);
+    if (!ADMIN && a) $("status").textContent = `LAIA World is running · ${(data.pilots || []).length === 1 ? "1 pilot flying" : (data.pilots || []).length + " pilots flying"} · ${a.icao} ${a.name}: ${moving} aircraft moving${sky.length ? ` · ${sky.length} more in the sky nearby` : ""}`;
     // Your flight (user, 25 Dec: the map is the pilots' page): the destination ahead, the runway to expect, the flights running.
     $("dest").textContent = data.destination ? "Destination: " + data.destination : "";
     if (!centred && (a || data.user)) { centred = true; centreOn(a ? [a.lat, a.lon] : [data.user.lat, data.user.lon], 11); }

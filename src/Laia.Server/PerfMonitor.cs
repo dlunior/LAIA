@@ -23,6 +23,17 @@ public sealed class PerfMonitor(ILogger<PerfMonitor> log) : BackgroundService
     /// <summary>The latest minute, for the status page.</summary>
     public object? Latest { get; private set; }
 
+    /// <summary>One minute, kept for a day for the daily performance report (Release D).</summary>
+    public sealed record Minute(DateTime At, double? PcCpu, double LaiaCpu, double? MemPct, double LaiaMb, int Ticks, double AvgMs, double MaxMs,
+                                int Over, int Slow, string MaxWhere, int Pilots, int Airports, int Sky);
+    private readonly List<Minute> _minutes = new();
+    /// <summary>What the world was doing each minute (pilots flying, airports awake, whole-sky flights), set at start.</summary>
+    public static Func<(int pilots, int airports, int sky)>? WorldNow { get; set; }
+    public List<Minute> Minutes(TimeSpan span)
+    {
+        lock (_gate) return _minutes.Where(m => DateTime.UtcNow - m.At <= span).ToList();
+    }
+
     /// <summary>One traffic update: how long it took, how long it waited for the lock, and its parts (name → ms).</summary>
     private readonly Dictionary<string, (int n, double ms, double max, long bytes)> _fetches = new();
 
@@ -157,6 +168,12 @@ public sealed class PerfMonitor(ILogger<PerfMonitor> log) : BackgroundService
                     + (fetches.Length > 0 ? $"fetches: {fetches}; " : "")
                     + $".NET pauses {pauseMs:0} ms" + (OperatingSystem.IsWindows() ? $"; graphics card {gpu?.text ?? "not read"}" : "");
                 log.LogInformation("Performance, last minute: {line}", line);
+                var wn = WorldNow?.Invoke() ?? (0, 0, 0);
+                lock (_gate)
+                {
+                    _minutes.Add(new Minute(DateTime.UtcNow, pcCpu, laiaCpu, memPct, laiaMb, ticks, avg, max, over, slow, where, wn.pilots, wn.airports, wn.sky));
+                    _minutes.RemoveAll(m => DateTime.UtcNow - m.At > TimeSpan.FromHours(26));
+                }
                 Latest = new
                 {
                     at = DateTime.UtcNow,

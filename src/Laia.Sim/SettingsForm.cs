@@ -262,7 +262,11 @@ internal sealed class SettingsForm : Form
         p.Controls.Add(Row(_simbrief, test));
         p.Controls.Add(result);
         p.Controls.Add(Hint("Find your Pilot ID on simbrief.com under Account Settings. Your username works too.", top: 10));
-        _serverControls.AddRange(new Control[] { _simbrief, test });
+        // Each pilot's own (Release D, user 27 Dec: "their own info such as sim brief ID or username should be there"):
+        // kept on this PC and sent with this sim's updates — it used to be LAIA World's one setting for everyone.
+        _simbrief.Text = _s.SimBriefUser ?? "";
+        p.Controls.Add(Hint("This is yours alone: it's kept on this PC, so friends flying in LAIA World each use their own.", top: 6));
+        _serverControls.Add(test);
         return p;
     }
 
@@ -280,7 +284,21 @@ internal sealed class SettingsForm : Form
 
     private Control BuildTraffic()
     {
-        var p = Page("Traffic data", "Where LAIA gets airline schedules. AIG aircraft models are always used for the planes themselves.");
+        var p = Page("Traffic data", "The aircraft models LAIA draws traffic with, and where LAIA gets airline schedules.");
+        // What this PC has to draw traffic with (Release D, user 27 Dec: "how do we make it simple?").
+        p.Controls.Add(FieldTitle("Traffic models on this PC"));
+        p.Controls.Add(Hint(ModelsLine(), top: 0));
+        if (AigCatalog.Scanned && AigCatalog.LastAig + AigCatalog.LastFsltl == 0)
+        {
+            p.Controls.Add(Hint("LAIA needs free airliner models to draw traffic in your airlines' colours — without them, every plane is a plain default one. To get them:", top: 8));
+            p.Controls.Add(Hint("1. Download the FlyByWire Installer from flybywiresim.com and open it.\n2. Find FSLTL in its list and install \"FSLTL Traffic Base Models\" (the FSLTL Traffic Injector isn't needed — LAIA does that part).\n3. Restart the sim and LAIA Sim.", top: 4));
+            var open = Theme.SecondaryButton("Open flybywiresim.com");
+            open.Margin = new Padding(0, 8, 0, 0);
+            open.Click += (_, _) => { try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://flybywiresim.com/") { UseShellExecute = true }); } catch { } };
+            p.Controls.Add(open);
+        }
+        else if (AigCatalog.Scanned && AigCatalog.LastAig == 0)
+            p.Controls.Add(Hint("AIG's models aren't installed: adding them (free, from the AIG Manager at alpha-india.net) gives more liveries.", top: 6));
         p.Controls.Add(ServerBanner());
         p.Controls.Add(FieldTitle("Airline schedules come from"));
         _srcAig = new RadioButton { Text = "AIG flight plans (no key needed)", ForeColor = Theme.Text, AutoSize = true, Font = new Font("Segoe UI", 10.5f), Checked = true, Margin = new Padding(0, 0, 0, 4) };
@@ -317,6 +335,16 @@ internal sealed class SettingsForm : Form
         p.Controls.Add(Hint($"Keys are stored encrypted on your LAIA Server PC{(_server is null ? "" : $" ({_server.Machine})")}, not on this PC. Each Test button uses one call on that service.", top: 14));
         _serverControls.AddRange(new Control[] { _srcAig, _srcAirlabs, _airlabs, testA, removeA, _aeroapi, testF, removeF });
         return p;
+    }
+
+    private static string ModelsLine()
+    {
+        if (!AigCatalog.Scanned) return "Looked for when the sim connects.";
+        if (AigCatalog.LastAig + AigCatalog.LastFsltl == 0) return $"None found{(AigCatalog.LastFolder is { } f ? $" in your Community folder ({f})" : " — LAIA couldn't find your sim's Community folder")}.";
+        var parts = new List<string>();
+        if (AigCatalog.LastAig > 0) parts.Add($"{AigCatalog.LastAig:N0} AIG liveries");
+        if (AigCatalog.LastFsltl > 0) parts.Add($"{AigCatalog.LastFsltl:N0} FSLTL liveries");
+        return $"{string.Join(", ", parts)} found in your Community folder{(AigCatalog.LastFolder is { } f2 ? $" ({f2})" : "")}.";
     }
 
     private Control BuildConnection()
@@ -445,7 +473,8 @@ internal sealed class SettingsForm : Form
         var r = doc.RootElement;
         _loadedSimbrief = r.TryGetProperty("simbrief_user", out var sb) ? sb.GetString() ?? "" : "";
         _loadedSource = r.TryGetProperty("schedule_source", out var src) ? src.GetString() ?? "aig" : "aig";
-        _simbrief.Text = _loadedSimbrief;
+        // Moving to per-pilot (Release D): the first time, the username World had for everyone becomes this pilot's.
+        if (_s.SimBriefUser is null && _loadedSimbrief.Length > 0 && _simbrief.Text.Length == 0) _simbrief.Text = _loadedSimbrief;
         _srcAirlabs.Checked = _loadedSource == "airlabs";
         _srcAig.Checked = !_srcAirlabs.Checked;
         _airlabsHint.Text = KeyHint(r, "airlabs");
@@ -482,16 +511,16 @@ internal sealed class SettingsForm : Form
             MessageBox.Show(this, "The LAIA World address isn't one LAIA Sim can use. Type a name like laia-nas, or name:port.", "LAIA Sim", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
+        _s.SimBriefUser = _simbrief.Text.Trim();
         _s.ServerMode = ServerChoice.Cloud;
         _s.CloudAddress = _cloudAddress.Text.Trim();
         _s.Save();
         WriteAutostart(_autostart.Checked);
 
         // Server settings: only what changed
-        if (_link is not null && _server is not null && _simbrief.Enabled)
+        if (_link is not null && _server is not null && _srcAig.Enabled)
         {
             var changes = new Dictionary<string, string>();
-            if (_simbrief.Text.Trim() != _loadedSimbrief) changes["simbrief_user"] = _simbrief.Text.Trim();
             var src = _srcAirlabs.Checked ? "airlabs" : "aig";
             if (src != _loadedSource) changes["schedule_source"] = src;
             if (_airlabs.Text.Trim().Length > 0) changes["airlabs_key"] = _airlabs.Text.Trim();

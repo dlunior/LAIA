@@ -95,7 +95,9 @@ jobs:
           Build step 1: voice round trip. Hold push-to-talk in the sim, call ATC, hear the reply.
           Passed the automated end-to-end test (install, discovery, speech round trip, uninstall).
           "@
-          gh release create "v$env:VERSION" out/dist/LAIA-Sim-Setup.exe out/dist/LAIA-Learning-Setup.exe `
+          # LAIA Sim as a .zip too, for the users' page download (user, 27 Dec: "a .zip so it doesnt get flagged by the browser").
+          Compress-Archive -Path out/dist/LAIA-Sim-Setup.exe -DestinationPath out/dist/LAIA-Sim-Setup.zip -Force
+          gh release create "v$env:VERSION" out/dist/LAIA-Sim-Setup.exe out/dist/LAIA-Learning-Setup.exe out/dist/LAIA-Sim-Setup.zip `
             --title "LAIA $env:VERSION" --notes $notes --prerelease --target $env:GITHUB_SHA
 
       - name: Share screenshots and logs on the ci-screenshots branch

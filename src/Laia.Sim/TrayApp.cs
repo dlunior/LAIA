@@ -19,7 +19,7 @@ internal sealed class TrayApp : ApplicationContext
     private readonly ServerLink _link = new();
     private readonly RadioLogForm _radioLog = new();
     private readonly NoticesForm _notices = new();
-    private ToolStripMenuItem _noticesItem = null!, _speakItem = null!;
+    private ToolStripMenuItem _noticesItem = null!, _speakItem = null!, _vatsimItem = null!;
     private readonly HashSet<string> _spoken = new();
     private System.Speech.Synthesis.SpeechSynthesizer? _voice;
     private readonly SimLink _sim = new();
@@ -63,6 +63,9 @@ internal sealed class TrayApp : ApplicationContext
         _speakItem = new ToolStripMenuItem("Speak traffic notices", null, (_, _) => { _settings.SpeakNotices = !_settings.SpeakNotices; _speakItem.Checked = _settings.SpeakNotices; _settings.Save(); }) { Checked = _settings.SpeakNotices };
         menu.Items.Add(_noticesItem);
         menu.Items.Add(_speakItem);
+        // VATSIM mode (Release D, user 26 Dec: "The ability to turn off LAIA world injection into the SIM aka VATSIM mode").
+        _vatsimItem = new ToolStripMenuItem("VATSIM mode (no LAIA traffic or notices)", null, (_, _) => ToggleVatsim()) { Checked = _settings.VatsimMode };
+        menu.Items.Add(_vatsimItem);
         // LAIA World (25 Dec): pilots get the live map; restarting and updating the servers is the admin's, on the Hub's control page.
         menu.Items.Add(new ToolStripMenuItem("Open the live map", null, (_, _) => OpenControlPage()));
         menu.Items.Add(_updateItem);
@@ -85,11 +88,18 @@ internal sealed class TrayApp : ApplicationContext
         UpdatePttMenu();
 
         _sim.Server = () => _server;
+        _sim.Pilot = () => (_settings.PilotId, _settings.SimBriefUser ?? "", _settings.VatsimMode);
         var ui = SynchronizationContext.Current;
         _sim.StatusChanged += st => ui?.Post(_ => _simItem.Text = st, null);
         _ = _notices.Handle;   // so notices can be posted to it before it's first shown
         _notices.ResumeClicked += () => _sim.RequestResume();
         _sim.NoticesChanged += OnNotices;
+        _sim.NoModels += () => ui?.Post(_ => _tray.ShowBalloonTip(10000, "LAIA Sim — no traffic models found", "Traffic will be plain default aircraft. Open Settings > Traffic data to see how to get the free FSLTL models.", ToolTipIcon.Warning), null);
+        _sim.VatsimBecauseChanged += why => ui?.Post(_ =>
+        {
+            if (why is not null) _tray.ShowBalloonTip(10000, "LAIA Sim — VATSIM mode", why, ToolTipIcon.Warning);
+            else _tray.ShowBalloonTip(5000, "LAIA Sim", "Your new callsign is clear — LAIA traffic and notices are back on.", ToolTipIcon.Info);
+        }, null);
         _sim.Start();
 
         _updates.Changed += () => ui?.Post(_ => RefreshUpdateItem(), null);
@@ -422,6 +432,15 @@ internal sealed class TrayApp : ApplicationContext
         }
         _logItem.Checked = _settings.ShowTranscript;
         _settings.Save();
+    }
+
+    private void ToggleVatsim()
+    {
+        _settings.VatsimMode = !_settings.VatsimMode;
+        _vatsimItem.Checked = _settings.VatsimMode;
+        _settings.Save();
+        Log.Write(_settings.VatsimMode ? "VATSIM mode on: no LAIA traffic or notices in this sim" : "VATSIM mode off: LAIA traffic and notices back on");
+        _tray.ShowBalloonTip(4000, "LAIA Sim", _settings.VatsimMode ? "VATSIM mode on — LAIA draws no traffic in your sim and sends no notices. Friends still see you." : "VATSIM mode off — LAIA traffic and notices are back on.", ToolTipIcon.Info);
     }
 
     private void ToggleNotices()

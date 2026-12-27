@@ -48,6 +48,9 @@ public sealed class SimStateReply
     public bool NeedNetwork { get; set; }
     /// <summary>Smart traffic mode notices for the user (M8): only what matters now, never an instruction.</summary>
     public List<NoticeDto>? Notices { get; set; }
+    /// <summary>Release D: set when World puts this pilot in VATSIM mode itself (another pilot is already flying their
+    /// callsign: refile with a new one). LAIA Sim then draws nothing until it's cleared.</summary>
+    public string? VatsimBecause { get; set; }
 }
 
 /// <summary>One notice: a stable id (to tell new ones from ones already shown), the text, and whether it's a warning.</summary>

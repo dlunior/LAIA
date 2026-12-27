@@ -168,6 +168,19 @@ Start-Sleep 75
 $tr = (Invoke-RestMethod "http://127.0.0.1:47801/api/traffic").traffic
 Write-Host "after 75 s: $($tr | ConvertTo-Json -Compress)"
 if (@($tr).Count -ne 1 -or $tr[0].onGround -or $tr[0].altFt -lt 30) { Fail "test departure didn't take off" }
+
+Step "Release D: a second pilot (another LAIA Sim) sees the first, and is listed"
+SimState $gnd
+$o2 = @{ connected = $true; simulator = "MSFS 2024"; lat = 40.80; lon = -73.90; altitudeFt = 3000; aglFt = 3000; onGround = $false; headingTrue = 220; groundSpeed = 210;
+         pilotId = "smoke-second-pilot"; atcAirline = "UAL"; atcFlightNumber = "455"; simVersion = "smoke" }
+$r2 = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:47801/api/sim/state" -ContentType "application/json" -Body ($o2 | ConvertTo-Json)
+Write-Host "second pilot's reply: $($r2.traffic | ConvertTo-Json -Compress)"
+if (-not (@($r2.traffic) | Where-Object { $_.id -like "pilot-*" })) { Fail "the second pilot doesn't see the first pilot" }
+$ps = Invoke-RestMethod "http://127.0.0.1:47801/api/pilots"
+Write-Host "pilots: $($ps | ConvertTo-Json -Compress)"
+if (@($ps).Count -lt 2) { Fail "Who's flying doesn't list both pilots" }
+$o2.connected = $false
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:47801/api/sim/state" -ContentType "application/json" -Body ($o2 | ConvertTo-Json) | Out-Null
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:47801/api/traffic/clear" | Out-Null
 
 Step "Frequency with no controller"

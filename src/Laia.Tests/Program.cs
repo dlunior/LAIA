@@ -99,6 +99,47 @@ foreach (var swapped in new[] { false, true })
     Check(r is not null && r.Count > 3, $"taxi route found ({r?.Count ?? 0} nodes)");
 }
 
+Console.WriteLine("== Release D: more than one pilot (a pretend second pilot)");
+{
+    var roster = new PilotRoster();
+    var said = new List<string>(); roster.Log = said.Add;
+    Laia.Common.SimConnect.AircraftState St(string id, double lat, double lon, double alt, bool vatsim = false, bool ground = false) => new()
+    { Connected = true, PilotId = id, Lat = lat, Lon = lon, AltitudeFt = alt, AglFt = ground ? 0 : alt, OnGround = ground, HeadingTrue = 90, GroundSpeed = ground ? 0 : 250, VatsimMode = vatsim };
+    var a = roster.Seen(St("pilotA", 33.94, -118.40, 120, ground: true), "10.0.0.2");
+    roster.PlanLoaded(a, "DAL1196", "KLAX", "KSJC", "A319");
+    var b = roster.Seen(St("pilotB", 33.96, -118.30, 5000), "10.0.0.3");
+    roster.PlanLoaded(b, "UAL455", "KSFO", "KLAX", "B738");
+    Check(roster.Live().Count == 2, $"two pilots flying ({roster.Live().Count})");
+    Check(roster.Driver() == a, "the airports are built around the first to connect (for now, D1)");
+    var forB = roster.DrawFor(b);
+    Check(forB.Count == 1 && forB[0].Callsign == "DAL1196" && forB[0].Airline == "DAL" && forB[0].Type == "A319", $"the second pilot sees the first as DAL A319 ({string.Join(",", forB.Select(x => $"{x.Callsign} {x.Airline} {x.Type}"))})");
+    var forA = roster.DrawFor(a);
+    Check(forA.Count == 1 && forA[0].Callsign == "UAL455" && forA[0].Type == "B738", "and the first sees the second");
+    var map = roster.MapList();
+    Check(map.Count == 2, "both are on the map's list (gold, Who's flying)");
+    // VATSIM mode: they see nobody from LAIA; the others still see them; they never drive.
+    var bv = roster.Seen(St("pilotB", 33.96, -118.30, 5000, vatsim: true), "10.0.0.3");
+    Check(roster.DrawFor(bv).Count == 0, "a pilot in VATSIM mode is drawn nothing");
+    Check(roster.DrawFor(a).Count == 1, "friends still see a pilot in VATSIM mode");
+    var aV = roster.Seen(St("pilotA", 33.94, -118.40, 120, vatsim: true, ground: true), "10.0.0.2");
+    Check(roster.Driver() is null, "with everyone in VATSIM mode nobody drives the airports");
+    roster.Seen(St("pilotA", 33.94, -118.40, 120, ground: true), "10.0.0.2");
+    roster.Seen(St("pilotB", 33.96, -118.30, 5000), "10.0.0.3");
+    // Same callsign: the second to connect is asked to refile and is in VATSIM mode until they do.
+    var c = roster.Seen(St("pilotC", 40.6, -73.8, 3000), "10.0.0.4");
+    roster.PlanLoaded(c, "DAL1196", "KJFK", "KATL", "B739");
+    Check(c.VatsimBecause is { } why && why.Contains("refile", StringComparison.OrdinalIgnoreCase), $"a second DAL1196 is asked to refile ({c.VatsimBecause})");
+    Check(a.VatsimBecause is null, "the first DAL1196 keeps flying normally");
+    Check(roster.DrawFor(c).Count == 0, "and sees no LAIA traffic until they refile");
+    roster.PlanLoaded(c, "DAL2002", "KJFK", "KATL", "B739");
+    Check(c.VatsimBecause is null, "after refiling with a new callsign they're back to normal");
+    // Far away: not drawn (80 nm).
+    Check(roster.DrawFor(c).All(x => x.Callsign != "DAL1196"), "a pilot on the other side of the country isn't drawn");
+    // A LAIA Sim from before Release D (no ID): known by its address.
+    var old = roster.Seen(new Laia.Common.SimConnect.AircraftState { Connected = true, Lat = 1, Lon = 1 }, "10.0.0.9");
+    Check(old.Id == "ip:10.0.0.9", "an older LAIA Sim with no ID is known by its address");
+}
+
 Console.WriteLine("== Taxi routes make no hairpin turns (KLAX, 26 Dec: \"via D, D7, E7, E6\" — 30 m up E7 and about 160° back down its corner piece)");
 {
     var d = TestAirport.Build(false);
