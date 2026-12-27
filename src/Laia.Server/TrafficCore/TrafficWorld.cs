@@ -1520,26 +1520,23 @@ public sealed partial class TrafficWorld
             finally { f.ConeFollow = false; }
             if (!built) continue;
             // Never a shortcut in place of spacing (agreed 26 Dec, KBOS: AAL469's spacing turn was refused for its 66° join
-            // and the re-plan from where it was cut straight in, the 49 s it was turned for gone — 1.0 nm from JBU1922):
-            // the time the new way saves is put back — the downwind extended (straight or curved), else a longer way in
-            // inside the real cone; if neither can, it keeps the way it had.
-            if (oPath is not null && f.Rwy is not null)
+            // and the re-plan from where it was cut straight in — 1.0 nm from JBU1922), judged by the landing order, not by
+            // path length (agreed 26 Dec, KLAX: SAS931, ASA1523 and ANA106 were kept outside the real lanes because their
+            // old paths, with long delay legs from far out, were 30–70 minutes "longer"): the new way's time at the runway
+            // against the one ahead's; short of the gap by more than 15 s, only that shortfall is put back — the downwind
+            // extended (straight or curved), else a longer way in inside the real cone. Outside the real lanes is never
+            // what's kept: if it can't be put back it still rejoins, and speed and the sequence take the rest.
+            if (f.Rwy is not null && (f.LeaderCs is { } lcs ? Flights.FirstOrDefault(x => x.Callsign == lcs && !x.Done && !x.OnGround && x.Path is not null) : null) is { } ld)
             {
-                var gsMs = Math.Max(140, f.Gs) * Kt;
-                var lostSec = ((oThr - oS) - (f.ThrS - f.S)) / gsMs;
-                if (lostSec > 15)
+                var dNew = (f.ThrS - f.S) / nm;
+                var shortSec = ThresholdGapNeeded(ld, f) - (EtaToThreshold(f, dNew) - EtaToThreshold(ld, (ld.ThrS - ld.S) / nm));
+                if (shortSec > 15)
                 {
-                    var left = Trombone(f, lostSec, $"keeping the {lostSec:0} s its spacing turn gave");
+                    var left = Trombone(f, shortSec, $"keeping {shortSec:0} s behind {ld.Callsign} after rejoining the real lanes");
                     if ((double.IsNaN(left) || left > 30) && f.ConeWays is not null)
-                        left = ConePick(f, double.IsNaN(left) ? lostSec : left, $"keeping the {lostSec:0} s its spacing turn gave");
+                        left = ConePick(f, double.IsNaN(left) ? shortSec : left, $"keeping {shortSec:0} s behind {ld.Callsign} after rejoining the real lanes");
                     if (double.IsNaN(left) || left > 30)
-                    {
-                        f.Path = oPath; f.S = oS; f.ThrS = oThr; f.Via = oVia; f.ConeWays = oWays; f.ConeInside = oIn;
-                        (f.Route, f.StarNm, f.AppNm, f.VectorRejoinS, f.DetourSec) = (oRoute, oStar, oApp, oRej, oDet);
-                        (f.SpeedLimits, f.AltLimits, f.Checks, f.Fixes) = (oSpd, oAlt, oChk, oFix);
-                        Log($"{f.Callsign}: re-plan onto the real-data path not made — it would cut {lostSec:0} s off the spacing it was turned for, and no longer downwind or way in could put it back; keeps its way");
-                        continue;
-                    }
+                        Log($"{f.Callsign}: rejoins the real lanes {shortSec:0} s short of the gap behind {ld.Callsign} — no longer downwind or way in could take it; speed and the sequence will");
                 }
             }
             var saveS = f.S; f.S = 0;
@@ -1698,6 +1695,7 @@ public sealed partial class TrafficWorld
             // than a minute out) is made long enough for them to cross behind the landing ahead (and for a departure
             // too, if one is due in it) — a controller spaces the final for the crossings as for the departures.
             var crossNeed = CrossersWaiting(g.Key).Where(c => Time - c.st.WaitSince > 60).Select(c => CrossSec(c.f, c.st) + 30).DefaultIfEmpty(0).Max();
+            if (UserCrossRunway == g.Key && Time - UserCrossSince > 60) crossNeed = Math.Max(crossNeed, UserCrossSec + 30);
             foreach (var f in ordered)
             {
                 f.Seq = ++i;
@@ -2166,7 +2164,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     internal Flight? SpawnFromNetwork(ScheduleLeg l, NetPos np)
     {
-        var b0 = _builds; var bms0 = _buildTicks; var rh0 = _rvHits; var rm0 = _rvMisses; var rt0 = _rvTicks;
+        var b0 = _builds; var bms0 = _buildTicks; var rh0 = _rvHits; var rm0 = _rvMisses; var rt0 = _rvTicks; var stg0 = (long[])_stg.Clone();
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var f = SpawnFromNetworkCore(l, np);
         var ms = sw.Elapsed.TotalMilliseconds;
@@ -2174,7 +2172,9 @@ public sealed partial class TrafficWorld
         {
             var nb = _builds - b0; var bms = (_buildTicks - bms0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             var rm = _rvMisses - rm0; var rh = _rvHits - rh0; var rms = (_rvTicks - rt0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-            Log($"{Apt.Icao}: take-over of {l.Callsign} took {ms:0} ms — {nb} way{(nb == 1 ? "" : "s")} in built ({bms:0} ms; real-track search {rm} worked out ({rms:0} ms), {rh} remembered), the rest {ms - bms:0} ms{(f is null && _takePending ? "; placing it goes on next update" : f is null ? $"; not taken ({_takeWhy})" : "")}");
+            var stages = string.Join(", ", Enumerable.Range(0, _stg.Length).Select(k => (k, ms: (_stg[k] - stg0[k]) * 1000.0 / System.Diagnostics.Stopwatch.Frequency))
+                .Where(x => x.ms >= 1).OrderByDescending(x => x.ms).Select(x => $"{StageNames[x.k]} {x.ms:0}"));
+            Log($"{Apt.Icao}: take-over of {l.Callsign} took {ms:0} ms — {nb} way{(nb == 1 ? "" : "s")} in built ({bms:0} ms: {(stages.Length > 0 ? stages : "no stage over 1 ms")}; real-track search {rm} worked out ({rms:0} ms), {rh} remembered), the rest {ms - bms:0} ms{(f is null && _takePending ? "; placing it goes on next update" : f is null ? $"; not taken ({_takeWhy})" : "")}");
         }
         else if (!_testTake && _rvMisses - rm0 > 0)
         {
@@ -4619,6 +4619,26 @@ public sealed partial class TrafficWorld
 
     private readonly Dictionary<int, double> _lastLineUp = new();
 
+    /// <summary>The runway the user is stopped at a hold line of, waiting to cross (-1: none), and since when.</summary>
+    public int UserCrossRunway { get; private set; } = -1;
+    public double UserCrossSince { get; private set; } = double.NaN;
+    /// <summary>About how long the user takes to get across a runway from its hold line (a brisk crossing taxi).</summary>
+    private const double UserCrossSec = 40;
+
+    /// <summary>The user, waiting at a hold line of this runway, can cross now: no landing closer than the crossing takes
+    /// (it crosses behind that one once it's past), none still rolling short of the user, no take-off roll short of the user.</summary>
+    internal bool UserCrossReady(int runway)
+    {
+        if (UserCrossRunway != runway || double.IsNaN(UserCrossSince) || Time - UserCrossSince < 2 || UserPos is not { } u) return false;
+        if (ArrivalEta(runway) < UserCrossSec + 15) return false;
+        foreach (var o in Flights)
+        {
+            if (o.Done || o.Rwy?.Runway != runway || !o.OnGround) continue;
+            if (o.Phase is "takeoff roll" or "landing roll" && o.Rwy.Along(o.Pos) < o.Rwy.Along(u) + 300) return false;
+        }
+        return true;
+    }
+
     /// <summary>Aircraft stopped at a hold line of this runway, waiting to cross it.</summary>
     private IEnumerable<(Flight f, Stop st)> CrossersWaiting(int runway)
     {
@@ -4710,6 +4730,10 @@ public sealed partial class TrafficWorld
         if (!CrossingRunwayClearForTakeoff(f)) return false;
         // Aircraft at the hold lines that can cross now go first; the take-off follows once they're across.
         if (f.Phase == "lined up" && CrossersWaiting(r).Any(c => CrossingBlock(c.st, c.f) is null)) return false;
+        // …the user too, waiting at a hold line of this runway (agreed 26 Dec, KLAX: held short of 25R for 6 min 23 s while
+        // six departures went — the user wasn't in the runway's sequence): the departure lined up holds in position and
+        // the user crosses.
+        if (f.Phase == "lined up" && UserCrossReady(r)) return false;
         if (WakeRemaining(f) > 0) return false;
         return DepartureConflict(f) is null;
     }
@@ -6932,6 +6956,10 @@ public sealed partial class TrafficWorld
         var names = new List<string>();
         int starIdx0 = -1, starIdx1 = -1;
         var usedModel = false; var modelNote = "";
+        // Each stage timed for the take-over line (agreed 26 Dec, KLAX: take-overs took 105–300 ms building the way in,
+        // and the real-track search blamed before was never used — measured now, stage by stage).
+        var tStage = System.Diagnostics.Stopwatch.GetTimestamp();
+        void Mark(int k) { var now = System.Diagnostics.Stopwatch.GetTimestamp(); Interlocked.Add(ref _stg[k], now - tStage); tStage = now; }
         // A sector measured from another way of landing (the airport turned round) means nothing for this runway.
         if (f.FlowSector is not null && !(Math.Abs(Geo2.Diff(f.FlowHdg, rwy.Heading)) < 30)) f.FlowSector = null;
         f.FlowHdg = rwy.Heading;
@@ -7315,6 +7343,7 @@ public sealed partial class TrafficWorld
             var keepPts = altFixes.Select(q => q.P).Concat(named.Select(q => q.P)).ToList();
             Despike(route, speeds, rwy, q => keepPts.Any(k => (k - q).Length < 1), ref starIdx0, ref starIdx1);
         }
+        Mark(0);
         var thrIndex = route.Count;
         route.Add(rwy.Threshold);
         route.Add(rwy.FarEnd);
@@ -7346,6 +7375,7 @@ public sealed partial class TrafficWorld
             _realWayRefused = true;
             return;
         }
+        Mark(1);
         // Remove points that would make the aircraft double back near the runway.
         f.Route = string.Join(" → ", names);
         var temp = AirPath(route, _ => 200, 5000);
@@ -7368,7 +7398,9 @@ public sealed partial class TrafficWorld
         f.StarNm = starIdx0 >= 0 && starIdx1 > starIdx0 ? (f.ThrS - f.Path.PointS[starIdx0]) / Geo2.MPerNm : 0;
         f.AppNm = starIdx1 >= 0 && starIdx1 < thrIndex ? (f.ThrS - f.Path.PointS[starIdx1]) / Geo2.MPerNm : f.ThrS / Geo2.MPerNm;
         if (f.StarNm < f.AppNm) f.StarNm = f.AppNm;
+        Mark(2);
         CheckLoops(f, "arrival route");
+        Mark(3);
         f.LandingChecked = false;
         f.StableChecked = false;
         // A STAR fix's speed limit stays when the approach joins there (the approach's own copy of the fix often has none).
@@ -7400,7 +7432,10 @@ public sealed partial class TrafficWorld
             if (i >= 0 && i < thrIndex && !f.Fixes.Any(x => x.Fix == c.Fix)) f.Fixes.Add((f.Path.PointS[i], c.Fix));
         }
         f.Fixes.Sort((a, b) => a.S.CompareTo(b.S));
+        Mark(4);
     }
+    private readonly long[] _stg = new long[5];
+    private static readonly string[] StageNames = { "path from the STAR/real tracks", "route check", "smoothing (speeds, turns, heights)", "loop check", "limits and descent" };
 
     /// <summary>
     /// The STAR (and its entry transition) that starts on the side of the airport the flight comes from: an arrival
@@ -9029,6 +9064,7 @@ public sealed partial class TrafficWorld
         // roll-out took the room).
         if (CrossersWaiting(f.Rwy.Runway).Where(c => !double.IsNaN(c.st.WaitSince) && Time - c.st.WaitSince > 90).ToList() is { Count: > 0 } cw)
             need = Math.Max(need, occupancy + cw.Max(c => CrossSec(c.f, c.st)) + 60);
+        if (UserCrossRunway == f.Rwy.Runway && Time - UserCrossSince > 90) need = Math.Max(need, occupancy + UserCrossSec + 60);
         // The gap real controllers leave behind this kind of leader when the queue is pressed (Release 4b) — more than
         // the minimums only, and at most a minute more.
         if (Atc is { } atc && leader != UserArr && f != UserArr)
@@ -11222,6 +11258,7 @@ public sealed partial class TrafficWorld
                     if (eta < TimeToClearForArrival(f) + 5) why.Add($"the next arrival {eta:0} s out (needs {TimeToClearForArrival(f) + 5:0})");
                     if (!CrossingRunwayClearForTakeoff(f)) why.Add("traffic on a crossing runway");
                     foreach (var c in CrossersWaiting(r).Where(c => CrossingBlock(c.st, c.f) is null)) why.Add($"{c.f.Callsign} crossing first");
+                    if (UserCrossReady(r)) why.Add("your aircraft crossing first");
                     var wk = WakeRemaining(f);
                     if (wk > 0) why.Add($"wake/spacing behind {_lastDep.GetValueOrDefault(r)?.Callsign} ({wk:0} s more)");
                     if (DepartureConflict(f) is { } dc) why.Add($"its path would meet {dc}'s in the first minutes");

@@ -1519,9 +1519,29 @@ public sealed partial class TrafficWorld
         // off 0.3 nm away, 5 s before it passed).
         {
             var fwd = V2.FromBearing(UserTrack);
+            // The scenery's hold-short points on the user's route (agreed 26 Dec, KLAX: "Hold short of 07L/25R" came well
+            // before the line on L, from a 200 m distance rule, and a taxiway between two close runways is inside both
+            // runways' windows): the notice comes about 150 m before the hold point, names where, and the user is a
+            // crosser in the runway's sequence when stopped within 30 m of it. The distance rule stays as the backup —
+            // off the route, or no hold point there in the scenery.
+            var holds = HoldPointsAhead(u);
+            var crossNow = -1;
             foreach (var r in Apt.Ends.GroupBy(e => e.Runway).Select(g => g.First()))
             {
                 var off = r.Offset(u); var along = r.Along(u);
+                string? atName = null;
+                if (holds.TryGetValue(r.Runway, out var hp))
+                {
+                    if (hp.distM > 150) continue;
+                    // A hold point near a runway's end on the way out is the user's departure runway (UserRunway advises
+                    // on that: line up, wait, take off) — not a crossing.
+                    var ha = r.Along(Apt.Nodes[hp.node]);
+                    if (!_userLandedHere && (ha < r.LengthM / 3 || ha > r.LengthM * 2 / 3)) continue;
+                    atName = TaxiwayAt(Apt.Nodes[hp.node], UserTrack);
+                    if (UserGs <= 3 && hp.distM <= 30 && !UserDeparting) crossNow = r.Runway;
+                }
+                else
+                {
                 if (Math.Abs(off) < 40 || Math.Abs(off) > (UserGs > 3 ? 200 : 120) || along < -100 || along > r.LengthM + 100) continue;
                 // Heading towards the centreline (moving), or facing it within 100° (stopped at the line).
                 var toward = new V2(-r.Dir.Y, r.Dir.X) * -Math.Sign(off);
@@ -1533,12 +1553,25 @@ public sealed partial class TrafficWorld
                 // B, N, A, 16 alongside it — "it's not like I was going to cross it given the taxi instructions I got").
                 // Off the route (60 m+) or with no route, the distance check alone, as before.
                 if (RouteCrossesAhead(r, u) is false) continue;
-                var busy = Flights.FirstOrDefault(o => !o.Done && o.Rwy?.Runway == r.Runway && RunwayTrafficNotPast(o, u));
+                if (UserGs <= 3 && !UserDeparting) crossNow = r.Runway;
+                }
+                var where = atName is not null ? $" at {atName}" : TaxiwayAt(u, UserTrack) is { } onTw ? $" on {onTw}" : "";
+                // A departure lined up and holding in position for the user isn't in the way: the user crosses now.
+                var holding = Flights.FirstOrDefault(o => !o.Done && o.Rwy?.Runway == r.Runway && o.Phase == "lined up");
+                var ready = UserCrossRunway == r.Runway && UserCrossReady(r.Runway);
+                var busy = Flights.FirstOrDefault(o => !o.Done && o.Rwy?.Runway == r.Runway && RunwayTrafficNotPast(o, u) && !(ready && o == holding));
                 if (busy is not null)
-                    list.Add(new Notice("hs-" + r.Runway, $"Hold short of {r.Ident}{RunwayPair(r)}{(TaxiwayAt(u, UserTrack) is { } onTw ? $" on {onTw}" : "")}: {busy.Callsign} ({busy.Type}) {(busy.Kind == "arrival" && !busy.OnGround ? $"landing ({(busy.ThrS - busy.S) / nm:0.0} nm final)" : busy.Phase == "lined up" ? "lined up to depart" : busy.Phase == "takeoff roll" ? "departing" : busy.Kind == "departure" && !busy.OnGround ? "taking off" : "on the runway")}", true));
+                    list.Add(new Notice("hs-" + r.Runway, $"Hold short of {r.Ident}{RunwayPair(r)}{where}: {busy.Callsign} ({busy.Type}) {(busy.Kind == "arrival" && !busy.OnGround ? $"landing ({(busy.ThrS - busy.S) / nm:0.0} nm final) — cross behind it" : busy.Phase == "lined up" ? "lined up to depart" : busy.Phase == "takeoff roll" ? "departing" : busy.Kind == "departure" && !busy.OnGround ? "taking off" : "on the runway")}", true));
                 else if (!UserDeparting && UserGs <= 3)
-                    list.Add(new Notice("hs-" + r.Runway, $"{r.Ident}{RunwayPair(r)} clear — cross when ready", false, true));
+                    list.Add(new Notice("hs-" + r.Runway, ready && holding is not null
+                        ? $"Cross {r.Ident}{RunwayPair(r)}{where} now — {holding.Callsign} ({holding.Type}) holding in position"
+                        : $"{r.Ident}{RunwayPair(r)} clear — cross{where} when ready", false, true));
             }
+            if (crossNow >= 0)
+            {
+                if (UserCrossRunway != crossNow) { UserCrossRunway = crossNow; UserCrossSince = Time; Log($"{(UserCallsign.Length > 0 ? UserCallsign : "your aircraft")} (you): waiting to cross runway {Apt.Ends.First(e => e.Runway == crossNow).Ident} — in its sequence as a crosser"); }
+            }
+            else if (UserCrossRunway >= 0 && !UserOnRunway(UserCrossRunway)) { UserCrossRunway = -1; UserCrossSince = double.NaN; }
         }
         try { ExpectedTaxi(u, list); } catch (Exception ex) { Log($"Expected taxi route failed: {ex.Message}"); UserTaxi = null; }
         if (UserGs > 3) GiveWay(u, list);
@@ -1703,6 +1736,37 @@ public sealed partial class TrafficWorld
     /// user crosses (going its own way along the runway).</summary>
     /// <summary>Whether the user's expected taxi route crosses this runway ahead of them: null when there's no route or the
     /// user is 60 m or more off it.</summary>
+    /// <summary>The first hold-short point (from the scenery's taxi network) ahead on the user's route before each runway
+    /// the route crosses, with the distance to it along the route. Empty off the route (60 m+) or with no route.</summary>
+    private Dictionary<int, (int node, double distM)> HoldPointsAhead(V2 u)
+    {
+        var res = new Dictionary<int, (int, double)>();
+        if (_userTaxiRoute is not { Count: > 1 } rt) return res;
+        var at = 0; var best = double.MaxValue;
+        for (var i = 0; i < rt.Count; i++) { var d = (Apt.Nodes[rt[i]] - u).Length; if (d < best) { best = d; at = i; } }
+        if (best > 60) return res;
+        // Distance along the route from the user to each point ahead (the user may be just past the nearest point).
+        var dist = new double[rt.Count];
+        var nearIsAhead = at + 1 < rt.Count && V2.Dot(Apt.Nodes[rt[at + 1]] - Apt.Nodes[rt[at]], u - Apt.Nodes[rt[at]]) > 0 ? at + 1 : at;
+        double acc = (Apt.Nodes[rt[nearIsAhead]] - u).Length;
+        for (var i = nearIsAhead; i < rt.Count; i++) { if (i > nearIsAhead) acc += (Apt.Nodes[rt[i]] - Apt.Nodes[rt[i - 1]]).Length; dist[i] = acc; }
+        for (var i = nearIsAhead; i < rt.Count; i++)
+        {
+            var n = rt[i];
+            if (n >= Apt.NodeHoldShort.Length || !Apt.NodeHoldShort[n] || Apt.NodeRunway[n] >= 0) continue;
+            // The runway this hold point guards: the one the route reaches within 300 m after it.
+            double run = 0;
+            for (var j = i; j + 1 < rt.Count && run < 300; j++)
+            {
+                var a = Apt.Nodes[rt[j]]; var b = Apt.Nodes[rt[j + 1]];
+                run += (b - a).Length;
+                var e = Apt.Ends.FirstOrDefault(r => Math.Abs(r.Offset(b)) < r.WidthM / 2 + 10 && r.Along(b) > -60 && r.Along(b) < r.LengthM + 60);
+                if (e is not null) { if (!res.ContainsKey(e.Runway)) res[e.Runway] = (n, dist[i]); break; }
+            }
+        }
+        return res;
+    }
+
     private bool? RouteCrossesAhead(RunwayEnd r, V2 u)
     {
         if (_userTaxiRoute is not { Count: > 1 } rt) return null;
