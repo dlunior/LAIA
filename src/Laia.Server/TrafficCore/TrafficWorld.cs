@@ -10756,7 +10756,7 @@ public sealed partial class TrafficWorld
         var oldAlt = f.AltLimits.Where(c => c.S > oldS).ToList();
         var oldChecks = f.Checks.Where(c => c.S > oldS).ToList();
         var oldFixes = f.Fixes.Where(c => c.S > oldS).ToList();
-        f.Path = AirPath(pts, i => i >= thrIndex ? 1 : i == 0 ? Math.Max(f.Ias, 160) : 200, f.AltFt, from: f);
+        f.Path = AirPath(pts, i => i >= thrIndex ? 1 : i == 0 ? Math.Max(f.Ias, 160) : Math.Clamp(f.Ias, 200, 250), f.AltFt, from: f);   // turns planned at the speed it flies out there (CI, 26 Dec: a base turn 24 nm out flown 1 nm wide)
         var newAS = f.Path.PointS[newA];   // by the point given (the path may add or merge points of its own)
         double Map(double sOld) => sOld <= oldAS ? sOld - oldS : sOld - oldAS + newAS;
         f.SpeedLimits = oldLimits.Select(l => (Map(l.S), l.Kt)).ToList();
@@ -10879,7 +10879,7 @@ public sealed partial class TrafficWorld
         var oldAlt = f.AltLimits.Where(c => c.S > oldS).ToList();
         var oldChecks = f.Checks.Where(c => c.S > oldS).ToList();
         var oldFixes = f.Fixes.Where(c => c.S > oldS).ToList();
-        f.Path = AirPath(b.pts, i => i >= b.thr ? 1 : i == 0 ? Math.Max(f.Ias, 160) : 200, f.AltFt, from: f);
+        f.Path = AirPath(b.pts, i => i >= b.thr ? 1 : i == 0 ? Math.Max(f.Ias, 160) : Math.Clamp(f.Ias, 200, 250), f.AltFt, from: f);
         var newKS = f.Path.PointS[b.kNew];
         double Map(double sOld) => sOld <= oldKS ? sOld - oldS : sOld - oldKS + newKS;
         f.SpeedLimits = oldLimits.Select(l => (Map(l.S), l.Kt)).ToList();
