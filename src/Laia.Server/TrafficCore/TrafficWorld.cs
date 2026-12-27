@@ -6471,11 +6471,11 @@ public sealed partial class TrafficWorld
             var s3 = all.Where(r => Math.Abs(Geo2.Diff(r.Exit, b)) <= 30).ToList();
             // The airline's own runways going that way, where they clearly differ from everyone's (agreed 26 Dec, KLAX:
             // airlines use the side their terminals are on — departures as well as arrivals): 8 or more of its own
-            // departures that way and a runway's share 25 points or more apart.
-            if (op.Length == 3 && s3.Count >= 8)
+            // departures that way (20 or more, among 40 or more of everyone's) and a runway's share 25 points or more apart.
+            if (op.Length == 3 && s3.Count >= 40)
             {
                 var s3a = all.Where(r => r.Callsign.StartsWith(op, StringComparison.OrdinalIgnoreCase) && Math.Abs(Geo2.Diff(r.Exit, b)) <= 45).ToList();
-                if (s3a.Count >= 8)
+                if (s3a.Count >= 20 && s3a.Count <= s3.Count * 0.8)
                 {
                     var rwys = s3.Concat(s3a).Select(r => r.Rwy).Distinct().ToList();
                     if (rwys.Any(rw => Math.Abs(s3a.Count(r => r.Rwy == rw) / (double)s3a.Count - s3.Count(r => r.Rwy == rw) / (double)s3.Count) >= 0.25))
