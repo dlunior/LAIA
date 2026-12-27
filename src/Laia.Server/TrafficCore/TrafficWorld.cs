@@ -1531,7 +1531,9 @@ public sealed partial class TrafficWorld
             if (f.Rwy is not null && (f.LeaderCs is { } lcs ? Flights.FirstOrDefault(x => x.Callsign == lcs && !x.Done && !x.OnGround && x.Path is not null) : null) is { } ld)
             {
                 var dNew = (f.ThrS - f.S) / Geo2.MPerNm;
-                var shortSec = ThresholdGapNeeded(ld, f) - (EtaToThreshold(f, dNew) - EtaToThreshold(ld, (ld.ThrS - ld.S) / Geo2.MPerNm));
+                // The landing gap itself (wake and runway time), not room for departures — that's the sequence's to plan,
+                // and putting it all back here stretched one downwind to 24 nm (CI, 26 Dec); at most two minutes this way.
+                var shortSec = Math.Min(120, ThresholdGapNeeded(ld, f, forDepartures: false) - (EtaToThreshold(f, dNew) - EtaToThreshold(ld, (ld.ThrS - ld.S) / Geo2.MPerNm)));
                 if (shortSec > 15)
                 {
                     var left = Trombone(f, shortSec, $"keeping {shortSec:0} s behind {ld.Callsign} after rejoining the real lanes");
@@ -4644,12 +4646,7 @@ public sealed partial class TrafficWorld
         // A crosser that has waited a minute and a half (through a landing and a departure, about) goes first now, even
         // behind a departure queue that was there before it (14 Dec test: SCX560 watched DAL504 and then DAL503 line up
         // and go ahead of it, one per gap).
-        // …but a departure that has held short six minutes isn't kept for a crosser that only just got there (under
-        // 90 s): it lines up, and the crosser goes behind it (CI, 26 Dec: crossers served faster left DAL501 at the
-        // hold line for over ten minutes).
-        var depLong = f.Phase == "holding short" && Time - f.PhaseTime > 360;
-        if (canGo.f is not null && !(depLong && !double.IsNaN(canGo.st.WaitSince) && Time - canGo.st.WaitSince < 90)
-            && (eta < needed + crossSec || (!double.IsNaN(canGo.st.WaitSince) && (canGo.st.WaitSince < f.PhaseTime || Time - canGo.st.WaitSince > 90))))
+        if (canGo.f is not null && (eta < needed + crossSec || (!double.IsNaN(canGo.st.WaitSince) && (canGo.st.WaitSince < f.PhaseTime || Time - canGo.st.WaitSince > 90))))
         { f.HoldWhy = $"letting {canGo.f.Callsign} cross"; return false; }
         if (eta < needed) { f.HoldWhy = $"an arrival {eta:0} s out (needs {needed:0} s)"; return false; }
         // Don't line up and wait on the runway while arrivals to a crossing runway keep the takeoff from happening:
@@ -9121,11 +9118,6 @@ public sealed partial class TrafficWorld
         if (CrossersWaiting(f.Rwy.Runway).Where(c => !double.IsNaN(c.st.WaitSince) && Time - c.st.WaitSince > 90).ToList() is { Count: > 0 } cw)
         {
             need = Math.Max(need, occupancy + cw.Max(c => CrossSec(c.f, c.st)) + 60);
-            // …and room for a departure too when one has been holding short three minutes or more: crossers and the
-            // departure both get through this gap instead of taking turns, one per gap (CI, 26 Dec: DAL501 held short
-            // over ten minutes while the crossers took each gap).
-            if (mixed && Flights.Any(o => o.Kind == "departure" && !o.Done && o.Phase == "holding short" && o.Rwy?.Runway == f.Rwy.Runway && Time - o.PhaseTime > 180))
-                need = Math.Max(need, DepartureGap(occupancy) + cw.Max(c => CrossSec(c.f, c.st)) + 30);
         }
         if (UserCrossRunway == f.Rwy.Runway && Time - UserCrossSince > 90) need = Math.Max(need, occupancy + UserCrossSec + 60);
         // The gap real controllers leave behind this kind of leader when the queue is pressed (Release 4b) — more than
