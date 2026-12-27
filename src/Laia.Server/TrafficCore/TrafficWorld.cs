@@ -1530,8 +1530,8 @@ public sealed partial class TrafficWorld
             // what's kept: if it can't be put back it still rejoins, and speed and the sequence take the rest.
             if (f.Rwy is not null && (f.LeaderCs is { } lcs ? Flights.FirstOrDefault(x => x.Callsign == lcs && !x.Done && !x.OnGround && x.Path is not null) : null) is { } ld)
             {
-                var dNew = (f.ThrS - f.S) / nm;
-                var shortSec = ThresholdGapNeeded(ld, f) - (EtaToThreshold(f, dNew) - EtaToThreshold(ld, (ld.ThrS - ld.S) / nm));
+                var dNew = (f.ThrS - f.S) / Geo2.MPerNm;
+                var shortSec = ThresholdGapNeeded(ld, f) - (EtaToThreshold(f, dNew) - EtaToThreshold(ld, (ld.ThrS - ld.S) / Geo2.MPerNm));
                 if (shortSec > 15)
                 {
                     var left = Trombone(f, shortSec, $"keeping {shortSec:0} s behind {ld.Callsign} after rejoining the real lanes");
