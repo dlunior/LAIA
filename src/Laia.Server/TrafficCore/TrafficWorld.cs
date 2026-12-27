@@ -110,6 +110,8 @@ public sealed class Flight
     /// without them. Whether the runway planner has seen it yet.</summary>
     public double DetourSec;
     public double PredLogAt = -999;
+    public string? PushHoldNote;
+    public double PushHoldStart = double.NaN;
     /// <summary>The real arrival flow it belongs to (the 30° sector it comes from, AirportProfile.Sector), or null.</summary>
     public int? FlowSector;
     public double FlowHdg = double.NaN;   // the runway heading it was measured from
@@ -3803,15 +3805,25 @@ public sealed partial class TrafficWorld
     private Func<int, int, double, double> OpposingTraffic(Flight self)
     {
         var used = new HashSet<(int, int)>();
+        var near = new HashSet<(int, int)>();
         foreach (var o in Flights)
         {
             if (o == self || o.Done || !o.OnGround || o.TaxiRoute is not { Count: > 1 } r || o.Phase is not ("taxi" or "taxi in" or "landing roll" or "engine start" or "pushback")) continue;
             // From the node it's nearest now onwards (the part still to be used).
             var k = 0; var best = double.MaxValue;
             for (var i = 0; i < r.Count; i++) { var d = (Apt.Nodes[r[i]] - o.Pos).Length; if (d < best) { best = d; k = i; } }
-            for (var i = Math.Max(0, k - 1); i + 1 < r.Count; i++) used.Add((r[i], r[i + 1]));
+            double ahead = 0;
+            for (var i = Math.Max(0, k - 1); i + 1 < r.Count; i++)
+            {
+                used.Add((r[i], r[i + 1]));
+                // The stretch it's on now and the next 400 m: taken the other way only if there's no other way at all
+                // (agreed 26 Dec, KLAX: six head-on meetings on single taxilanes, each "settled" by one driving through
+                // the other) — a head-on meeting there can't be undone, aircraft don't reverse.
+                if (ahead < 400) near.Add((r[i], r[i + 1]));
+                if (i >= k) ahead += (Apt.Nodes[r[i + 1]] - Apt.Nodes[r[i]]).Length;
+            }
         }
-        return (u, v, len) => used.Contains((v, u)) ? 250 + len * 5 : 0;
+        return (u, v, len) => near.Contains((v, u)) ? 100000 : used.Contains((v, u)) ? 250 + len * 5 : 0;
     }
 
     // ------------------------------------------------------------------ taxi flow (TaxiFlow)
@@ -4085,6 +4097,32 @@ public sealed partial class TrafficWorld
                     if (pushPts.Any(pp => (pp - q).Length < 45)) return false;
                 }
             }
+            // One about to taxi (starting engines after its own push) whose way out runs through where this push ends,
+            // coming at its nose (agreed 26 Dec, KLAX: MSR984 was pushed into the lane ANA8407 was about to taxi along,
+            // nose to nose): held until that one has gone by — at most 2 minutes, then it goes (and the ground rules
+            // take it from there). Each hold is logged with how long it was.
+            if (double.IsNaN(f.PushHoldStart) || Time - f.PushHoldStart <= 120)
+            {
+                var endH = V2.FromBearing(plan.EndHeading);
+                foreach (var o in Flights)
+                {
+                    if (o == f || o.Done || !o.OnGround || o.Phase is not ("engine start" or "pushback") || o.TaxiRoute is not { Count: > 1 } tr) continue;
+                    if ((o.Pos - plan.End).Length > 600) continue;
+                    double run = 0;
+                    for (var i = 0; i + 1 < tr.Count && run < 500; i++)
+                    {
+                        var a = Apt.Nodes[tr[i]]; var b = Apt.Nodes[tr[i + 1]];
+                        run += (b - a).Length;
+                        if (DistToSegment(plan.End, a, b) < 40 && V2.Dot((b - a).Unit, endH) < -0.5)
+                        {
+                            if (double.IsNaN(f.PushHoldStart)) f.PushHoldStart = Time;
+                            if (f.PushHoldNote != o.Callsign) { f.PushHoldNote = o.Callsign; Log($"{f.Callsign}: push held — {o.Callsign} is about to taxi through where it would end, nose to nose"); }
+                            return false;
+                        }
+                    }
+                }
+            }
+            if (f.PushHoldNote is { } pn) { Log($"{f.Callsign}: push released after {Time - f.PushHoldStart:0} s (held for {pn})"); f.PushHoldNote = null; }
         }
         // Hold the push for an aircraft about to come into a gate next to this one (it would meet it head-on in the lane),
         // as ground control does: the inbound goes in first.
@@ -11912,14 +11950,41 @@ public sealed partial class TrafficWorld
                     if (Reroute(f, by)) { f.BlockedBy = null; f.BlockedFor = 0; return false; }
                     return true;
                 }
-                if (f.BlockedFor < 20.3) Log($"{f.Callsign}: standoff with {string.Join(", ", ring.Where(x => x != f).Select(x => x.Callsign))}; going first");
-                // Past every one of them, not just the one it saw first: in a ring of three it only ever passed one,
-                // then waited for the next (KORD, 19 Nov: UAL590 "going first" for 7 minutes between UAL2059 and
-                // AAL2636 while eleven aircraft behind them were removed as stuck).
-                f.Ignore = by;
-                f.IgnoreAll = ring.Where(x => x != f).ToHashSet();
-                f.IgnoreUntil = Time + 45;
-                return userBlock;
+                // Going first only where it can really get past (agreed 26 Dec, KLAX: "going first" meant ignoring the
+                // others for 45 s, and on a single taxilane it drove straight through them — six times in an hour): every
+                // one of them far enough to the side that the wingtips clear by 6 m. Otherwise another way round (both
+                // try), and after a minute nose to nose with none, the newer one is removed — logged — unless it's
+                // within 2 nm of the user on the ground, where it waits for a way out rather than vanishing in view.
+                var dirF = V2.FromBearing(f.Reverse ? Geo2.Norm(f.Heading + 180) : f.Heading);
+                var noRoom = ring.Where(x => x != f && Math.Abs(V2.Cross(dirF, x.Pos - f.Pos)) - (f.P.SpanM + x.P.SpanM) / 2 < 6).ToList();
+                if (noRoom.Count == 0)
+                {
+                    if (f.BlockedFor < 20.3) Log($"{f.Callsign}: standoff with {string.Join(", ", ring.Where(x => x != f).Select(x => x.Callsign))}; going first (room to pass)");
+                    // Past every one of them, not just the one it saw first (KORD, 19 Nov: UAL590 between UAL2059 and AAL2636).
+                    f.Ignore = by;
+                    f.IgnoreAll = ring.Where(x => x != f).ToHashSet();
+                    f.IgnoreUntil = Time + 45;
+                    return userBlock;
+                }
+                if (f.BlockedFor < 20.3) Log($"{f.Callsign}: standoff with {string.Join(", ", noRoom.Select(x => x.Callsign))} — no room to pass; looking for another way round");
+                if (Time - f.RerouteTime > 20)
+                {
+                    f.RerouteTime = Time;
+                    if (Reroute(f, by)) { f.BlockedBy = null; f.BlockedFor = 0; f.GoFirstAt = -1; return false; }
+                }
+                if (Time - f.GoFirstAt > 50)   // before the 60 s hand-on above, which would only pass the jam round the ring
+                {
+                    var newer = noRoom.OrderByDescending(x => x.Id, StringComparer.Ordinal).First();
+                    var nearUser = UserOnGround && UserPos is { } up && (up - newer.Pos).Length < 2 * Geo2.MPerNm;
+                    if (!nearUser)
+                    {
+                        Log($"{newer.Callsign}: nose to nose with {f.Callsign} for a minute, no room to pass and no other way for either; removed");
+                        newer.Done = true;
+                        f.GoFirstAt = -1; f.BlockedBy = null; f.BlockedFor = 0;
+                        return false;
+                    }
+                }
+                return true;
             }
         }
         return true;

@@ -16,8 +16,12 @@ public sealed class PushPlan
     public List<string> Problems = new(); // hard problems (empty = clean)
     public double Score;
     public double TurnStart;              // distance pushed straight back before the turn
+    public string? Note;                  // why it ends facing the long way round (what the right way had against it)
     public string Describe() => $"{Kind}, back {TurnStart:0} m, turn r {Radius:0} m{(Pull is null ? "" : ", then pulled forward")}, ends facing {EndHeading:000}°" +
-                                (Problems.Count > 0 ? " — " + string.Join(", ", Problems) : "");
+                                (Problems.Count > 0 ? " — " + string.Join(", ", Problems) : "") + (Note is null ? "" : $" ({Note})");
+    public const string LongWay = "faces the long way round to the runway";
+    /// <summary>0 clean, 1 only facing the long way round, 2 a hard problem.</summary>
+    public int Rank => Problems.Any(x => x != LongWay) ? 2 : Problems.Count > 0 ? 1 : 0;
 }
 
 /// <summary>
@@ -92,7 +96,7 @@ public sealed class PushbackPlanner(AirportModel apt)
 
         // Check the most promising ones for dead ends, facing the right way and staying on the pavement.
         var paved = Pavement(s0);
-        var shortlist = cands.OrderBy(c => c.Problems.Count > 0 ? 1 : 0).ThenBy(c => c.Score).Take(12).ToList();
+        var shortlist = cands.OrderBy(c => c.Problems.Count > 0 ? 1 : 0).ThenBy(c => c.Score).Take(24).ToList();
         foreach (var c in shortlist)
         {
             CheckRoute(c, targetNode); CheckPavement(c, perf, paved);
@@ -106,10 +110,16 @@ public sealed class PushbackPlanner(AirportModel apt)
                 c.Problems.AddRange(tow.Problems);
             }
         }
-        var best = shortlist.OrderBy(c => c.Problems.Count > 0 ? 1 : 0).ThenBy(c => c.Score).FirstOrDefault();
+        // The nose towards the way it will taxi is firm (agreed 26 Dec, KLAX: MSR984 was pushed tail north, facing south
+        // into ANA8407 taxiing north, then looped round for 24L — "facing the long way round" was only a mild penalty):
+        // the long way only when every push facing the right way is off the pavement, into a dead end or against the
+        // real one-way flow — and then the log says which.
+        var best = shortlist.OrderBy(c => c.Rank).ThenBy(c => c.Score).FirstOrDefault();
+        if (best is { Rank: 1 } && shortlist.Where(c => !c.Problems.Contains(PushPlan.LongWay)).OrderBy(c => c.Score).FirstOrDefault() is { } right)
+            best.Note = "facing the right way: " + string.Join(", ", right.Problems.Distinct());
         var fallback = Fallback(spot, perf, roadDist, wingDist, rcomf, targetNode);
         CheckPavement(fallback, perf, paved);
-        if (best is null || (best.Problems.Count > 0 && fallback.Problems.Count < best.Problems.Count)) return fallback;
+        if (best is null || (best.Rank == 2 && fallback.Problems.Count < best.Problems.Count)) return fallback;
         return best;
     }
 
@@ -340,7 +350,7 @@ public sealed class PushbackPlanner(AirportModel apt)
         var ahead = Distance(p.End, h, targetNode);
         if (ahead is null) { p.Problems.Add("faces a dead end"); return; }
         var other = Distance(p.End, h * -1, targetNode);
-        if (other is not null && ahead.Value > other.Value + 60) p.Score += 150; // facing the long way round
+        if (other is not null && ahead.Value > other.Value + 60) p.Problems.Add(PushPlan.LongWay); // facing the long way round
     }
 
     /// <summary>Route length to the target starting off in the given direction (never back through the end).</summary>
