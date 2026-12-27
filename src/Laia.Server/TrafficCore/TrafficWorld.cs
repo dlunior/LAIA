@@ -9120,6 +9120,10 @@ public sealed partial class TrafficWorld
             need = Math.Max(need, occupancy + cw.Max(c => CrossSec(c.f, c.st)) + 60);
         }
         if (UserCrossRunway == f.Rwy.Runway && Time - UserCrossSince > 90) need = Math.Max(need, occupancy + UserCrossSec + 60);
+        // A departure that has held short four minutes or more gets a gap made for it — with room for anyone waiting to
+        // cross as well, so the two don't take turns one per gap (CI, 26 Dec: DAL501 held short over ten minutes).
+        if (forDepartures && mixed && Flights.Any(o => o.Kind == "departure" && !o.Done && o.Phase == "holding short" && o.Rwy?.Runway == f.Rwy.Runway && Time - o.PhaseTime > 240))
+            need = Math.Max(need, DepartureGap(occupancy) + 30 + CrossersWaiting(f.Rwy.Runway).Select(c => CrossSec(c.f, c.st)).DefaultIfEmpty(0).Max());
         // The gap real controllers leave behind this kind of leader when the queue is pressed (Release 4b) — more than
         // the minimums only, and at most a minute more.
         if (Atc is { } atc && leader != UserArr && f != UserArr)
