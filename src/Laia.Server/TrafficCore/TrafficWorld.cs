@@ -4644,10 +4644,10 @@ public sealed partial class TrafficWorld
         // A crosser that has waited a minute and a half (through a landing and a departure, about) goes first now, even
         // behind a departure queue that was there before it (14 Dec test: SCX560 watched DAL504 and then DAL503 line up
         // and go ahead of it, one per gap).
-        // …but a departure that has held short five minutes isn't kept for a crosser that only just got there (under
+        // …but a departure that has held short seven minutes isn't kept for a crosser that only just got there (under
         // 90 s): it lines up, and the crosser goes behind it (CI, 26 Dec: crossers served faster left DAL501 at the
         // hold line for over ten minutes).
-        var depLong = f.Phase == "holding short" && Time - f.PhaseTime > 300;
+        var depLong = f.Phase == "holding short" && Time - f.PhaseTime > 420;
         if (canGo.f is not null && !(depLong && !double.IsNaN(canGo.st.WaitSince) && Time - canGo.st.WaitSince < 90)
             && (eta < needed + crossSec || (!double.IsNaN(canGo.st.WaitSince) && (canGo.st.WaitSince < f.PhaseTime || Time - canGo.st.WaitSince > 90))))
         { f.HoldWhy = $"letting {canGo.f.Callsign} cross"; return false; }
