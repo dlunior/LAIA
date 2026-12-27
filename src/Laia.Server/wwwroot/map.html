@@ -145,7 +145,7 @@ const markers = new Map();      // id -> marker
 const skyRenderer = L.canvas({ padding: .3 });
 const skyLayer = L.layerGroup().addTo(map);
 const skyMarkers = new Map();   // id -> circle marker (the rest of the sky: many, so drawn on a canvas)
-let sky = [], skyAt = 0;
+let sky = [], skyAt = 0, skyView = "";
 let lastListHtml = "";
 let userMarker = null, selected = null, data = null, centred = false, lastRwyKey = "", pathTimer = 0;
 
@@ -743,17 +743,24 @@ async function poll() {
   try {
     // The rest of the sky moves slowly and can be a lot of flights: fetched every 20 seconds (user, 14 Dec: "lower the
     // refresh rate on the whole sky"; the server works it out at most every 15 s).
-    const wantSky = $("tSky").checked && Date.now() - skyAt > 20000;
-    const r = await fetch(wantSky ? "/api/map?sky=1" : "/api/map", { cache: "no-store" });
+    // With nobody flying (Release C) the whole sky is shown where the map is looking — moving the map asks again sooner.
+    const c = map.getCenter(), b = map.getBounds();
+    const viewNm = Math.round(map.distance(c, b.getNorthEast()) / 1852);
+    const viewKey = `${c.lat.toFixed(1)},${c.lng.toFixed(1)},${viewNm}`;
+    const wantSky = $("tSky").checked && (Date.now() - skyAt > 20000 || (!data?.user && viewKey !== skyView && Date.now() - skyAt > 3000));
+    const r = await fetch(wantSky ? `/api/map?sky=1&lat=${c.lat.toFixed(3)}&lon=${c.lng.toFixed(3)}&nm=${viewNm}` : "/api/map", { cache: "no-store" });
+    if (wantSky) skyView = viewKey;
     data = await r.json();
     if (data.net) { sky = data.net; skyAt = Date.now(); }
     const a = data.airport;
     const moving = data.flights.filter(f => !(f.kind === "parked" && f.phase === "parked")).length;
     $("status").textContent = a ? `${a.icao} ${a.name} · ${moving} moving, ${data.flights.length} in all · level ${data.level}${data.approach ? " · " + data.approach : ""}${data.peak ? " · peak test" : ""}${sky.length ? ` · ${sky.length} more in the sky nearby` : ""}${data.user ? "" : " · MSFS not connected"}`
-      : (data.user ? "No traffic airport near you yet" : "Waiting for MSFS");
+      : (data.user ? "No traffic airport near you yet" : `LAIA World is running · ${sky.length} flights in the sky here · nobody flying right now`);
     // Your flight (user, 25 Dec: the map is the pilots' page): the destination ahead, the runway to expect, the flights running.
     $("dest").textContent = data.destination ? "Destination: " + data.destination : "";
     if (!centred && (a || data.user)) { centred = true; centreOn(a ? [a.lat, a.lon] : [data.user.lat, data.user.lon], 11); }
+    // Nobody flying: the whole sky over the US to start with.
+    if (!centred && !a && !data.user) { centred = true; centreOn([39, -97], 5); skyAt = 0; }
     render();
     drawPath(false);
     drawAllPaths();

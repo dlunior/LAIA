@@ -1155,14 +1155,16 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     /// doesn't wait for it (user, 14 Dec, NAS: "whole sky 105 ms" in one update every 10 s; agreed: the far sky about
     /// every 10 s, off the main update). The round starts when it's ready.
     /// </summary>
-    private void StartFarSky(AircraftState sim)
+    private void StartFarSky()
     {
         if (_farGather is not null) return;
         var worlds = Worlds().Select(w => (w.Apt.Data.Lat, w.Apt.Data.Lon)).ToList();
         var exclude = new HashSet<string>(Worlds().SelectMany(x => x.Flights).Select(f => f.Reg).Where(r => r.Length > 0), StringComparer.OrdinalIgnoreCase);
         var near = _enroute.Select(l => l.Id).ToHashSet();
-        var (clock, lat, lon) = (NetClock, sim.Lat, sim.Lon);
-        _farGather = Task.Run(() => network.Around(clock, lat, lon, 4000, exclude, 8000)
+        // The whole world, pilots or none (Release C, agreed 26 Dec: the always-on world — every flight in the air kept
+        // apart 24/7, so the sky is tidy for anyone who connects or opens the map).
+        var clock = NetClock;
+        _farGather = Task.Run(() => network.Around(clock, 30, -40, 11000, exclude, 30000)
             .Where(p => p.AltFt >= 3000 && !near.Contains(p.Leg.Id) && !worlds.Any(w => Geo2.DistanceNm(p.Lat, p.Lon, w.Lat, w.Lon) < 30))
             .ToList());
     }
@@ -1644,16 +1646,21 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     }
 
     private const double NetRadiusNm = 400;
+    private double _pilotSeenAt = double.NegativeInfinity;
+    /// <summary>The map's view (centre and radius) when nobody is flying: the whole sky shown where the map is looking.</summary>
+    public (double lat, double lon, double nm)? MapView { get; set; }
     private (DateTime at, List<object> list)? _netCache;
+    private string _netKey = "";
 
     /// <summary>The map's whole-sky layer, worked out at most every 15 s (user, 14 Dec: "the whole sky traffic isn't really
     /// near the user, maybe we can lower the refresh rate on that"; on the NAS each map refresh packed up to 1,500
     /// flights inside the traffic lock).</summary>
     private List<object> NetFlightsCached(TrafficWorld? w, double? lat, double? lon)
     {
-        if (_netCache is { } c && DateTime.UtcNow - c.at < TimeSpan.FromSeconds(15)) return c.list;
+        var key = lat is null && w is null && MapView is { } mv ? $"{mv.lat:0.0},{mv.lon:0.0},{mv.nm:0}" : "";
+        if (_netCache is { } c && DateTime.UtcNow - c.at < TimeSpan.FromSeconds(15) && key == _netKey) return c.list;
         var list = NetFlights(w, lat, lon);
-        _netCache = (DateTime.UtcNow, list);
+        _netCache = (DateTime.UtcNow, list); _netKey = key;
         return list;
     }
 
@@ -1662,15 +1669,18 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     {
         var list = new List<object>();
         double clat, clon;
+        var radius = NetRadiusNm;
         if (lat is not null) { clat = lat.Value; clon = lon!.Value; }
         else if (w is not null) (clat, clon) = w.Apt.Map.ToLatLon(new V2(0, 0));
-        else return list;
+        // Nobody flying (Release C): where the map is looking, up to 1,500 nm across (the US by default).
+        else if (MapView is { } mv) { (clat, clon) = (mv.lat, mv.lon); radius = Math.Clamp(mv.nm, 50, 1500); }
+        else { (clat, clon) = (39, -97); radius = 1500; }
         // Flights the detailed traffic is flying (handed over, or at and around the airport) aren't shown twice.
         var exclude = new HashSet<string>(Worlds().SelectMany(x => x.Flights).Select(f => f.Reg).Where(r => r.Length > 0), StringComparer.OrdinalIgnoreCase);
         var clock = w?.ScheduleClock ?? WeekMinuteNow();
         var worlds = Worlds().ToList();
         var rel = MapRelations(state.Sim?.OnGround ?? true);
-        foreach (var p0 in network.Around(clock, clat, clon, NetRadiusNm, exclude))
+        foreach (var p0 in network.Around(clock, clat, clon, radius, exclude, radius > NetRadiusNm ? 6000 : 1500))
         {
             // Flights to or from the airports run here fly their filed STAR or SID (the same route the hand-over uses).
             var p = p0;
@@ -1955,6 +1965,11 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     : w is null && _aheadPrep is { Ready: false } ap0
                     ? new { icao = ap0.Icao, ahead = true, seconds = (int)ap0.Secs, items = ap0.Items.Select(i => new { i.item, i.done, i.note }).ToList() } : null,
                 destinationPlanned = simBrief.Plan?.Destination,
+                // Which airports are awake and why (Release C: they wake for a pilot and sleep 5 minutes after the last one is seen).
+                awake = Worlds().Where(x => x != _testWorld).Select(x => new { icao = x.Apt.Icao,
+                    why = x == _world ? "a pilot is at or near it" : x == _ahead ? "a pilot is heading there" : _neighbours.Contains(x) ? $"neighbour of {_world?.Apt.Icao}" : "winding down" }).ToList(),
+                pilotSeenSecsAgo = double.IsInfinity(_pilotSeenAt) ? (double?)null : Math.Round(Environment.TickCount64 / 1000.0 - _pilotSeenAt),
+                skyFlights = _farCount,
                 airport = w?.Apt.Icao,
                 destination = DestinationLine(),
                 airportName = w?.Apt.Name,
@@ -2495,7 +2510,11 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             {
                 var sim = state.Sim;
                 var live = sim is not null && sim.Connected && DateTime.UtcNow - state.SimUpdatedUtc < TimeSpan.FromSeconds(30);
-                if (live) WindsAloftReader.PilotSeenUtc = DateTime.UtcNow;
+                if (live) { WindsAloftReader.PilotSeenUtc = DateTime.UtcNow; _pilotSeenAt = now; }
+                // Airports sleep 5 minutes after the last pilot's aircraft was seen (Release C, user, 26 Dec: "after 5 minutes
+                // after the last user sim is not seen") — a LAIA Sim restart or a connection blip carries on where it was.
+                if (!live && now - _pilotSeenAt > 300)
+                    lock (_gate) if (Worlds().Any(x => x != _testWorld)) Shutdown("no pilot seen for 5 minutes — airports asleep; the whole sky flies on");
                 if (live) LearningService.LastFlyingUtc = DateTime.UtcNow;   // the nightly learning waits while anyone flies
                 var lockSw = System.Diagnostics.Stopwatch.StartNew();
                 lock (_gate)
@@ -2511,11 +2530,11 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     // Spread over the updates (user, 13 Dec, KSEA: the whole-sky work took 85–128 ms in one go about every 10 s,
                     // and at those moments LAIA Sim's updates came more than a second apart — the finals on 16L "slewed up and
                     // down"): a new round every 10 s, its regions worked through about 15 ms per update.
-                    if (live && Level != TrafficLevel.Off)
+                    if (Level != TrafficLevel.Off)
                     {
                         try
                         {
-                            if (_farQueue.Count == 0 && _farGather is null && now - _farAt > 10) { _farAt = now; StartFarSky(sim!); }
+                            if (_farQueue.Count == 0 && _farGather is null && now - _farAt > 10) { _farAt = now; StartFarSky(); }
                             if (_farQueue.Count == 0) FinishFarSky();
                             if (_farQueue.Count > 0) StepFarSky(15);
                         }

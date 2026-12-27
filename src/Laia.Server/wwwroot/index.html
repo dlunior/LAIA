@@ -224,6 +224,10 @@ async function pollTraffic(){if(myRole==="learning")return;try{const r=await fet
   else{a=st.airportsOnFile?`No airport layout near you yet (${st.airportsOnFile} airports on file). LAIA Sim reads your departure and destination airports from MSFS automatically.`:"No airport layout yet: LAIA Sim reads your departure and destination airports from MSFS automatically once you load a flight.";}
   if(st.schedule)a+=" "+esc(st.schedule)+".";
   if(st.sky)a+=" Whole sky: "+esc(st.sky)+".";
+  // Release C: the always-on world — what's awake, and the box's load.
+  {const aw=(st.awake||[]).map(x=>`${esc(x.icao)} (${esc(x.why)})`).join(", ");
+   a+=` LAIA World: ${st.skyFlights?st.skyFlights.toLocaleString()+" flights in the air worldwide, kept apart; ":""}${aw?"awake: "+aw:"no airports awake (nobody flying)"}${st.pilotSeenSecsAgo!=null&&st.pilotSeenSecsAgo>30?` — last pilot seen ${Math.round(st.pilotSeenSecsAgo/60)} min ago${(st.awake||[]).length?" (airports sleep after 5)":""}`:""}.`;
+   if(t.perf)a+=` Load on ${myRole==="hub"&&W?"World":"this box"}: processor ${t.perf.pcCpu??"?"}% (LAIA ${t.perf.laiaCpu??"?"}%), memory ${t.perf.memPct??"?"}%${t.perf.avgMs!=null?`, traffic updates averaging ${t.perf.avgMs} ms`:""}.`;}
   if(st.neighbours)a+=" Neighbouring fields (runway traffic): "+esc(st.neighbours)+".";
   if(st.destination)a+=" Destination ahead: "+esc(st.destination)+".";
   if(st.rules)a+=" Airport rules: "+esc(st.rules)+".";

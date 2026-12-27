@@ -221,6 +221,11 @@ app.MapGet("/api/map", (HttpContext ctx, TrafficEngine t, PerfMonitor pm) =>
 {
     var sw = System.Diagnostics.Stopwatch.StartNew();
     var sky = ctx.Request.Query["sky"] == "1";
+    // Where the map is looking (Release C): with nobody flying, the whole sky is shown there.
+    if (sky && double.TryParse(ctx.Request.Query["lat"], System.Globalization.CultureInfo.InvariantCulture, out var vla)
+        && double.TryParse(ctx.Request.Query["lon"], System.Globalization.CultureInfo.InvariantCulture, out var vlo)
+        && double.TryParse(ctx.Request.Query["nm"], System.Globalization.CultureInfo.InvariantCulture, out var vnm))
+        t.MapView = (vla, vlo, vnm);
     var bytes = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(t.MapData(sky), jsonOpts);
     pm.Fetch(sky ? "map with whole sky" : "map", sw.Elapsed.TotalMilliseconds, bytes.Length);
     return Results.Bytes(bytes, "application/json; charset=utf-8");
