@@ -108,7 +108,7 @@ public sealed class PilotRoster
         foreach (var k in _all.Where(kv => DateTime.UtcNow - kv.Value.SeenUtc > TimeSpan.FromHours(2)).Select(kv => kv.Key).ToList()) _all.Remove(k);
     }
 
-    public static string Name(Pilot p) => p.Callsign is { Length: > 0 } c ? c : p.Id.Length > 8 ? p.Id[..8] : p.Id;
+    public static string Name(Pilot p) => p.Callsign is { Length: > 0 } c ? c : "no callsign yet";
 
     /// <summary>Everyone flying now (seen in the last 30 s), first to connect first.</summary>
     public List<Pilot> Live()
