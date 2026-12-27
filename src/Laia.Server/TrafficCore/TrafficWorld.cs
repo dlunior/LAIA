@@ -2169,6 +2169,7 @@ public sealed partial class TrafficWorld
     internal Flight? SpawnFromNetwork(ScheduleLeg l, NetPos np)
     {
         var b0 = _builds; var bms0 = _buildTicks; var rh0 = _rvHits; var rm0 = _rvMisses; var rt0 = _rvTicks; var stg0 = (long[])_stg.Clone();
+        var ct0 = _coneTicks; var cw0 = _coneWays;
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var f = SpawnFromNetworkCore(l, np);
         var ms = sw.Elapsed.TotalMilliseconds;
@@ -2178,7 +2179,8 @@ public sealed partial class TrafficWorld
             var rm = _rvMisses - rm0; var rh = _rvHits - rh0; var rms = (_rvTicks - rt0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             var stages = string.Join(", ", Enumerable.Range(0, _stg.Length).Select(k => (k, ms: (_stg[k] - stg0[k]) * 1000.0 / System.Diagnostics.Stopwatch.Frequency))
                 .Where(x => x.ms >= 1).OrderByDescending(x => x.ms).Select(x => $"{StageNames[x.k]} {x.ms:0}"));
-            Log($"{Apt.Icao}: take-over of {l.Callsign} took {ms:0} ms — {nb} way{(nb == 1 ? "" : "s")} in built ({bms:0} ms: {(stages.Length > 0 ? stages : "no stage over 1 ms")}; real-track search {rm} worked out ({rms:0} ms), {rh} remembered), the rest {ms - bms:0} ms{(f is null && _takePending ? "; placing it goes on next update" : f is null ? $"; not taken ({_takeWhy})" : "")}");
+            var cms = (_coneTicks - ct0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            Log($"{Apt.Icao}: take-over of {l.Callsign} took {ms:0} ms — {nb} way{(nb == 1 ? "" : "s")} in built ({bms:0} ms: {(stages.Length > 0 ? stages : "no stage over 1 ms")}; of which choosing against the real lanes {cms:0} ms, {_coneWays - cw0} vectored ways judged on {Environment.ProcessorCount} cores; real-track search {rm} worked out ({rms:0} ms), {rh} remembered), the rest {ms - bms:0} ms{(f is null && _takePending ? "; placing it goes on next update" : f is null ? $"; not taken ({_takeWhy})" : "")}");
         }
         else if (!_testTake && _rvMisses - rm0 > 0)
         {
@@ -8466,6 +8468,9 @@ public sealed partial class TrafficWorld
     /// flight for that.
     /// </summary>
     private readonly HashSet<string> _curvedSaid = new();
+    /// <summary>Judge the vectored ways in on all cores (off only to compare in tests).</summary>
+    public static bool ParallelWays { get; set; } = true;
+    private long _coneTicks; private int _coneWays;
     private ConeWay? ConeWayIn(Flight f, RunwayEnd rwy, List<AirPoint> starPts, (int cut, List<V2> pts)? model, V2? entry, List<V2> via, ArrivalCone cone)
     {
         var nm = Geo2.MPerNm;
@@ -8479,20 +8484,28 @@ public sealed partial class TrafficWorld
         // than it is now (or than 40 nm, whichever is more).
         var farLimit = Math.Max((f.Pos - rwy.Threshold).Length, 40 * nm) + 5 * nm;
         var awayRefused = 0;
-        void Add(List<AirPoint> star, int starOnly, string note, string appName, List<AirPoint> app, string kind, double joinNm)
+        var coneSw = System.Diagnostics.Stopwatch.StartNew();
+        var fPos = f.Pos; var fAir = f.Pos.Length > 1 && !f.OnGround;
+        // One way in judged: null when it's refused (away from the airport: away = true; or not flyable). Reads only — so the
+        // many vectored ways can be judged on all the processor's cores at once (agreed 26 Dec, LAX–SJC: take-overs took
+        // 100–370 ms each, nearly all of it here).
+        (ConeWay? way, bool away) Judge(List<AirPoint> star, int starOnly, string note, string appName, List<AirPoint> app, string kind, double joinNm)
         {
             var pts = lead.Concat(star.Select(p => p.P)).Concat(app.Select(p => p.P)).ToList();
             for (var i = pts.Count - 1; i > 0; i--) if ((pts[i] - pts[i - 1]).Length < 1) pts.RemoveAt(i);
-            if (pts.Count == 0) return;
-            if (f.Pos.Length > 1 && !f.OnGround && pts.Any(q => (q - rwy.Threshold).Length > farLimit)) { awayRefused++; return; }
+            if (pts.Count == 0) return (null, false);
+            if (fAir && pts.Any(q => (q - rwy.Threshold).Length > farLimit)) return (null, true);
             var thrIndex = pts.Count;
             pts.Add(rwy.Threshold);
-            if (pts.Count >= 3 && RouteProblem(pts, thrIndex, rwy) is not null) return;
+            if (pts.Count >= 3 && RouteProblem(pts, thrIndex, rwy) is not null) return (null, false);
             var (inside, outNm, firstOut) = cone.Score(pts);
             double len = 0;
             for (var i = 1; i < pts.Count; i++) len += (pts[i] - pts[i - 1]).Length;
-            cands.Add(new ConeWay(star, starOnly, note, appName, app, inside, outNm, firstOut, len / nm, kind, joinNm));
+            return (new ConeWay(star, starOnly, note, appName, app, inside, outNm, firstOut, len / nm, kind, joinNm), false);
         }
+        void Take((ConeWay? way, bool away) r) { if (r.away) awayRefused++; else if (r.way is not null) cands.Add(r.way); }
+        void Add(List<AirPoint> star, int starOnly, string note, string appName, List<AirPoint> app, string kind, double joinNm)
+            => Take(Judge(star, starOnly, note, appName, app, kind, joinNm));
         // 1. As charted: the STAR into the approach (joined where they share a fix, else as ApproachPoints does it).
         if (starPts.Count > 0)
         {
@@ -8548,16 +8561,25 @@ public sealed partial class TrafficWorld
             }
         }
         if (lead.Count > 0) offs.Add((new List<AirPoint>(), lead[^1], starPts.Count > 0 ? " (vectored before it, as real traffic is)" : ""));
-        foreach (var (stOff, from, note) in offs)
-            foreach (var j in joins)
+        {
+            var jobs = offs.SelectMany(o => joins.Select(j => (o.star, o.from, o.note, j))).ToList();
+            var shapes = joins.ToDictionary(j => j, j => ShapeFor(rwy, fixedJoin: j, sector: _flowSector));
+            ApproachFor(rwy);   // its choice remembered here, so the cores below only read it
+            var res = new (ConeWay? way, bool away)[jobs.Count];
+            void One(int i)
             {
-                var vec = Vectors(from, rwy, ShapeFor(rwy, fixedJoin: j, sector: _flowSector));
-                if (vec.Count == 0) continue;
+                var (stOff, from, note, j) = jobs[i];
+                var vec = Vectors(from, rwy, shapes[j]);
+                if (vec.Count == 0) return;
                 var (lbl, inside) = ApproachInside(rwy, vec[^1]);
                 var st = stOff.ToList();
                 st.AddRange(vec.Select(v => new AirPoint(v, "")));
-                Add(st, stOff.Count, note, lbl, inside, "vectors", j);
+                res[i] = Judge(st, stOff.Count, note, lbl, inside, "vectors", j);
             }
+            if (jobs.Count >= 24 && ParallelWays) Parallel.For(0, jobs.Count, One); else for (var i = 0; i < jobs.Count; i++) One(i);
+            foreach (var r in res) Take(r);   // in order, so the choice is the same as one at a time
+            _coneWays += jobs.Count;
+        }
         // 3. The learned model's way (Step 6), finished down the final.
         if (model is { } rv && rv.pts.Count > 0)
         {
@@ -8605,6 +8627,7 @@ public sealed partial class TrafficWorld
         // the real-data path replaces it only when it's clearly more inside (more than 2%).
         if (!f.ConeFollow && builtBest >= 0.70) cands.RemoveAll(c => c.Note.Contains("real-data path") && c.Inside <= builtBest + 0.02);
         if (awayRefused > 0 && cands.Count == 0) Log($"{f.Callsign}: {awayRefused} way(s) in to {rwy.Ident} refused — they'd take it more than 5 nm further from the runway than it is");
+        _coneTicks += coneSw.ElapsedTicks;
         if (cands.Count == 0) return null;
         var best = cands.Max(c => c.Inside);
         if (builtBest < 0.70 && best >= 0.70 && cands.FirstOrDefault(c => c.Inside == best && c.Note.Contains("real-data path")) is { } rd)

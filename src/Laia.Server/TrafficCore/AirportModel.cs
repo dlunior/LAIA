@@ -243,26 +243,65 @@ public sealed class AirportModel
     /// <summary>
     /// Shortest taxi route between two nodes (A*). Parking spots are never passed through, runway edges
     /// are avoided (used only when nothing else works), and long runway backtaxis are heavily penalised.
+    /// Turn-aware (user, 26 Dec, KLAX: "E6 and E7 dont even connect" — "via D, D7, E7, E6" went 30 m up E7 and turned
+    /// about 160° back down E7's corner piece onto E, which no aircraft can do): no turn sharper than
+    /// <see cref="MaxTurnDeg"/>° where two taxi lines meet, and turns sharper than a right angle cost a little, so the route is the way a pilot
+    /// would go (a turn of 120–150° only if every other way is 1.5 km longer; past 150° never; past 100° a little extra). Only if there's no way at
+    /// all within that does the old search (any turn) decide, so nobody is stranded.
     /// </summary>
     public List<int>? Route(int from, int to, IReadOnlySet<int>? avoidRunways = null, IReadOnlySet<int>? avoidNodes = null, Func<int, int, double, double>? extra = null)
+        => RouteCore(from, to, avoidRunways, avoidNodes, extra, turnAware: true) ?? RouteCore(from, to, avoidRunways, avoidNodes, extra, turnAware: false);
+
+    /// <summary>The sharpest turn a taxi route may make where two taxi lines meet.</summary>
+    public const double MaxTurnDeg = 120;
+
+    /// <summary>The turn at node <paramref name="b"/> going a → b → c, in degrees (0 straight on), or 0 where a piece is
+    /// too short (under 4 m) to give a direction.</summary>
+    public double TurnAt(int a, int b, int c)
+    {
+        var u = Nodes[b] - Nodes[a]; var v = Nodes[c] - Nodes[b];
+        if (u.Length < 4 || v.Length < 4) return 0;
+        return Math.Abs(Geo2.Diff(u.Bearing, v.Bearing));
+    }
+
+    private List<int>? RouteCore(int from, int to, IReadOnlySet<int>? avoidRunways, IReadOnlySet<int>? avoidNodes, Func<int, int, double, double>? extra, bool turnAware)
     {
         if (from < 0 || to < 0 || from >= Nodes.Length || to >= Nodes.Length) return null;
-        var dist = new Dictionary<int, double> { [from] = 0 };
-        var prev = new Dictionary<int, int>();
-        var came = new Dictionary<int, string>();   // the taxiway each node was reached by
-        var open = new PriorityQueue<int, double>();
-        open.Enqueue(from, 0);
-        var closed = new HashSet<int>();
-        while (open.TryDequeue(out var u, out _))
+        if (from == to) return new List<int> { from };
+        // States are (node, the node it was reached from), so the turn into the next piece is known.
+        static long Key(int node, int prevNode) => ((long)node << 32) | (uint)(prevNode + 1);
+        var dist = new Dictionary<long, double> { [Key(from, -1)] = 0 };
+        var back = new Dictionary<long, long>();
+        // The taxiway each node was best reached by, by node as before the turns were added (the taxi flow's tuning —
+        // the inner parallel for arrivals — was made against it).
+        var came = new Dictionary<int, string>();
+        var nodeBest = new Dictionary<int, double> { [from] = 0 };
+        var open = new PriorityQueue<(int node, int prev), double>();
+        open.Enqueue((from, -1), 0);
+        var closed = new HashSet<long>();
+        long goal = -1;
+        while (open.TryDequeue(out var st, out _))
         {
-            if (u == to) break;
-            if (!closed.Add(u)) continue;
+            var (u, pu) = st;
+            var ku = Key(u, pu);
+            if (u == to) { goal = ku; break; }
+            if (!closed.Add(ku)) continue;
             foreach (var e in Adj[u])
             {
                 var v = e.B;
+                if (v == pu) continue;   // straight back the way it came
                 if (v >= TaxiPointCount && v != to) continue; // don't route through other parking spots
                 if (avoidNodes is not null && avoidNodes.Contains(v) && v != to) continue;
                 var cost = e.Len;
+                if (turnAware && pu >= 0 && u < TaxiPointCount && v < TaxiPointCount)
+                {
+                    var turn = TurnAt(pu, u, v);
+                    // Past 150° it's a U-turn: never. Between 120° and 150° only if every other way is 1.5 km longer
+                    // (an acute junction drawn without corner pieces can need one).
+                    if (turn > 150) continue;
+                    if (turn > MaxTurnDeg) cost += 1500;
+                    if (turn > 100) cost += (turn - 100) * 2;   // past a right angle, sharper costs more (a 120° turn: 40 m); ordinary 90° turns are free, so the taxi flow still decides between parallels
+                }
                 // Prefer named taxiways; apron alleys and lead-ins only to reach a gate.
                 // Named taxiways (A, B, AA, D5…) are preferred; numbered or unnamed lines are usually apron lanes.
                 cost *= e.Type switch { 2 => 8, 3 => 4, _ => IsTaxiway(e.Name) ? 1.0 : 2.5 };
@@ -275,17 +314,22 @@ public sealed class AirportModel
                 // crossing jammed the runway for hours).
                 if (NodeRunway[v] >= 0 && avoidRunways is not null && avoidRunways.Contains(NodeRunway[v]) && NodeRunway[u] != NodeRunway[v]) cost += 900;
                 if (extra is not null) cost += extra(u, v, e.Len);
-                var nd = dist[u] + cost;
-                if (dist.TryGetValue(v, out var old) && old <= nd) continue;
-                dist[v] = nd;
-                prev[v] = u;
-                came[v] = e.Name;
-                open.Enqueue(v, nd + (Nodes[v] - Nodes[to]).Length);
+                var kv = Key(v, u);
+                var nd = dist[ku] + cost;
+                if (dist.TryGetValue(kv, out var old) && old <= nd) continue;
+                dist[kv] = nd;
+                back[kv] = ku;
+                if (!nodeBest.TryGetValue(v, out var nb) || nd < nb) { nodeBest[v] = nd; came[v] = e.Name; }
+                open.Enqueue((v, u), nd + (Nodes[v] - Nodes[to]).Length);
             }
         }
-        if (!prev.ContainsKey(to) && from != to) return null;
-        var path = new List<int> { to };
-        while (path[^1] != from) path.Add(prev[path[^1]]);
+        if (goal < 0) return null;
+        var path = new List<int>();
+        for (var k = goal; ; k = back[k])
+        {
+            path.Add((int)(k >> 32));
+            if (!back.ContainsKey(k)) break;
+        }
         path.Reverse();
         return path;
     }

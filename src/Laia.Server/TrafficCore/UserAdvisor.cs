@@ -1305,6 +1305,13 @@ public sealed partial class TrafficWorld
             }
             var name = e?.Name ?? "";
             if (name.Length == 0 || name == last) continue;
+            // Two taxiways that only meet where they each touch a third aren't joined: name the third between them
+            // (user, 26 Dec, KLAX: "via D, D7, E7, E6" — "E6 and E7 dont even connect"; they each meet E at one point).
+            if (last is { Length: > 0 } && AirportModel.IsTaxiway(last))
+            {
+                var on = Apt.Adj[a].Where(x => AirportModel.IsTaxiway(x.Name) && x.Name != last && x.Name != name).GroupBy(x => x.Name).FirstOrDefault(g => g.Count() >= 2);
+                if (on is not null) words.Add(on.Key);
+            }
             words.Add(name); last = name;
         }
         return string.Join(", ", words);

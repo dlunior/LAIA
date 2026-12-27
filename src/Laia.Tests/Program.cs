@@ -99,6 +99,53 @@ foreach (var swapped in new[] { false, true })
     Check(r is not null && r.Count > 3, $"taxi route found ({r?.Count ?? 0} nodes)");
 }
 
+Console.WriteLine("== Taxi routes make no hairpin turns (KLAX, 26 Dec: \"via D, D7, E7, E6\" — 30 m up E7 and about 160° back down its corner piece)");
+{
+    var d = TestAirport.Build(false);
+    d.TaxiNames.Clear(); d.TaxiNames.AddRange(new[] { "", "E", "D7", "E7", "E6" });
+    int P(double x, double y) { d.Points.Add(new TaxiPoint { Type = 1, BiasX = x, BiasZ = y - 1200 }); return d.Points.Count - 1; }
+    void L(int a, int b, int name) => d.Paths.Add(new TaxiPath { Type = 1, Start = a, End = b, WidthM = 23, NameIndex = name });
+    var ew = P(-300, 0); var eW = P(-30, 0); var e0 = P(0, 0); var eF = P(40, 0); var ee = P(300, 0);
+    L(ew, eW, 1); L(eW, e0, 1); L(e0, eF, 1); L(eF, ee, 1);
+    var ds = P(0, -150); L(ds, e0, 2);                       // D7 up to E
+    var j = P(0, 25); L(e0, j, 0);                            // straight across E (unnamed) onto E7
+    var k = P(0, 45); var nTop = P(0, 150); L(j, k, 3); L(k, nTop, 3);
+    L(j, eW, 3);                                              // E7's corner piece for a left turn onto E
+    var m = P(20, 20); L(k, m, 3); L(m, eF, 3);               // E7's corner piece for a right turn, meeting E where E6 starts
+    var s1 = P(80, 10); var s2 = P(115, 40); var top = P(120, 150); L(eF, s1, 4); L(s1, s2, 4); L(s2, top, 4);
+    var apt = new AirportModel(d);
+    var r = apt.Route(ds, top);
+    var maxTurn = 0.0;
+    for (var i = 1; r is not null && i + 1 < r.Count; i++) maxTurn = Math.Max(maxTurn, apt.TurnAt(r[i - 1], r[i], r[i + 1]));
+    var names = new List<string>();
+    for (var i = 0; r is not null && i + 1 < r.Count; i++) { var nm = apt.Adj[r[i]].First(x => x.B == r[i + 1]).Name; if (nm.Length > 0 && (names.Count == 0 || names[^1] != nm)) names.Add(nm); }
+    Console.WriteLine($"  route: {string.Join(", ", names)}; sharpest turn {maxTurn:0}°");
+    Check(r is not null && maxTurn <= AirportModel.MaxTurnDeg, $"no turn sharper than {AirportModel.MaxTurnDeg:0}° on the way ({maxTurn:0}°)");
+    Check(string.Join(", ", names) == "D7, E, E6", $"goes D7, E, E6 — right on E, not up E7 and back ({string.Join(", ", names)})");
+
+    // Every taxi route LAIA's own aircraft are given in a busy hour: no hairpins either.
+    var apt2 = new AirportModel(TestAirport.Build(false, twoParallels: true));
+    var world = new TrafficWorld(apt2, new TestSource(), seed: 11) { Level = TrafficLevel.Busy, Wind = new Wind(270, 8) };
+    var seen = new HashSet<List<int>>(ReferenceEqualityComparer.Instance); var worst = 0.0; var worstWho = ""; var routes = 0;
+    for (var t = 0.0; t < 2400; t += 0.5)
+    {
+        world.Step(0.5);
+        foreach (var f in world.Flights)
+        {
+            if (f.TaxiRoute is not { Count: > 2 } tr || !seen.Add(tr)) continue;
+            routes++;
+            for (var i = 1; i + 1 < tr.Count; i++)
+            {
+                if (tr[i] >= apt2.TaxiPointCount || tr[i - 1] >= apt2.TaxiPointCount || tr[i + 1] >= apt2.TaxiPointCount) continue;
+                var tn = apt2.TurnAt(tr[i - 1], tr[i], tr[i + 1]);
+                if (tn > worst) { worst = tn; worstWho = f.Callsign; }
+            }
+        }
+    }
+    Console.WriteLine($"  {routes} taxi routes given in 40 minutes; sharpest turn {worst:0}° ({worstWho})");
+    Check(routes > 10 && worst <= AirportModel.MaxTurnDeg, $"no hairpin in any of LAIA's own taxi routes ({worst:0}°, {worstWho})");
+}
+
 Console.WriteLine("== A runway change while departures taxi: they take off along the new runway (CYYZ ACA836, 17 Nov)");
 {
     var apt = new AirportModel(TestAirport.Build(false));
