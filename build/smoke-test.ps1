@@ -38,6 +38,15 @@ for ($i = 0; $i -lt 150; $i++) {
 if (-not $ready) { Fail "speech engine never became ready" }
 $s | ConvertTo-Json -Depth 5
 
+Step "The whole sky runs with nobody flying and traffic off (agreed 26 Dec, LAX-SJC review)"
+$rounds = 0
+for ($i = 0; $i -lt 30; $i++) {
+    try { $ts = (Invoke-RestMethod "http://127.0.0.1:47801/api/traffic" -TimeoutSec 5).status; $rounds = [int]$ts.skyRounds; Write-Host "  traffic: $($ts.onOff); whole-sky rounds done: $rounds" } catch { Write-Host "  (no answer yet)" }
+    if ($rounds -ge 2) { break }
+    Start-Sleep 3
+}
+if ($rounds -lt 2) { Fail "the whole sky did no rounds with nobody flying (it must run whatever the traffic switch says)" }
+
 Step "Discovery (what LAIA Sim does to find the server)"
 $udp = New-Object Net.Sockets.UdpClient
 $udp.Client.ReceiveTimeout = 4000
