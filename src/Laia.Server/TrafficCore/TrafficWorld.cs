@@ -11800,6 +11800,13 @@ public sealed partial class TrafficWorld
         var crossSec = CrossSec(f, st);
         if (ArrivalEta(runway) is var eta && eta < Math.Max(60, crossSec + 30)) return $"an arrival {eta:0} s out";
         if (Flights.FirstOrDefault(o => o != f && o.Rwy?.Runway == runway && o.Phase is "lined up" or "takeoff roll" && !PassedCrossing(o, f, st) && !DepartureYields(o, f, st)) is { } dep) return $"{dep.Callsign} departing";
+        // Just airborne isn't past (user, 27 Dec, KSJC: "review swa4085's runway crossing" — SWA4085 crossed 30R as SWA8503
+        // lifted off 450 m short of the crossing, and went over it at 354 ft): a departure off this runway still low and not
+        // yet 300 m past the crossing keeps it shut, as real controllers wait for it to pass.
+        if (f.Path is { } cp && Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.Kind == "departure" && o.Rwy is { } orw && orw.Runway == runway
+                && o.AltFt - orw.ElevationFt < 1500 && orw.Along(o.Pos) < orw.Along(cp.At(st.S).p) + 300
+                && orw.Along(o.Pos) > -300 && Math.Abs(orw.Offset(o.Pos)) < 600) is { } air)
+            return $"{air.Callsign} just airborne, not past the crossing yet";
         // First come, first served at the same runway (14 Dec test: SCX560 at the hold line first watched DAL504 and then
         // DAL503, both arriving there after it, take the gaps in turn): one that has waited longer and could go now —
         // not at a crossing well apart, which may go at the same time — goes first.
