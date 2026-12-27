@@ -245,8 +245,8 @@ public sealed class AirportModel
     /// are avoided (used only when nothing else works), and long runway backtaxis are heavily penalised.
     /// Turn-aware (user, 26 Dec, KLAX: "E6 and E7 dont even connect" — "via D, D7, E7, E6" went 30 m up E7 and turned
     /// about 160° back down E7's corner piece onto E, which no aircraft can do): no turn sharper than
-    /// <see cref="MaxTurnDeg"/>° where two taxi lines meet, and big turns cost a little, so the route is the way a pilot
-    /// would go (a turn of 120–150° only if every other way is 1.5 km longer; past 150° never). Only if there's no way at
+    /// <see cref="MaxTurnDeg"/>° where two taxi lines meet, and turns sharper than a right angle cost a little, so the route is the way a pilot
+    /// would go (a turn of 120–150° only if every other way is 1.5 km longer; past 150° never; past 100° a little extra). Only if there's no way at
     /// all within that does the old search (any turn) decide, so nobody is stranded.
     /// </summary>
     public List<int>? Route(int from, int to, IReadOnlySet<int>? avoidRunways = null, IReadOnlySet<int>? avoidNodes = null, Func<int, int, double, double>? extra = null)
@@ -297,7 +297,7 @@ public sealed class AirportModel
                     // (an acute junction drawn without corner pieces can need one).
                     if (turn > 150) continue;
                     if (turn > MaxTurnDeg) cost += 1500;
-                    if (turn > 60) cost += (turn - 60) * 0.5;   // a 90° turn costs as much as 15 m more taxiing
+                    if (turn > 100) cost += (turn - 100) * 2;   // past a right angle, sharper costs more (a 120° turn: 40 m); ordinary 90° turns are free, so the taxi flow still decides between parallels
                 }
                 // Prefer named taxiways; apron alleys and lead-ins only to reach a gate.
                 // Named taxiways (A, B, AA, D5…) are preferred; numbered or unnamed lines are usually apron lanes.
