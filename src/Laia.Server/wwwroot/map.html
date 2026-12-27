@@ -394,8 +394,12 @@ $("fbCancel").onclick = () => $("fbDlg").close();
 $("fbCopy").onclick = copyFeedback;
 
 function updateUser(u) {
-  // With pilots shown in gold (Release D), the flying pilot is one of them.
-  if (u && data?.pilots?.length) u = null;
+  // With pilots shown in gold (Release D), the flying pilot is one of them: no second marker — but Follow me still
+  // follows them (user, 27 Dec: "follow me on map page isnt following").
+  if (u && data?.pilots?.length) {
+    if ($("tFollow").checked) panOn([u.lat, u.lon], { animate: true });
+    u = null;
+  }
   if (!u) { if (userMarker) { layers.ac.removeLayer(userMarker); userMarker = null; } return; }
   const icon = planeIcon(COLORS.user, u.hdg, 26);
   if (!userMarker) {
