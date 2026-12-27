@@ -2003,7 +2003,7 @@ public sealed partial class TrafficWorld
         (RunwayEnd? rwy, (Procedure p, Transition? t)? star)? plan = null;
         if (arr)
         {
-            plan = PlanArrival(arr ? l.Dep : l.Arr, type);
+            plan = PlanArrival(arr ? l.Dep : l.Arr, type, l.Callsign);
             if (plan.Value.rwy is { } rwy)
             {
                 var tmp = new Flight { Id = "", Callsign = "", Airline = "", Type = type, Kind = "arrival", P = Perf.For(type), Other = l.Dep, StarPick = plan.Value.star };
@@ -2202,7 +2202,7 @@ public sealed partial class TrafficWorld
         // Never taken over just off the ground far away (it would be flown on from there at that height).
         _takeWhy = "";
         if (np.AltFt < 3000 && Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon) > 25) { _takeWhy = $"only {np.AltFt:0} ft that far out"; return null; }
-        var plan = RoutePlan(tkey) ?? PlanArrival(l.Dep, l.Type);
+        var plan = RoutePlan(tkey) ?? PlanArrival(l.Dep, l.Type, l.Callsign);
         var f = SpawnArrival(0, false, l, plan, entry: (Apt.Map.ToXY(np.Lat, np.Lon), np.AltFt, np.CruiseFt), via: FiledAhead(l, np));
         // The whole sky flies every leg on its own, so two arrivals can be almost on top of each other when they're
         // taken over (most at the start, when everything within 200 nm appears at once). Far out the arrival manager
@@ -2926,7 +2926,7 @@ public sealed partial class TrafficWorld
                 if (CallsignBusy(l.Callsign)) continue;
                 if (l.Reg.Length > 0 && Flights.Any(f => !f.Done && f.Reg == l.Reg)) continue;
                 // Spread out along the approach, clear of every arrival already flying, rather than on top of one.
-                var plan = PlanArrival(l.Dep, l.Type);
+                var plan = PlanArrival(l.Dep, l.Type, l.Callsign);
                 var d = ArrivalSlot(Math.Clamp(Until(l.ArrMin) * 3.2, 7, 40), plan.rwy);
                 if (d < 0) break;
                 _done.Add(Key(l, 'A'));
@@ -3067,7 +3067,7 @@ public sealed partial class TrafficWorld
             if ((active >= maxActive && !UnderShare("arrival", maxActive)) || objects >= maxObjects) { _done.Add(Key(l, 'A')); Log($"{l.Callsign}: skipped (traffic limit)"); continue; }
             // Start clear of every arrival already flying (a little later than scheduled if needed); if there's no
             // room yet, try again on the next step.
-            var plan = PlanArrival(l.Dep, l.Type);
+            var plan = PlanArrival(l.Dep, l.Type, l.Callsign);
             var d = ArrivalSlot(Math.Clamp(u * 3.2, 7, 40), plan.rwy);
             if (d < 0) continue;
             _done.Add(Key(l, 'A'));
@@ -6469,6 +6469,19 @@ public sealed partial class TrafficWorld
         if (bearing is { } b)
         {
             var s3 = all.Where(r => Math.Abs(Geo2.Diff(r.Exit, b)) <= 30).ToList();
+            // The airline's own runways going that way, where they clearly differ from everyone's (agreed 26 Dec, KLAX:
+            // airlines use the side their terminals are on — departures as well as arrivals): 8 or more of its own
+            // departures that way and a runway's share 25 points or more apart.
+            if (op.Length == 3 && s3.Count >= 8)
+            {
+                var s3a = all.Where(r => r.Callsign.StartsWith(op, StringComparison.OrdinalIgnoreCase) && Math.Abs(Geo2.Diff(r.Exit, b)) <= 45).ToList();
+                if (s3a.Count >= 8)
+                {
+                    var rwys = s3.Concat(s3a).Select(r => r.Rwy).Distinct().ToList();
+                    if (rwys.Any(rw => Math.Abs(s3a.Count(r => r.Rwy == rw) / (double)s3a.Count - s3.Count(r => r.Rwy == rw) / (double)s3.Count) >= 0.25))
+                        return (s3a, $"real {op} departures that way ({s3a.Count}; its runways differ from everyone's {s3.Count})");
+                }
+            }
             if (s3.Count >= 8) return (s3, $"real departures that way ({s3.Count})");
         }
         return null;
@@ -6518,7 +6531,7 @@ public sealed partial class TrafficWorld
     /// from the west land the western runway, SNFLD and MUNGI from the east the eastern one). Only a much longer
     /// queue on that side moves an arrival to the other runway — the exception, not the rule.
     /// </summary>
-    public (RunwayEnd? rwy, (Procedure p, Transition? t)? star) PlanArrival(string? origin, string? type = null)
+    public (RunwayEnd? rwy, (Procedure p, Transition? t)? star) PlanArrival(string? origin, string? type = null, string? callsign = null)
     {
         var jet = type is null || Perf.For(type).Family != "turboprop";
         if (ArrRwy is null) SelectRunways(true);
@@ -6554,7 +6567,7 @@ public sealed partial class TrafficWorld
         // shortest for its real share — when 8 or more real arrivals from about this direction landed on them.
         var fromBrg = star is { } st0 && EntryFix(st0.p, st0.t) is { } ef ? (double?)Apt.Map.ToXY(ef.Lat, ef.Lon).Bearing : BearingTo(origin);
         // By the STAR it flies first (real arrivals on that STAR), else by direction.
-        if (serving.Count > 1 && RealWeights(serving.Select(i => list[i]).ToList(), star?.p.Name, fromBrg) is { } rwW)
+        if (serving.Count > 1 && RealWeights(serving.Select(i => list[i]).ToList(), star?.p.Name, fromBrg, callsign) is { } rwW)
         {
             var w = serving.ToDictionary(i => i, i => rwW.GetValueOrDefault(list[i]));
             var tw = w.Values.Sum();
@@ -6814,7 +6827,7 @@ public sealed partial class TrafficWorld
         (V2 pos, double altFt, double cruiseFt)? entry = null, List<V2>? via = null)
     {
         if (ArrRwy is null) SelectRunways(true);
-        var plan = planned ?? (leg is not null ? PlanArrival(leg.Dep, leg.Type) : (ArrRwy, null));
+        var plan = planned ?? (leg is not null ? PlanArrival(leg.Dep, leg.Type, leg.Callsign) : (ArrRwy, null));
         var rwy = plan.Item1;
         if (rwy is null) return null;
         AircraftIdentity id;
@@ -9737,7 +9750,7 @@ public sealed partial class TrafficWorld
     {
         var star = f.StarPick;
         double? brg = star is { } st0 && EntryFix(st0.p, st0.t) is { } ef ? Apt.Map.ToXY(ef.Lat, ef.Lon).Bearing : BearingTo(f.Other);
-        return RealWeights(rws, star?.p.Name, brg)?.ToDictionary(kv => kv.Key.Runway, kv => kv.Value);
+        return RealWeights(rws, star?.p.Name, brg, f.Callsign)?.ToDictionary(kv => kv.Key.Runway, kv => kv.Value);
     }
 
     /// <summary>
@@ -9747,7 +9760,20 @@ public sealed partial class TrafficWorld
     /// the STAR's legs, the STAR it followed longest), weighted by its runway's full count over the samples kept (the
     /// samples are capped per runway). With fewer than 8 on the given runways from that STAR, by direction as before.
     /// </summary>
-    private Dictionary<RunwayEnd, double>? RealWeights(IReadOnlyList<RunwayEnd> rws, string? star, double? fromBearing)
+    private Dictionary<RunwayEnd, double>? RealWeights(IReadOnlyList<RunwayEnd> rws, string? star, double? fromBearing, string? callsign = null)
+    {
+        var w = RealWeightsCore(rws, star, fromBearing);
+        if (w is null || callsign is null || AirlineShare("arrival", callsign, rws) is not { } aw) return w;
+        // The airline's own runways where they clearly differ (agreed 26 Dec, KLAX: Southwest 79% and Delta 61% to the
+        // north side, United 73% and American 84% to the south — the side their terminals are on): its share times the
+        // STAR's (or direction's), so a STAR that all but always goes to one runway still does.
+        var tw = w.Values.Sum();
+        var res = rws.ToDictionary(r => r, r => w.GetValueOrDefault(r) / tw * aw.GetValueOrDefault(r.Ident));
+        var ts = res.Values.Sum();
+        return ts > 0 ? res.ToDictionary(kv => kv.Key, kv => kv.Value / ts * tw) : w;
+    }
+
+    private Dictionary<RunwayEnd, double>? RealWeightsCore(IReadOnlyList<RunwayEnd> rws, string? star, double? fromBearing)
     {
         if (Learned is not { } lp || rws.Count == 0) return null;
         if (star is not null && StarRunways(lp).TryGetValue(star, out var byRw))
@@ -9761,6 +9787,40 @@ public sealed partial class TrafficWorld
             ? fbs[bin] + 0.5 * fbs[(bin + 11) % 12] + 0.5 * fbs[(bin + 1) % 12] : 0);
         return w.Values.Sum() >= 8 ? w : null;
     }
+
+    /// <summary>
+    /// An airline's real runway split among these runways (learned tracks with its callsign: the first three letters),
+    /// when it clearly differs from every airline's together there — 20 or more of its flights, and a runway's share 25
+    /// points or more apart; null otherwise (most airports: the STAR decides, user 26 Dec).
+    /// </summary>
+    internal Dictionary<string, double>? AirlineShare(string kind, string callsign, IReadOnlyList<RunwayEnd> rws)
+    {
+        if (Learned is not { Samples.Count: > 0 } lp || callsign.Length < 4 || !char.IsLetter(callsign[2])) return null;
+        var op = callsign[..3].ToUpperInvariant();
+        var key = $"{kind}|{op}|{string.Join(",", rws.Select(r => r.Ident).OrderBy(x => x))}";
+        lock (_airlineShare)
+        {
+            if (!ReferenceEquals(_airlineShareFor, lp)) { _airlineShare.Clear(); _airlineShareFor = lp; }
+            if (_airlineShare.TryGetValue(key, out var hit)) return hit;
+            var ids = rws.Select(r => r.Ident).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var mine = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var everyone = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            foreach (var smp in lp.Samples)
+            {
+                if (smp.Kind != kind || !ids.Contains(smp.Runway) || smp.Cs is not { Length: >= 4 } cs) continue;
+                everyone[smp.Runway] = everyone.GetValueOrDefault(smp.Runway) + 1;
+                if (cs.StartsWith(op, StringComparison.OrdinalIgnoreCase)) mine[smp.Runway] = mine.GetValueOrDefault(smp.Runway) + 1;
+            }
+            Dictionary<string, double>? res = null;
+            double nm = mine.Values.Sum(), ne = everyone.Values.Sum();
+            if (nm >= 20 && ne >= 40 && ids.Any(i => Math.Abs(mine.GetValueOrDefault(i) / nm - everyone.GetValueOrDefault(i) / ne) >= 0.25))
+                res = ids.ToDictionary(i => i, i => (mine.GetValueOrDefault(i) + 0.5) / (nm + 0.5 * ids.Count), StringComparer.OrdinalIgnoreCase);
+            _airlineShare[key] = res;
+            return res;
+        }
+    }
+    private readonly Dictionary<string, Dictionary<string, double>?> _airlineShare = new();
+    private object? _airlineShareFor;
 
     /// <summary>
     /// Real departures per runway heading about this way (their last seen point within 30° of the bearing, from the
@@ -10878,7 +10938,7 @@ public sealed partial class TrafficWorld
             { f.ReplanFree = true; f.Planned = false; replan++; }
             if (f.Kind == "arrival" && !f.OnGround && f.Phase == "arriving" && !ArrRwys.Contains(f.Rwy) && (f.ThrS - f.S) / Geo2.MPerNm > 25 && !f.InSeq && f.Path is not null)
             {
-                var plan = PlanArrival(f.Other, f.Type);
+                var plan = PlanArrival(f.Other, f.Type, f.Callsign);
                 if (plan.Item1 is null) continue;
                 f.Rwy = plan.Item1; f.StarPick = plan.Item2;
                 f.Frozen = false; f.SlowDv = 0;

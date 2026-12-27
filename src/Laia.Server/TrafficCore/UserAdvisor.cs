@@ -686,7 +686,7 @@ public sealed partial class TrafficWorld
         if (star is not null && Rules?.ForStar(star.Name, LocalMinuteNow) is { } rule && serving.Where(r => rule.Runways.Contains(r.Ident)).ToList() is { Count: > 0 } ruled) serving = ruled;
         if (serving.Count == 1) return serving[0];
         double? brg = star is not null && EntryFix(star, null) is { } ef ? Apt.Map.ToXY(ef.Lat, ef.Lon).Bearing : u.Bearing;
-        if (RealWeights(serving, star?.Name, brg) is { } w && w.Values.Sum() > 0)
+        if (RealWeights(serving, star?.Name, brg, UserCallsign.Length >= 4 ? UserCallsign : null) is { } w && w.Values.Sum() > 0)
             return serving.OrderByDescending(r => w.GetValueOrDefault(r)).ThenBy(r => UserTrackNm(r, u)).First();
         return serving.OrderBy(r => UserTrackNm(r, u)).First();
     }

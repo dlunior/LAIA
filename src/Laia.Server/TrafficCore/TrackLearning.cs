@@ -6,7 +6,7 @@ namespace Laia.Server.TrafficCore;
 /// <summary>One aircraft's recorded positions (from adsb.lol history): seconds, position, altitude (null on the ground), track.</summary>
 /// <summary>A point of a real track: time, position, altitude as the aircraft's ADS-B reports it (pressure altitude, on
 /// the standard 29.92), track, and — where it reports one — its GPS height (above the WGS84 ellipsoid).</summary>
-public sealed record TrackPoint(double T, double Lat, double Lon, double? AltFt, double Track, double? GeomFt = null);
+public sealed record TrackPoint(double T, double Lat, double Lon, double? AltFt, double Track, double? GeomFt = null, string? Cs = null);
 
 /// <summary>
 /// What an airport's real traffic does, learned from real tracks (M6): per landing runway, where vectored arrivals
@@ -154,6 +154,9 @@ public sealed class AirportProfile
         /// <summary>The aircraft's ICAO type, from the collector's record of the flight that landed or took off then (13 Dec:
         /// "different aircraft have different landing speeds"); "" when it couldn't be told.</summary>
         public string Type { get; set; } = "";
+        /// <summary>The flight's callsign (user, 26 Dec: runway choice by airline where it clearly differs — LAX's
+        /// terminals): from the trace itself, else matched from the collector's flight records; null when unknown.</summary>
+        public string? Cs { get; set; }
     }
 
     /// <summary>
@@ -163,15 +166,15 @@ public sealed class AirportProfile
     /// </summary>
     public static int TagTypes(AirportProfile prof, string icao, IEnumerable<TraceLegs.Leg> legs)
     {
-        var arr = legs.Where(l => l.Arr.Equals(icao, StringComparison.OrdinalIgnoreCase) && !double.IsNaN(l.ArrT) && l.Type.Length > 0).Select(l => (t: l.ArrT, l.Type)).OrderBy(x => x.t).ToList();
-        var dep = legs.Where(l => l.Dep.Equals(icao, StringComparison.OrdinalIgnoreCase) && !double.IsNaN(l.DepT) && l.Type.Length > 0).Select(l => (t: l.DepT, l.Type)).OrderBy(x => x.t).ToList();
+        var arr = legs.Where(l => l.Arr.Equals(icao, StringComparison.OrdinalIgnoreCase) && !double.IsNaN(l.ArrT) && l.Type.Length > 0).Select(l => (t: l.ArrT, l.Type, l.Callsign)).OrderBy(x => x.t).ToList();
+        var dep = legs.Where(l => l.Dep.Equals(icao, StringComparison.OrdinalIgnoreCase) && !double.IsNaN(l.DepT) && l.Type.Length > 0).Select(l => (t: l.DepT, l.Type, l.Callsign)).OrderBy(x => x.t).ToList();
         var n = 0;
         foreach (var smp in prof.Samples)
         {
             var list = smp.Kind == "arrival" ? arr : dep;
             if (list.Count == 0 || smp.T <= 0) continue;
             var near = list.Where(x => Math.Abs(x.t - smp.T) < 90).ToList();
-            if (near.Count == 1) { smp.Type = near[0].Type; n++; }
+            if (near.Count == 1) { smp.Type = near[0].Type; smp.Cs ??= near[0].Callsign; n++; }
         }
         return n;
     }
@@ -588,7 +591,12 @@ public static class TrackLearner
                 var secs = kind == "arrival" ? tr[Math.Min(to, tr.Count - 1)].T - tr[q].T : tr[q].T - tr[Math.Max(0, from)].T;
                 pts.Add(new[] { Math.Round(tr[q].Lat, 5), Math.Round(tr[q].Lon, 5), Math.Round(tr[q].AltFt ?? elevFt), Math.Round(secs) });
             }
-            samples.Add(new AirportProfile.SampleTrack { Kind = kind, Runway = rw, Points = pts,
+            // The callsign from the trace itself, near the landing or take-off (the point there, else the nearest with one).
+            var atI = kind == "arrival" ? Math.Min(to, tr.Count - 1) : Math.Max(0, from);
+            string? cs = null;
+            for (var k = 0; k < 400 && cs is null; k++)
+                cs = (atI - k >= 0 ? tr[atI - k].Cs : null) ?? (atI + k < tr.Count ? tr[atI + k].Cs : null);
+            samples.Add(new AirportProfile.SampleTrack { Kind = kind, Runway = rw, Points = pts, Cs = cs,
                 T = kind == "arrival" ? tr[Math.Min(to, tr.Count - 1)].T : tr[Math.Max(0, from)].T });
         }
     }
@@ -757,9 +765,13 @@ public static class AdsbTrace
         var t0 = root.TryGetProperty("timestamp", out var ts) && ts.ValueKind == JsonValueKind.Number ? ts.GetDouble() : 0;
         var res = new List<TrackPoint>(trace.GetArrayLength());
         double lastTrack = 0;
+        string? flightCs = null;
         foreach (var p in trace.EnumerateArray())
         {
             if (p.ValueKind != JsonValueKind.Array || p.GetArrayLength() < 6) continue;
+            // The callsign as it's broadcast (readsb trace: index 8's "flight"), carried on until it changes.
+            if (p.GetArrayLength() > 8 && p[8].ValueKind == JsonValueKind.Object && p[8].TryGetProperty("flight", out var fcs) && fcs.ValueKind == JsonValueKind.String
+                && (fcs.GetString() ?? "").Trim().ToUpperInvariant() is { Length: >= 4 } fc) flightCs = fc;
             var dt = p[0].GetDouble(); var lat = p[1].GetDouble(); var lon = p[2].GetDouble();
             double? alt = p[3].ValueKind == JsonValueKind.Number ? p[3].GetDouble() : p[3].ValueKind == JsonValueKind.String ? null : null;
             if (p[3].ValueKind == JsonValueKind.Null) continue;   // no altitude: unusable
@@ -768,7 +780,7 @@ public static class AdsbTrace
             // The GPS height (readsb trace index 10, feet above the WGS84 ellipsoid), where it's reported (user, 10 Dec:
             // the pressure altitude alone put real traffic level at 4,000 ft on O'Hare's downwind at about 3,850).
             double? geom = p.GetArrayLength() > 10 && p[10].ValueKind == JsonValueKind.Number ? p[10].GetDouble() : null;
-            res.Add(new TrackPoint(t0 + dt, lat, lon, alt, trk, geom));
+            res.Add(new TrackPoint(t0 + dt, lat, lon, alt, trk, geom, flightCs));
         }
         return res;
     }

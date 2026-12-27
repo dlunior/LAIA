@@ -222,6 +222,50 @@ public sealed class RealTimetableService(SettingsStore settings, NetworkStore ne
         }
         var res = RealTimetable.Build(all, source.HasLivery, byReg, route, c => world.Find(c) is { } p ? (p.lat, p.lon) : null, BrandFor);
         var good = RealTimetable.GoodAirports(res, c => aigWeekly.GetValueOrDefault(c));
+        // Hour by hour against what ADS-B saw (agreed 26 Dec, KLAX: about 21 arrivals an hour planned late afternoon
+        // against about 37 real): at each airport using the real timetable, an hour (UTC) with under 80% of the landings
+        // or take-offs ADS-B saw there on an average day is topped up with AIG's flights at that airport and hour.
+        var realCs = res.Legs.Select(l => l.Callsign).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var fillAt = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var checkLines = new List<string>();
+        var fill = new List<ScheduleLeg>();
+        var aigByArr = aig.GroupBy(l => l.Arr, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+        var aigByDep = aig.GroupBy(l => l.Dep, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+        var busiest = res.WeeklyAt.Where(kv => good.Contains(kv.Key)).OrderByDescending(kv => kv.Value).Take(15).Select(kv => kv.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var apt in good)
+        {
+            var parts = new List<string>();
+            foreach (var (seenD, keptD, pool, arrSide) in new[] { (res.SeenArr, res.KeptArr, aigByArr, true), (res.SeenDep, res.KeptDep, aigByDep, false) })
+            {
+                if (!seenD.TryGetValue(apt, out var seenH)) continue;
+                var keptH = keptD.GetValueOrDefault(apt) ?? new int[24];
+                var shortHours = new List<string>();
+                for (var h = 0; h < 24; h++)
+                {
+                    var realWeek = seenH[h] * 7.0 / res.Days;
+                    var need = (int)Math.Round(0.8 * realWeek - keptH[h]);
+                    if (realWeek < 7 || need < 1) continue;
+                    var got = 0;
+                    if (pool.TryGetValue(apt, out var cands))
+                        foreach (var l in cands.Where(l => ((arrSide ? l.ArrMin : l.DepMin) % 1440) / 60 == h && !realCs.Contains(l.Callsign)).OrderBy(l => (arrSide ? l.ArrMin : l.DepMin)))
+                        {
+                            if (got >= need) break;
+                            fill.Add(new ScheduleLeg { Airline = l.Airline, Operator = l.Operator, Title = l.Title, Type = l.Type, Reg = l.Reg, Flight = l.Flight, Dep = l.Dep, Arr = l.Arr, DepMin = l.DepMin, ArrMin = l.ArrMin });
+                            realCs.Add(l.Callsign); got++;
+                        }
+                    fillAt[apt] = fillAt.GetValueOrDefault(apt) + got;
+                    shortHours.Add($"{h:00}Z {keptH[h] / 7.0:0.#}/{realWeek / 7:0.#} a day{(got > 0 ? $" +{got / 7.0:0.#} AIG" : "")}");
+                }
+                if (shortHours.Count > 0) parts.Add($"{(arrSide ? "arrivals" : "departures")} short at {string.Join(", ", shortHours)}");
+            }
+            if (busiest.Contains(apt))
+            {
+                var rp = res.RepairsAt.GetValueOrDefault(apt);
+                checkLines.Add($"{apt}: {res.WeeklyAt.GetValueOrDefault(apt)} a week kept ({rp.joined} joined from two halves, {rp.history} an end from other days, {rp.aig} from AIG's route, {fillAt.GetValueOrDefault(apt)} AIG added for thin hours)" +
+                    (parts.Count > 0 ? "; " + string.Join("; ", parts) : "; every hour at 80% or more of what ADS-B saw"));
+            }
+        }
+        res.Legs.AddRange(fill);
         var byAirport = new Dictionary<string, List<ScheduleLeg>>(StringComparer.OrdinalIgnoreCase);
         foreach (var l in res.Legs)
         {
@@ -234,5 +278,7 @@ public sealed class RealTimetableService(SettingsStore settings, NetworkStore ne
         log.LogInformation("{s}", Status);
         var top = byAirport.OrderByDescending(kv => kv.Value.Count).Take(10).Select(kv => $"{kv.Key} {kv.Value.Count} (AIG {aigWeekly.GetValueOrDefault(kv.Key)})");
         log.LogInformation("Real timetable, busiest airports it's used at (flights a week): {t}", string.Join(", ", top));
+        log.LogInformation("Real timetable against ADS-B, hour by hour (UTC; timetable/real flights a day): {n} AIG flights a week added for thin hours at {a} airports", fill.Count, fillAt.Count(kv => kv.Value > 0));
+        foreach (var line in checkLines) log.LogInformation("Real timetable check, {l}", line);
     }
 }

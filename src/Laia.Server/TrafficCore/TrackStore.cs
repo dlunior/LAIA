@@ -23,6 +23,7 @@ public static class TrackStore
     public static void Write(Utf8JsonWriter w, IReadOnlyList<TrackPoint> track)
     {
         w.WriteStartArray();
+        string? lastCs = null;
         foreach (var p in track)
         {
             w.WriteStartArray();
@@ -32,6 +33,8 @@ public static class TrackStore
             if (p.AltFt is { } a) w.WriteNumberValue(Math.Round(a)); else w.WriteNullValue();
             w.WriteNumberValue(Math.Round(p.Track));
             if (p.GeomFt is { } g) w.WriteNumberValue(Math.Round(g)); else w.WriteNullValue();   // GPS height (10 Dec), null if none
+            // The callsign (26 Dec: runway choice by airline), written where it starts or changes only.
+            if (p.Cs is { } cs && cs != lastCs) { w.WriteStringValue(cs); lastCs = cs; }
             w.WriteEndArray();
         }
         w.WriteEndArray();
@@ -45,12 +48,14 @@ public static class TrackStore
         foreach (var tr in doc.RootElement.EnumerateArray())
         {
             var pts = new List<TrackPoint>(tr.GetArrayLength());
+            string? cs = null;
             foreach (var p in tr.EnumerateArray())
             {
                 if (p.GetArrayLength() < 5) continue;
                 double? alt = p[3].ValueKind == JsonValueKind.Number ? p[3].GetDouble() : null;
                 double? geom = p.GetArrayLength() >= 6 && p[5].ValueKind == JsonValueKind.Number ? p[5].GetDouble() : null;
-                pts.Add(new TrackPoint(p[0].GetDouble(), p[1].GetDouble(), p[2].GetDouble(), alt, p[4].GetDouble(), geom));
+                if (p.GetArrayLength() >= 7 && p[6].ValueKind == JsonValueKind.String) cs = p[6].GetString();
+                pts.Add(new TrackPoint(p[0].GetDouble(), p[1].GetDouble(), p[2].GetDouble(), alt, p[4].GetDouble(), geom, cs));
             }
             if (pts.Count >= 5) res.Add(pts);
         }
@@ -85,12 +90,14 @@ public static class TrackStore
             var to = d.TryGetProperty("to", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() ?? "" : "";
             if (!d.TryGetProperty("p", out var p) || p.ValueKind != JsonValueKind.Array) continue;
             var pts = new List<TrackPoint>();
+            string? cs = null;
             foreach (var q in p.EnumerateArray())
             {
                 if (q.GetArrayLength() < 5) continue;
                 double? alt = q[3].ValueKind == JsonValueKind.Number ? q[3].GetDouble() : null;
                 double? geom = q.GetArrayLength() >= 6 && q[5].ValueKind == JsonValueKind.Number ? q[5].GetDouble() : null;
-                pts.Add(new TrackPoint(q[0].GetDouble(), q[1].GetDouble(), q[2].GetDouble(), alt, q[4].GetDouble(), geom));
+                if (q.GetArrayLength() >= 7 && q[6].ValueKind == JsonValueKind.String) cs = q[6].GetString();
+                pts.Add(new TrackPoint(q[0].GetDouble(), q[1].GetDouble(), q[2].GetDouble(), alt, q[4].GetDouble(), geom, cs));
             }
             if (pts.Count >= 5) res.Add((to, pts));
         }

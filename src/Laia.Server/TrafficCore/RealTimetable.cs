@@ -22,8 +22,15 @@ public static class RealTimetable
     {
         public List<ScheduleLeg> Legs = new();
         public Dictionary<string, int> WeeklyAt = new(StringComparer.OrdinalIgnoreCase);
-        public int Seen, NoEnd, NoLivery, Cargo, Kept, Merged;
-        public string Summary => $"{Kept:N0} flights a week from {Seen:N0} seen ({NoEnd:N0} with an end not seen, {NoLivery:N0} with no installed livery, {Cargo:N0} cargo left out; timetable: {Merged:N0} duplicate flights merged)";
+        public int Seen, NoEnd, NoLivery, Cargo, Kept, Merged, Joined, FromHistory, FromAig, Days = 1;
+        /// <summary>Landings and take-offs ADS-B saw at each airport, by UTC hour of the day (all days together), and
+        /// the timetable's arrivals/departures there by UTC hour (a week's).</summary>
+        public Dictionary<string, int[]> SeenArr = new(StringComparer.OrdinalIgnoreCase), SeenDep = new(StringComparer.OrdinalIgnoreCase),
+            KeptArr = new(StringComparer.OrdinalIgnoreCase), KeptDep = new(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Per airport: flights joined from two halves, ends from the callsign's other days, ends from AIG's route.</summary>
+        public Dictionary<string, (int joined, int history, int aig)> RepairsAt = new(StringComparer.OrdinalIgnoreCase);
+        public string Summary => $"{Kept:N0} flights a week from {Seen:N0} seen ({NoEnd:N0} with an end not seen, {NoLivery:N0} with no installed livery, {Cargo:N0} cargo left out; " +
+            $"{Joined:N0} joined from two halves, {FromHistory:N0} with an end from the same flight's other days, {FromAig:N0} from AIG's route; timetable: {Merged:N0} duplicate flights merged)";
     }
 
     /// <summary>Minutes from Monday 00:00 UTC (the AIG week).</summary>
@@ -47,9 +54,64 @@ public static class RealTimetable
         Func<string, (double lat, double lon)?> locate, Func<string, string, string, string, string?>? brandFor = null)
     {
         var res = new Result();
+        var dayList = days.ToList();
+        res.Days = Math.Max(1, dayList.Count);
+        var raw = dayList.SelectMany(d => d).Where(l => !double.IsNaN(l.DepT) || !double.IsNaN(l.ArrT)).ToList();
+        void Rep(string apt, int j, int h, int a) { var c = res.RepairsAt.GetValueOrDefault(apt); res.RepairsAt[apt] = (c.joined + j, c.history + h, c.aig + a); }
+        // Flights seen in two halves joined into one (agreed 26 Dec, KLAX: 78% of the late-afternoon arrivals had no
+        // origin — often the receivers lost the aircraft on the way, so it was a take-off from X "landing not seen" and
+        // later a landing at LAX "take-off not seen", e.g. UAL1228 from Lihue): the same callsign, a take-off half then a
+        // landing half, with a flight time that fits the distance.
+        var joinedOut = new HashSet<TraceLegs.Leg>(ReferenceEqualityComparer.Instance);
+        var joinedLegs = new List<TraceLegs.Leg>();
+        foreach (var g in raw.GroupBy(l => l.Callsign))
+        {
+            var list = g.OrderBy(l => double.IsNaN(l.DepT) ? l.ArrT : l.DepT).ToList();
+            for (var i = 0; i < list.Count; i++)
+            {
+                var a = list[i];
+                if (a.Dep.Length == 0 || a.Arr.Length > 0 || double.IsNaN(a.DepT) || joinedOut.Contains(a)) continue;
+                for (var j = i + 1; j < list.Count; j++)
+                {
+                    var b = list[j];
+                    if (joinedOut.Contains(b)) continue;
+                    if (!double.IsNaN(b.DepT) && b.DepT > a.DepT + 60) { if (b.Dep.Length > 0) break; }
+                    if (b.Dep.Length > 0 || b.Arr.Length == 0 || double.IsNaN(b.ArrT) || b.Arr == a.Dep) continue;
+                    var dt = b.ArrT - a.DepT;
+                    if (dt <= 0 || dt > 18 * 3600) break;
+                    if (a.Reg.Length > 0 && b.Reg.Length > 0 && !a.Reg.Equals(b.Reg, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (locate(a.Dep) is { } pa && locate(b.Arr) is { } pb)
+                    {
+                        var block = (Geo2.DistanceNm(pa.lat, pa.lon, pb.lat, pb.lon) / 440 + 0.35) * 3600;
+                        if (dt < block * 0.6 || dt > block * 1.8 + 1800) continue;
+                    }
+                    joinedOut.Add(a); joinedOut.Add(b);
+                    joinedLegs.Add(new TraceLegs.Leg(a.Callsign, a.Type.Length > 0 ? a.Type : b.Type, a.Reg.Length > 0 ? a.Reg : b.Reg, a.Dep, b.Arr, a.DepT, b.ArrT));
+                    res.Joined++; Rep(b.Arr, 1, 0, 0); Rep(a.Dep, 1, 0, 0);
+                    break;
+                }
+            }
+        }
+        raw = raw.Where(l => !joinedOut.Contains(l)).Concat(joinedLegs).ToList();
+        // The same flight's ends on its other days (flight numbers repeat): the most common origin it had into this
+        // airport, the most common destination out of that one.
+        var fromTo = new Dictionary<(string cs, string arr), Dictionary<string, int>>();
+        var toFrom = new Dictionary<(string cs, string dep), Dictionary<string, int>>();
+        foreach (var l in raw.Where(l => l.Dep.Length > 0 && l.Arr.Length > 0 && l.Dep != l.Arr))
+        {
+            if (!fromTo.TryGetValue((l.Callsign, l.Arr), out var d1)) fromTo[(l.Callsign, l.Arr)] = d1 = new(StringComparer.OrdinalIgnoreCase);
+            d1[l.Dep] = d1.GetValueOrDefault(l.Dep) + 1;
+            if (!toFrom.TryGetValue((l.Callsign, l.Dep), out var d2)) toFrom[(l.Callsign, l.Dep)] = d2 = new(StringComparer.OrdinalIgnoreCase);
+            d2[l.Arr] = d2.GetValueOrDefault(l.Arr) + 1;
+        }
+        // What ADS-B saw happen at each airport, by UTC hour (for the hour-by-hour check against the timetable).
+        foreach (var l in raw)
+        {
+            if (l.Arr.Length > 0 && !double.IsNaN(l.ArrT)) (res.SeenArr.TryGetValue(l.Arr, out var h) ? h : res.SeenArr[l.Arr] = new int[24])[DateTimeOffset.FromUnixTimeSeconds((long)l.ArrT).UtcDateTime.Hour]++;
+            if (l.Dep.Length > 0 && !double.IsNaN(l.DepT)) (res.SeenDep.TryGetValue(l.Dep, out var h2) ? h2 : res.SeenDep[l.Dep] = new int[24])[DateTimeOffset.FromUnixTimeSeconds((long)l.DepT).UtcDateTime.Hour]++;
+        }
         // Most recent first, so the first one kept for a weekday is the newest.
-        var all = days.SelectMany(d => d).Where(l => !double.IsNaN(l.DepT) || !double.IsNaN(l.ArrT))
-            .OrderByDescending(l => double.IsNaN(l.DepT) ? l.ArrT : l.DepT).ToList();
+        var all = raw.OrderByDescending(l => double.IsNaN(l.DepT) ? l.ArrT : l.DepT).ToList();
         var seen = new HashSet<(string cs, int dow)>();
         var keptMin = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
         foreach (var l in all)
@@ -60,10 +122,12 @@ public static class RealTimetable
             if (op.Length != 3 || flight.Length == 0) continue;
             if (TrafficWorld.IsCargo(op)) { res.Cargo++; continue; }
             string dep = l.Dep, arr = l.Arr;
+            if (dep.Length == 0 && arr.Length > 0 && fromTo.TryGetValue((l.Callsign, arr), out var hf)) { dep = hf.MaxBy(kv => kv.Value).Key; res.FromHistory++; Rep(arr, 0, 1, 0); }
+            else if (arr.Length == 0 && dep.Length > 0 && toFrom.TryGetValue((l.Callsign, dep), out var ht)) { arr = ht.MaxBy(kv => kv.Value).Key; res.FromHistory++; Rep(dep, 0, 1, 0); }
             if ((dep.Length == 0 || arr.Length == 0) && routeByCallsign.TryGetValue(l.Callsign, out var rt))
             {
-                if (dep.Length == 0 && rt.arr.Equals(arr, StringComparison.OrdinalIgnoreCase)) dep = rt.dep;
-                if (arr.Length == 0 && rt.dep.Equals(dep, StringComparison.OrdinalIgnoreCase)) arr = rt.arr;
+                if (dep.Length == 0 && rt.arr.Equals(arr, StringComparison.OrdinalIgnoreCase)) { dep = rt.dep; res.FromAig++; Rep(arr, 0, 0, 1); }
+                if (arr.Length == 0 && rt.dep.Equals(dep, StringComparison.OrdinalIgnoreCase)) { arr = rt.arr; res.FromAig++; Rep(dep, 0, 0, 1); }
             }
             if (dep.Length == 0 || arr.Length == 0 || dep == arr) { res.NoEnd++; continue; }
             double depT = l.DepT, arrT = l.ArrT;
@@ -100,6 +164,8 @@ public static class RealTimetable
             km.Add(depMin);
             res.WeeklyAt[dep] = res.WeeklyAt.GetValueOrDefault(dep) + 1;
             res.WeeklyAt[arr] = res.WeeklyAt.GetValueOrDefault(arr) + 1;
+            (res.KeptArr.TryGetValue(arr, out var ka) ? ka : res.KeptArr[arr] = new int[24])[DateTimeOffset.FromUnixTimeSeconds((long)arrT).UtcDateTime.Hour]++;
+            (res.KeptDep.TryGetValue(dep, out var kd) ? kd : res.KeptDep[dep] = new int[24])[DateTimeOffset.FromUnixTimeSeconds((long)depT).UtcDateTime.Hour]++;
             res.Kept++;
         }
         return res;
