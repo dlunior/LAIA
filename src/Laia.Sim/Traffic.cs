@@ -57,6 +57,11 @@ internal sealed class AigCatalog
     /// <summary>The Community folder the models were found in (the AIG flight plans live there too).</summary>
     public string? Community { get; private set; }
     public static string Fallback => "Airbus A320 Neo Asobo";
+    /// <summary>What the last scan found (Release D: shown in LAIA Sim, "how do we make it simple?").</summary>
+    public static int LastAig { get; private set; }
+    public static int LastFsltl { get; private set; }
+    public static string? LastFolder { get; private set; }
+    public static bool Scanned { get; private set; }
 
     public static AigCatalog Scan(bool msfs2024)
     {
@@ -105,6 +110,9 @@ internal sealed class AigCatalog
             if (cat.Models.Count > aig) break;
         }
         if (cat.Models.Count > aig) Log.Write($"FSLTL catalog: {cat.Models.Count - aig} liveries found (used after AIG's)");
+        LastAig = aig; LastFsltl = cat.Models.Count - aig;
+        LastFolder = cat.Community ?? community.FirstOrDefault();
+        Scanned = true;
         return cat;
     }
 

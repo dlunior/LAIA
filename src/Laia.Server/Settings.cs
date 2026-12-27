@@ -14,8 +14,8 @@ namespace Laia.Server;
 public sealed class SettingsStore
 {
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("LAIA settings v1");
-    private static readonly string[] Secrets = { "airlabs_key", "aeroapi_key" };
-    private static readonly string[] Plain = { "simbrief_user", "schedule_source", "traffic_level", "track_source" };
+    private static readonly string[] Secrets = { "airlabs_key", "aeroapi_key", "reports_token" };
+    private static readonly string[] Plain = { "simbrief_user", "schedule_source", "traffic_level", "track_source", "motd", "reports_repo", "feedback_url" };
     private readonly object _gate = new();
     private readonly string _path = Path.Combine(Paths.DataDir, "settings.json");
     private JsonObject _data;
@@ -67,6 +67,9 @@ public sealed class SettingsStore
             schedule_source = ScheduleSource,
             airlabs = Key("airlabs_key"),
             aeroapi = Key("aeroapi_key"),
+            motd = Get("motd") ?? "",
+            reports_repo = Get("reports_repo") ?? "",
+            reports = Key("reports_token"),
             navigraph = new { available = false, signed_in = false, note = "Navigraph sign-in arrives once Navigraph approves LAIA." },
         };
     }

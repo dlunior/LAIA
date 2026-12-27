@@ -25,6 +25,14 @@ internal sealed class SimLink : IDisposable
     private DateTime _lastData = DateTime.MinValue;
 
     public Func<ServerInfo?>? Server { get; set; }
+    /// <summary>Release D: who this pilot is — their LAIA Sim's ID, their SimBrief username, VATSIM mode — sent with every update.</summary>
+    public Func<(string id, string simBrief, bool vatsim)>? Pilot { get; set; }
+    /// <summary>World's reason for putting this pilot in VATSIM mode itself (null when it hasn't).</summary>
+    public string? VatsimBecause { get; private set; }
+    public event Action<string?>? VatsimBecauseChanged;
+    /// <summary>No AIG or FSLTL models found in the Community folder (traffic would all be plain default aircraft).</summary>
+    public event Action? NoModels;
+    private static readonly string Version = typeof(SimLink).Assembly.GetName().Version?.ToString(3) ?? "";
     public event Action<string>? StatusChanged;
     /// <summary>The Smart traffic notices from the server, each time a reply arrives (on a background thread).</summary>
     public event Action<List<NoticeDto>>? NoticesChanged;
@@ -69,7 +77,11 @@ internal sealed class SimLink : IDisposable
                 await RegisterAsync(sc);
                 _sc = sc;
                 var is2024 = sc.SimulatorName.Contains("SunRise", StringComparison.OrdinalIgnoreCase);
-                _catalog ??= await Task.Run(() => AigCatalog.Scan(is2024));
+                if (_catalog is null)
+                {
+                    _catalog = await Task.Run(() => AigCatalog.Scan(is2024));
+                    if (_catalog.Models.Count == 0) NoModels?.Invoke();
+                }
                 _traffic = new TrafficRenderer(sc, _catalog);
                 await _traffic.InitAsync();
                 lock (_gate) { _state.Simulator = sc.SimulatorName.Contains("SunRise", StringComparison.OrdinalIgnoreCase) ? "MSFS 2024" : sc.SimulatorName.Contains("KittyHawk", StringComparison.OrdinalIgnoreCase) ? "MSFS 2020" : sc.SimulatorName; }
@@ -203,6 +215,8 @@ internal sealed class SimLink : IDisposable
             {
                 var server = Server?.Invoke();
                 var snap = Snapshot();
+                if (Pilot?.Invoke() is { } who) { snap.PilotId = who.id; snap.SimBriefUser = who.simBrief; snap.VatsimMode = who.vatsim; }
+                snap.SimVersion = Version;
                 if (server is not null && (snap.Connected || lastSentConnected))
                 {
                     using var resp = await _http.PostAsJsonAsync(server.BaseUrl + "/api/sim/state", snap, ct);
@@ -212,8 +226,14 @@ internal sealed class SimLink : IDisposable
                         var reply = await resp.Content.ReadFromJsonAsync<SimStateReply>(cancellationToken: ct);
                         if (reply is not null)
                         {
-                            tr.Update(reply.Traffic, reply.ServerTimeMs / 1000.0, reply.Motion ?? "laia");
-                            NoticesChanged?.Invoke(reply.Notices ?? new());
+                            if (reply.VatsimBecause != VatsimBecause) { VatsimBecause = reply.VatsimBecause; VatsimBecauseChanged?.Invoke(VatsimBecause); }
+                            // VATSIM mode (Release D): nothing from LAIA drawn, no notices — the pilot's own choice, or World's
+                            // until they refile with a callsign no other pilot is flying.
+                            var quiet = snap.VatsimMode || reply.VatsimBecause is not null;
+                            tr.Update(quiet ? new() : reply.Traffic, reply.ServerTimeMs / 1000.0, reply.Motion ?? "laia");
+                            NoticesChanged?.Invoke(reply.VatsimBecause is { } vb
+                                ? new() { new NoticeDto { Id = "vatsim-forced", Text = vb, Warning = true } }
+                                : snap.VatsimMode ? new() : reply.Notices ?? new());
                             _airports.Request(reply.NeedAirports, server.BaseUrl, snap.Simulator, ct);
                             if (reply.NeedCatalog && _catalog is { } cat) _ = SendCatalogAsync(server.BaseUrl, cat, ct);
                             if (_catalog is { } cat2) _schedules.Request(reply.NeedSchedules, server.BaseUrl, cat2, ct);

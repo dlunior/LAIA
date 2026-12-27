@@ -66,6 +66,19 @@
     <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button id="updAll" class="ghost" title="Updates the Hub(s) and the Learning PC to the newest LAIA release">Update all now</button><span class="muted" id="latest"></span></div>
     <div class="muted" id="updMsg" style="margin-top:8px;white-space:pre-line"></div>
   </section>
+  <section class="card wide" id="usersCard">
+    <h2>Pilots and the users' page</h2>
+    <div class="muted" id="pilotsLine">Who's flying: …</div>
+    <div style="margin-top:10px"><a href="/map" target="_blank">Open the users' page</a> · <a href="/map?admin=1" target="_blank">Open the map with the admin tools</a></div>
+    <div style="margin-top:12px"><label class="muted" for="motdBox">Message of the day (shown on the users' page; leave empty for none)</label><br>
+      <textarea id="motdBox" rows="2" maxlength="400" style="width:100%;margin-top:4px;background:var(--panel2,#18223a);color:inherit;border:1px solid #24314f;border-radius:8px;padding:6px;font:inherit"></textarea>
+      <button id="motdSave" class="ghost" style="margin-top:6px">Save message</button> <span class="muted" id="motdMsg"></span></div>
+    <div style="margin-top:14px"><div class="muted">Performance reports (a daily report and a weekly speed test, uploaded to a private GitHub repository for Claude's Monday review)</div>
+      <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input id="repRepo" placeholder="dlunior/laia-reports" style="background:#18223a;color:inherit;border:1px solid #24314f;border-radius:8px;padding:6px;min-width:220px">
+      <input id="repToken" type="password" placeholder="Access key (leave blank to keep)" style="background:#18223a;color:inherit;border:1px solid #24314f;border-radius:8px;padding:6px;min-width:260px">
+      <button id="repSave" class="ghost">Save</button></div>
+      <div class="muted" id="repMsg" style="margin-top:6px"></div></div>
+  </section>
   <section class="card" id="speechCard">
     <h2>Speech engine</h2>
     <div class="big"><span class="dot" id="sdot"></span><span id="stext">Checking…</span></div>
@@ -297,6 +310,22 @@ async function saveGates(){
 $("gDep").addEventListener("change", saveGates);
 $("gArr").addEventListener("change", saveGates);
 loadGates(); setInterval(loadGates, 30000);
+// Release D: who's flying, the message of the day, the reports repository.
+async function loadUsers(){
+  try{const ps=await (await fetch(W+"/api/pilots",{cache:"no-store"})).json();
+    $("pilotsLine").textContent=ps.length?"Who's flying: "+ps.map(p=>`${p.callsign} ${p.dep||"?"}-${p.arr||"?"}${p.vatsim?" (VATSIM mode)":""}`).join(" · "):"Who's flying: nobody right now";}catch{}
+}
+async function loadUserSettings(){
+  try{const st=await (await fetch(W+"/api/settings",{cache:"no-store"})).json();
+    if(document.activeElement!==$("motdBox"))$("motdBox").value=st.motd||"";
+    if(document.activeElement!==$("repRepo"))$("repRepo").value=st.reports_repo||"";
+    $("repMsg").textContent=st.reports&&st.reports.set?`Access key saved (${st.reports.hint}).`:"No access key saved yet — reports are only kept with the logs on the Hub.";}catch{}
+}
+async function putSettings(o){const r=await fetch(W+"/api/settings",{method:"PUT",headers:{"content-type":"application/json"},body:JSON.stringify(o)});return r.ok;}
+$("motdSave").onclick=async()=>{$("motdMsg").textContent=await putSettings({motd:$("motdBox").value})?"Saved.":"Not saved.";};
+$("repSave").onclick=async()=>{const o={reports_repo:$("repRepo").value.trim()};if($("repToken").value.trim())o.reports_token=$("repToken").value.trim();
+  $("repMsg").textContent=await putSettings(o)?"Saved.":"Not saved.";$("repToken").value="";setTimeout(loadUserSettings,500);};
+loadUsers();setInterval(loadUsers,5000);setTimeout(loadUserSettings,1500);
 $("speedBtn").addEventListener("click",async()=>{try{const r=await fetch(W+"/api/speedtest",{method:"POST"});$("speedMsg").textContent=(await r.json()).message;}catch{$("speedMsg").textContent="Failed";}});
 $("reload").addEventListener("click",async()=>{$("planStatus").textContent="Loading…";try{const r=await fetch(W+"/api/simbrief/reload",{method:"POST"});$("planStatus").textContent=(await r.json()).status;}catch(e){$("planStatus").textContent="Failed";}});
 poll();setInterval(poll,2000);

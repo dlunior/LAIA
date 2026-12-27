@@ -221,6 +221,11 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     {
         // The control page's test buttons work with traffic off too (a test departure or arrival is asked for by hand).
         var n = 0;
+        // The busiest airport that was running is kept (not flown) for the weekly speed test, which runs with nobody flying
+        // (Release D: "how can we schedule a performance check?").
+        if (Worlds().Where(x => x != _testWorld && x.Learned is not null && x.Schedule is { Legs.Count: > 0 }).OrderByDescending(x => x.Schedule!.Legs.Count).FirstOrDefault() is { } busiest
+            && (_speedSource is null || busiest.Schedule!.Legs.Count >= (_speedSource.Schedule?.Legs.Count ?? 0) || DateTime.UtcNow - _speedSourceAt > TimeSpan.FromDays(3)))
+        { _speedSource = busiest; _speedSourceAt = DateTime.UtcNow; }
         foreach (var w in Worlds().Where(x => x != _testWorld).ToList()) { foreach (var f in w.Flights) { if (!f.Done) n++; f.Done = true; } w.Automatic = false; }
         _world = null; _prep = null; _ahead = null; _aheadPrep = null;
         _neighbours.Clear(); _retiring.Clear(); _neighbourFor = null;
@@ -808,6 +813,12 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
 
     private volatile bool _speedRunning;
     public string SpeedTestStatus { get; private set; } = "";
+    public bool SpeedTestRunning => _speedRunning;
+    /// <summary>The busiest airport that ran most recently (kept when airports sleep), for the weekly speed test.</summary>
+    private TrafficWorld? _speedSource;
+    private DateTime _speedSourceAt;
+    /// <summary>The airport the weekly speed test would use with nobody flying.</summary>
+    public string? SpeedSourceIcao => _speedSource?.Apt.Icao;
 
     /// <summary>
     /// The speed test (user, 14 Dec: "if the NAS can't cut it, then we work on alternative solutions" — for the persistent
@@ -825,7 +836,8 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             var sim = state.Sim;
             var parked = sim is not { Connected: true } || (sim.OnGround && sim.GroundSpeed < 1);
             if (_active && !parked) return (false, "Run the speed test while parked at a gate or with traffic off — not during a flight.");
-            src = new[] { _world, _ahead }.Concat(_neighbours).FirstOrDefault(x => x is { Learned: not null, Schedule.Legs.Count: > 0 });
+            src = new[] { _world, _ahead }.Concat(_neighbours).FirstOrDefault(x => x is { Learned: not null, Schedule.Legs.Count: > 0 })
+                  ?? _speedSource;
             if (src is null) return (false, "Set up a busy airport first (park at a gate there with traffic on), then run the speed test.");
             _speedRunning = true;
         }
@@ -1224,15 +1236,41 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     private int _farRounds;
     private readonly List<string> _farSlowWhy = new();
 
+    /// <summary>
+    /// Release D: the other pilots flying (not the one the airports are built around), set at start: the whole sky keeps
+    /// clear of them as of the pilot (agreed 27 Dec — pilots in VATSIM mode too: "LAIA still keeps its AI clear of them").
+    /// </summary>
+    public static Func<List<(string name, double lat, double lon, double hdg, double gs, double altFt, double vs, bool onGround)>>? OtherPilots { get; set; }
+    /// <summary>Release D: every pilot for the map's gold markers and "Who's flying".</summary>
+    public static Func<List<object>>? PilotsForMap { get; set; }
+    /// <summary>Release D: the message of the day for the users' page (set on the admin page).</summary>
+    public static Func<string?>? Motd { get; set; }
+    /// <summary>Airports awake now (not the test airport), and whole-sky flights — for the performance report.</summary>
+    public int AirportsAwake { get; private set; }
+    public int SkyFlights => _farCount;
+
+    private List<EnRouteSeparation.Obstacle> PilotObstacles(double lat, double lon, double withinNm)
+    {
+        var res = new List<EnRouteSeparation.Obstacle>();
+        if (OtherPilots?.Invoke() is not { Count: > 0 } ps) return res;
+        foreach (var p in ps)
+            if (!p.onGround && Geo2.DistanceNm(lat, lon, p.lat, p.lon) <= withinNm)
+                res.Add(new(p.name + " (a pilot)", p.lat, p.lon, p.hdg, p.gs, p.altFt, p.vs, 5));
+        return res;
+    }
+
     /// <summary>The whole sky's regions, worked through a few at a time (about <paramref name="budgetMs"/> each update).</summary>
     private void StepFarSky(double budgetMs)
     {
+        var pilotsNow = OtherPilots?.Invoke() is { Count: > 0 } pn ? pn.Where(p => !p.onGround).ToList() : null;
         var sw = System.Diagnostics.Stopwatch.StartNew();
         while (_farQueue.Count > 0 && sw.Elapsed.TotalMilliseconds < budgetMs)
         {
             var (lat, lon, legs) = _farQueue.Dequeue();
             var t0 = sw.Elapsed.TotalMilliseconds;
-            _sepFar.Update(NetClock, lat, lon, legs, Array.Empty<EnRouteSeparation.Obstacle>(), prune: false);
+            var near = pilotsNow is null ? (IReadOnlyList<EnRouteSeparation.Obstacle>)Array.Empty<EnRouteSeparation.Obstacle>()
+                : pilotsNow.Where(p => Geo2.DistanceNm(lat, lon, p.lat, p.lon) < 250).Select(p => new EnRouteSeparation.Obstacle(p.name + " (a pilot)", p.lat, p.lon, p.hdg, p.gs, p.altFt, p.vs, 5)).ToList();
+            _sepFar.Update(NetClock, lat, lon, legs, near, prune: false);
             var one = sw.Elapsed.TotalMilliseconds - t0;
             if (one > 5) { var lt = _sepFar.LastTiming; _farSlowWhy.Add($"the region at {lat:0.0},{lon:0.0} with {legs.Count} flights {one:0} ms (projecting {lt.projMs:0}, pairs {lt.pairsMs:0}, solving {lt.solveMs:0})"); }
             _farTiles++;
@@ -1261,6 +1299,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     private void SeparateEnRoute(AircraftState sim, List<Laia.Server.TrafficCore.NetLeg> legs)
     {
         var obs = new List<EnRouteSeparation.Obstacle>();
+        foreach (var o in PilotObstacles(sim.Lat, sim.Lon, DrawRadiusNm + 60)) obs.Add(o);
         if (!sim.OnGround && !UserIgnored)
             obs.Add(new((UserCallsignOf(sim) is { Length: > 0 } cs ? cs : "your aircraft") + " (you)", sim.Lat, sim.Lon, sim.HeadingTrue, sim.GroundSpeed, UserLevelFt(sim), sim.VerticalSpeed, 6));
         foreach (var w in Worlds())
@@ -1680,6 +1719,9 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 flights,
                 net = withSky ? NetFlightsCached(w, live ? sim!.Lat : (double?)null, live ? sim!.Lon : null) : null,
                 netStatus = network.Status,
+                pilots = PilotsForMap?.Invoke(),
+                motd = Motd?.Invoke() is { Length: > 0 } motd ? motd : null,
+                version = state.Version,
             };
         }
     }
@@ -2563,6 +2605,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     tickSw.Restart();
                     partSw.Restart();
                     if (live && now - lastWorldCheck > 5) { UpdateWorld(sim!); lastWorldCheck = now; Part("airport check"); }
+                    AirportsAwake = Worlds().Count(x => x != _testWorld && x.Automatic);
                     if (now - _othersAt > 1) { _othersAt = now; ShareTraffic(); Part("sharing between airports"); }
                     if (live) UpdateFlCorrection(sim!);
                     if (live) { try { UpdatePause(sim!); } catch (Exception ex) { log.LogInformation("Pause check failed: {msg}", ex.Message); } }

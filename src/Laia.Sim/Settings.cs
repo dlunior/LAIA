@@ -44,6 +44,13 @@ public sealed class SimSettings
     /// <summary>Smart traffic notices window (M8), and whether new warnings are spoken.</summary>
     public bool ShowNotices { get; set; } = true;
     public bool SpeakNotices { get; set; }
+    /// <summary>Release D: this LAIA Sim's own ID (made once and kept), so LAIA World tells pilots apart.</summary>
+    public string PilotId { get; set; } = "";
+    /// <summary>Release D: this pilot's SimBrief username or Pilot ID — their own, kept on this PC (it used to be LAIA
+    /// World's one setting for everyone).</summary>
+    public string? SimBriefUser { get; set; }
+    /// <summary>Release D: VATSIM mode — LAIA draws no traffic in this sim and shows no notices.</summary>
+    public bool VatsimMode { get; set; }
 
     private static string PathOnDisk => System.IO.Path.Combine(Log.Dir, "sim-settings.json");
     private static readonly JsonSerializerOptions Opts = new() { WriteIndented = true };
@@ -53,10 +60,16 @@ public sealed class SimSettings
         try
         {
             if (File.Exists(PathOnDisk))
-                return JsonSerializer.Deserialize<SimSettings>(File.ReadAllText(PathOnDisk), Opts) ?? new SimSettings();
+                return WithId(JsonSerializer.Deserialize<SimSettings>(File.ReadAllText(PathOnDisk), Opts) ?? new SimSettings());
         }
         catch (Exception ex) { Log.Write("Settings unreadable: " + ex.Message); }
-        return new SimSettings();
+        return WithId(new SimSettings());
+    }
+
+    private static SimSettings WithId(SimSettings s)
+    {
+        if (string.IsNullOrWhiteSpace(s.PilotId)) { s.PilotId = Guid.NewGuid().ToString("N"); s.Save(); }
+        return s;
     }
 
     public void Save()
