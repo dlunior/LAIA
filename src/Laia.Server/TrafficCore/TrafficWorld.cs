@@ -10652,7 +10652,7 @@ public sealed partial class TrafficWorld
         // As far as controllers really stretch this flow's base (its 90th percentile, and a little more), when known;
         // else 25 nm.
         var maxNm = f != UserArr && ConeFor(rwy) is not null ? 30.0
-            : FlowFor(rwy, f.FlowSector) is { BaseP90: var p90 } && !double.IsNaN(p90) ? Math.Clamp(p90 + 2, 12, 30) : 25.0;
+            : FlowFor(rwy, f.FlowSector) is { BaseP90: var p90 } && !double.IsNaN(p90) ? Math.Clamp(p90 + 2, 12, 30) : 20.0;   // with no real data, no further out than 20 nm (CI, 26 Dec: a 24 nm base turn flown 1 nm wide)
         var wantNm = baseNm + addSec * gs / 2 / nm;
         if (minNm > maxNm) return double.NaN;   // still further out than any base turn could be: nothing to move yet
         // Out a step at a time (4 nm an update, every 8 s or more) — a single odd reading can't throw an aircraft 12 nm
@@ -10839,7 +10839,7 @@ public sealed partial class TrafficWorld
         var gs = Math.Max(140, (Math.Min(f.Gs, 230) + f.P.Vapp + 20) / 2) * Kt;
         var baseNm = -rwy.Along(pts0[k]) / nm;
         var maxNm = f != UserArr && ConeFor(rwy) is not null ? 30.0
-            : FlowFor(rwy, f.FlowSector) is { BaseP90: var p90 } && !double.IsNaN(p90) ? Math.Clamp(p90 + 2, 12, 30) : 25.0;
+            : FlowFor(rwy, f.FlowSector) is { BaseP90: var p90 } && !double.IsNaN(p90) ? Math.Clamp(p90 + 2, 12, 30) : 20.0;
         var wantNm = addSec * gs / 2 / nm;
         var dNm = Math.Min(Math.Min(wantNm, 4), maxNm - baseNm);
         if (dNm < 0.3) return addSec;
