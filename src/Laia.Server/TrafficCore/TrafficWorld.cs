@@ -4831,7 +4831,11 @@ public sealed partial class TrafficWorld
                 if (other(t) is not { } ot) continue;
                 var (po, zo) = ot;
                 if ((pf - po).Length >= 3 * nm) continue;
-                if (zo - 1000 >= Math.Max(zf, rwy.ElevationFt + 2000) - 1) continue;   // passed under, levelled off below it
+                // Passed under: the climb is stopped 1,000 ft below it (the climb stop covers this airport's, the neighbours'
+                // and the whole sky's traffic) — wherever this one would otherwise have climbed to by then (user, 27 Dec, KSJC:
+                // "swa4387 lined up and not departing" — held on 30R for ACA739, a KSFO arrival at 5,500 ft, because by
+                // then it would have climbed past 4,500 ft, though it would have been levelled at 4,500).
+                if (zo - 1000 >= rwy.ElevationFt + 2000 - 1) continue;
                 if (zf >= zo + 1000) continue;
                 atT = t; return true;
             }
@@ -11650,6 +11654,15 @@ public sealed partial class TrafficWorld
             return false;
         }
         if ((u - f.Pos).Length > 700) return false;
+        // Already on the user's way ahead, going the same way: it's the traffic the user follows, not one joining in front
+        // (user, 27 Dec, KSJC: "swa4387 was waiting for me when i was behind it" — it stopped 500 m ahead "for your aircraft —
+        // its way ahead joins yours 0 m on" and the two waited for each other).
+        {
+            var uf = V2.FromBearing(UserTrack);
+            var rel = f.Pos - u;
+            var aheadAlong = V2.Dot(rel, uf);
+            if (aheadAlong > 0 && Math.Abs(rel.X * uf.Y - rel.Y * uf.X) < 35 && Math.Abs(Geo2.Diff(path.At(f.S).dir, UserTrack)) < 60) return false;
+        }
         // The user parked on a stand is part of the scenery (UserInTheWay covers it).
         if (UserGs < 2 && Apt.Spots.Any(sp => (sp.P - u).Length < sp.RadiusM + 5)) return false;
         var ufwd = V2.FromBearing(UserTrack);
