@@ -98,7 +98,7 @@ var mapHtml = Resource("map.html");
     {
         var drv = pl.Driver();
         return pl.Live().Where(p => p != drv && p.State.Connected)
-            .Select(p => (Pilots.Name(p), p.State.Lat, p.State.Lon, p.State.HeadingTrue, p.State.GroundSpeed, p.State.AltitudeFt, p.State.VerticalSpeed, p.State.OnGround)).ToList();
+            .Select(p => (Pilots.Name(p), p.State.Lat, p.State.Lon, p.State.HeadingTrue, p.State.GroundSpeed, Laia.Server.TrafficCore.PilotRoster.LevelFt(p.State), p.State.VerticalSpeed, p.State.OnGround)).ToList();
     };
     TrafficEngine.PilotsForMap = pl.MapList;
     var te = app.Services.GetRequiredService<TrafficEngine>();
