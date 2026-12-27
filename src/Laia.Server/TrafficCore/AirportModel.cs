@@ -272,7 +272,10 @@ public sealed class AirportModel
         static long Key(int node, int prevNode) => ((long)node << 32) | (uint)(prevNode + 1);
         var dist = new Dictionary<long, double> { [Key(from, -1)] = 0 };
         var back = new Dictionary<long, long>();
-        var came = new Dictionary<long, string>();   // the taxiway each state was reached by
+        // The taxiway each node was best reached by, by node as before the turns were added (the taxi flow's tuning —
+        // the inner parallel for arrivals — was made against it).
+        var came = new Dictionary<int, string>();
+        var nodeBest = new Dictionary<int, double> { [from] = 0 };
         var open = new PriorityQueue<(int node, int prev), double>();
         open.Enqueue((from, -1), 0);
         var closed = new HashSet<long>();
@@ -305,7 +308,7 @@ public sealed class AirportModel
                 // Fewest taxiways: each change of named taxiway costs as much as 200 m of taxiing, so a route stays on
                 // one parallel instead of hopping across to the other one and back (user, MCO) — the shortest route
                 // that a controller would give ("taxi via A, B"), not the geometric shortest.
-                if (came.TryGetValue(ku, out var inName) && inName.Length > 0 && e.Name.Length > 0 && !e.Name.Equals(inName, StringComparison.OrdinalIgnoreCase)) cost += 200;
+                if (came.TryGetValue(u, out var inName) && inName.Length > 0 && e.Name.Length > 0 && !e.Name.Equals(inName, StringComparison.OrdinalIgnoreCase)) cost += 200;
                 // Crossing a runway in use costs about the wait a crossing takes at a busy airport (a minute or two), so an
                 // end-around taxiway can win (user, 21 Nov: "no one is using the V and W loops at ATL"; DAL330's 08R
                 // crossing jammed the runway for hours).
@@ -316,7 +319,7 @@ public sealed class AirportModel
                 if (dist.TryGetValue(kv, out var old) && old <= nd) continue;
                 dist[kv] = nd;
                 back[kv] = ku;
-                came[kv] = e.Name;
+                if (!nodeBest.TryGetValue(v, out var nb) || nd < nb) { nodeBest[v] = nd; came[v] = e.Name; }
                 open.Enqueue((v, u), nd + (Nodes[v] - Nodes[to]).Length);
             }
         }
