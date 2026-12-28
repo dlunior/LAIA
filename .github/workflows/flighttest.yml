@@ -1,0 +1,43 @@
+name: Flight-test candidate
+
+# A fix before it's released (agreed 28 Dec): the flight-test runner built from a branch and published as the rolling
+# "flighttest-candidate" release. The Learning PC downloads it within 10 minutes and flies every one of the pilot's
+# recorded flights with it; the results land in its logs (collected on the Hub). This release has no installers, so
+# nothing updates from it.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: flighttest-candidate
+  cancel-in-progress: true
+
+jobs:
+  candidate:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Build the runner
+        shell: pwsh
+        run: |
+          dotnet publish src/Laia.FlightTest -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o out/flighttest -v q
+          if ($LASTEXITCODE) { throw "runner build failed" }
+          Compress-Archive -Path out/flighttest/* -DestinationPath out/LAIA-FlightTest.zip -Force
+      - name: Publish as the candidate
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = "${{ github.sha }}".Substring(0, 7)
+          $branch = "${{ github.ref_name }}"
+          gh release delete flighttest-candidate --yes --cleanup-tag 2>$null
+          gh release create flighttest-candidate out/LAIA-FlightTest.zip --target "${{ github.sha }}" --prerelease `
+            --title "candidate $sha ($branch)" --notes "Flight-test runner for $branch at $sha. Not an installer: the Learning PC runs it against the pilot's recorded flights."

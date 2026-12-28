@@ -1,0 +1,275 @@
+namespace Laia.Server.TrafficCore;
+
+/// <summary>A check a flight test failed: when (seconds into the case and UTC), which check, and what happened.</summary>
+public sealed record FlightFailure(double T, string Utc, string Check, string Text);
+
+/// <summary>A flight test's result: the failures, what was replayed, and the airport's own log of the replay.</summary>
+public sealed class FlightResult
+{
+    public string Case { get; set; } = "";
+    public string Version { get; set; } = "";
+    public List<FlightFailure> Failures { get; } = new();
+    public int Brought { get; set; }
+    public int Skipped { get; set; }
+    public List<string> SkippedWhy { get; } = new();
+    public double Minutes { get; set; }
+    public List<string> Log { get; } = new();
+    public List<string> NoticesShown { get; } = new();
+    public bool Passed => Failures.Count == 0;
+    public string Line() => $"{Case}: {(Passed ? "PASS" : $"FAIL ({Failures.Count}: {string.Join(", ", Failures.GroupBy(f => f.Check).Select(g => $"{g.Key} {g.Count()}"))})")} — {Minutes:0} min replayed, {Brought} of LAIA's aircraft brought in{(Skipped > 0 ? $", {Skipped} not ({string.Join("; ", SkippedWhy.Take(3))})" : "")}";
+}
+
+/// <summary>
+/// Flies a <see cref="FlightCase"/> again offline (agreed 28 Dec: "flight tests"): the airport as LAIA runs it, its traffic
+/// brought in where and when each was first recorded (arrivals in the air where they were taken over, departures at their
+/// stand pushing back when they really did), the pilot moved along their recorded track — so LAIA decides everything
+/// afresh, as it would live — and <see cref="FlightChecks"/> watching every half second.
+/// What a replay can't do: the pilot flies exactly as they did that day, so a speed LAIA asks for isn't flown — the checks
+/// judge what LAIA decides and tells the pilot, not how they'd have reacted. Parked aircraft that never moved aren't in the
+/// recording, so stands look emptier than they were.
+/// </summary>
+public static class FlightReplay
+{
+    private sealed class Source : IFlightSource
+    {
+        public AircraftIdentity NewAircraft(string airport, int maxGateSize, Random rng, IReadOnlyCollection<string>? airlines = null) => new("DAL", "B738", "DAL" + rng.Next(100, 3000), "KXXX");
+        public (string callsign, string other) NewFlight(string airport, string airline, bool departure, Random rng, string type = "") => (airline + rng.Next(100, 3000), "KXXX");
+    }
+
+    private static ScheduleLeg Leg(string cs, string type, string dep, string arr)
+    {
+        var op = new string(cs.TakeWhile(char.IsLetter).ToArray());
+        return new ScheduleLeg { Operator = op, Airline = op, Flight = cs[op.Length..], Type = type, Dep = dep, Arr = arr };
+    }
+
+    /// <summary>Minutes into the week (Monday 00:00 UTC = 0) at a unix time.</summary>
+    private static double WeekMinute(double unix)
+    {
+        var d = DateTimeOffset.FromUnixTimeSeconds((long)unix).UtcDateTime;
+        var dow = ((int)d.DayOfWeek + 6) % 7;
+        return dow * 1440 + d.Hour * 60 + d.Minute + d.Second / 60.0;
+    }
+
+    public static FlightResult Run(AirportModel apt, AirportProfile? learned, FlightCase c, string version = "",
+        RouteModel? routes = null, AtcModel? atc = null, TechniqueModel? tech = null, Func<bool>? keepGoing = null)
+    {
+        var res = new FlightResult { Case = c.Name, Version = version, Minutes = c.Minutes };
+        if (c.User.Count < 2) { res.Failures.Add(new(0, "", "case", "no track for the pilot")); return res; }
+        TrafficWorld? w = null;
+        w = new TrafficWorld(apt, new Source(), seed: 11)
+        {
+            Automatic = false, GenericTraffic = false, HoldRunways = false,
+            Wind = new Wind(c.WindFrom, c.WindKt), Learned = learned, LearnedRoutes = routes, Tech = tech,
+            Atc = atc, AtcAirport = atc is not null && atc.KnowsAirport(apt.Icao) ? apt.Icao : "general",
+            Log = l => { if (res.Log.Count < 60000) res.Log.Add($"{w!.Time,6:0} {l}"); },
+        };
+        var arr = c.ArrRunways.Where(r => apt.Ends.Any(e => e.Ident == r)).ToList();
+        var dep = c.DepRunways.Where(r => apt.Ends.Any(e => e.Ident == r)).ToList();
+        if (arr.Count == 0 && dep.Count > 0) arr = dep.ToList();
+        if (dep.Count == 0 && arr.Count > 0) dep = arr.ToList();
+        if (arr.Count > 0) w.AtisText = $"REPLAY INFO A. ILS RWY {string.Join(" AND RWY ", arr)} APCHS IN USE. DEPG RWY {string.Join(" AND RWY ", dep)}.";
+        w.WeekMinute = WeekMinute(c.StartT);
+        w.SelectRunways(true);
+        // The pilot.
+        w.UserCallsign = c.UserCallsign; w.UserType = c.UserType;
+        if (c.Outbound) { w.UserOrigin = apt.Icao; w.UserDepGate = c.UserGate; }
+        else { w.UserDestination = apt.Icao; w.UserStar = c.UserStar; w.UserArrGate = c.UserGate; }
+
+        var checks = new FlightChecks(w, c, res);
+        var pending = new Queue<CaseAircraft>(c.Traffic.OrderBy(a => a.FirstT));
+        var ui = 0;
+        var end = c.EndT - c.StartT;
+        var lastShown = new Dictionary<string, string>();
+        while (w.Time < end)
+        {
+            var now = c.StartT + w.Time;
+            // LAIA's aircraft, each when first recorded.
+            while (pending.Count > 0 && pending.Peek().FirstT <= now + 0.01)
+            {
+                var a = pending.Dequeue();
+                try { if (Bring(w, apt, c, a, now, out var why)) res.Brought++; else { res.Skipped++; if (res.SkippedWhy.Count < 20) res.SkippedWhy.Add($"{a.Callsign} {why}"); } }
+                catch (Exception ex) { res.Skipped++; if (res.SkippedWhy.Count < 20) res.SkippedWhy.Add($"{a.Callsign} couldn't be brought in ({ex.Message})"); }
+            }
+            // The pilot, along their track.
+            while (ui + 1 < c.User.Count && c.User[ui + 1].T <= now) ui++;
+            var p0 = c.User[ui]; var p1 = c.User[Math.Min(ui + 1, c.User.Count - 1)];
+            var k = p1.T > p0.T ? Math.Clamp((now - p0.T) / (p1.T - p0.T), 0, 1) : 0;
+            w.UserPos = apt.Map.ToXY(p0.Lat + (p1.Lat - p0.Lat) * k, p0.Lon + (p1.Lon - p0.Lon) * k);
+            w.UserAltFt = p0.AltFt + (p1.AltFt - p0.AltFt) * k;
+            w.UserVs = p1.T > p0.T ? (p1.AltFt - p0.AltFt) / (p1.T - p0.T) * 60 : 0;
+            w.UserGs = p0.Gs + (p1.Gs - p0.Gs) * k;
+            w.UserTrack = Geo2.Norm(p0.Track + Geo2.Diff(p1.Track, p0.Track) * k);
+            w.UserOnGround = k < 0.5 ? p0.OnGround : p1.OnGround;
+            w.WeekMinute = WeekMinute(now);
+            w.Step(0.5);
+            checks.Step(now);
+            // What the pilot was shown, as it changed (for the review).
+            foreach (var n in w.Notices)
+                if (!lastShown.TryGetValue(n.Id, out var was) || was != n.Text) { lastShown[n.Id] = n.Text; if (res.NoticesShown.Count < 3000) res.NoticesShown.Add($"{w.Time,6:0} {n.Text}"); }
+            if (keepGoing is not null && (int)(w.Time * 2) % 200 == 0 && !keepGoing()) { res.Failures.Add(new(w.Time, "", "case", "stopped before the end")); break; }
+        }
+        checks.Finish();
+        return res;
+    }
+
+    /// <summary>One of LAIA's aircraft into the replay as first recorded: an arrival in the air where it was taken over, a
+    /// departure at the stand it pushed back from (pushing back now). Anything else (already rolling out, already airborne
+    /// as a departure, or a departure first seen away from any stand) is left out and said so.</summary>
+    private static bool Bring(TrafficWorld w, AirportModel apt, FlightCase c, CaseAircraft a, double now, out string why)
+    {
+        why = "";
+        var p = apt.Map.ToXY(a.Lat, a.Lon);
+        if (a.Kind == "arrival")
+        {
+            if (a.Phase is "taxi in" or "landing roll" or "parked" or "at gate" || a.AltFt - apt.ElevationFt < 200) { why = "already on the ground"; return false; }
+            var e = apt.Ends.FirstOrDefault(x => x.Ident == a.Runway) ?? w.ArrRwy;
+            if (e is null) { why = "no runway"; return false; }
+            var f = w.SpawnArrival(0, false, Leg(a.Callsign, a.Type, "", apt.Icao), (e, null), entry: (p, a.AltFt, Math.Max(a.AltFt, 10000)));
+            if (f is null) { why = "its way in couldn't be built"; return false; }
+            return true;
+        }
+        if (a.Kind == "departure")
+        {
+            if (a.Phase is "climbing" or "takeoff roll" or "departing" or "airborne" || a.AltFt - apt.ElevationFt > 200) { why = "already airborne"; return false; }
+            var spot = apt.Spots.Where(s => (s.P - p).Length < s.RadiusM + 80).OrderBy(s => (s.P - p).Length).FirstOrDefault();
+            if (spot is null) { why = $"first recorded {a.Phase} away from any stand"; return false; }
+            var leg = Leg(a.Callsign, a.Type, apt.Icao, "");
+            var parked = w.SpawnParked(spot, leg);
+            var d = w.StartDeparture(parked, 1, leg);
+            if (d is null) { why = "couldn't start as a departure"; return false; }
+            if (apt.Ends.FirstOrDefault(x => x.Ident == a.Runway) is { } r) d.Rwy = r;
+            return true;
+        }
+        why = $"recorded as {a.Kind}";
+        return false;
+    }
+}
+
+/// <summary>
+/// What a flight test checks, every half second (agreed 28 Dec), each failure said once per aircraft and episode:
+/// <list type="bullet">
+/// <item>separation: any of LAIA's aircraft within 3 nm and 1,000 ft of the pilot in the air (both lined up on
+/// different parallel finals excepted);</item>
+/// <item>unwarned closure: the pilot closing on an aircraft ahead, going their way, to under 5 nm and within 2,000 ft,
+/// with no warning naming it (a speed, slowing, catching or closing) in the 10 minutes before;</item>
+/// <item>holding for you while ahead: one of LAIA's aircraft on the ground stopped "for your aircraft" while it is ahead of
+/// the pilot, going their way;</item>
+/// <item>turning in place: an aircraft on the ground (not pushing back) turning more than 60° in 10 s while moving less
+/// than 15 m;</item>
+/// <item>notice flipping: a notice changing back to what it said before three times within two minutes (numbers aside);</item>
+/// <item>needless re-route: the pilot's taxi route changed for an aircraft "coming at you" that was going their way.</item>
+/// </list>
+/// </summary>
+public sealed class FlightChecks
+{
+    private readonly TrafficWorld _w; private readonly FlightCase _c; private readonly FlightResult _r;
+    private readonly HashSet<string> _said = new();
+    private readonly Dictionary<string, double> _lossFrom = new(), _lossMin = new();
+    private readonly Dictionary<string, List<(double t, double hdg, V2 p)>> _ground = new();
+    private readonly Dictionary<string, List<(double t, string sig)>> _noticeSigs = new();
+    private readonly List<(double t, string text)> _noticeLog = new();
+    private readonly Dictionary<string, (double t, double apart)> _closing = new();
+
+    public FlightChecks(TrafficWorld w, FlightCase c, FlightResult r) { _w = w; _c = c; _r = r; }
+
+    private void Fail(double now, string check, string key, string text)
+    {
+        if (!_said.Add(check + "|" + key)) return;
+        _r.Failures.Add(new FlightFailure(_w.Time, DateTimeOffset.FromUnixTimeSeconds((long)now).UtcDateTime.ToString("HH:mm:ss") + "Z", check, text));
+    }
+
+    public void Step(double now)
+    {
+        if (_w.UserPos is not { } u) return;
+        var nm = Geo2.MPerNm;
+        // Notices shown now (kept 10 minutes for the closure check; signatures for the flip check).
+        foreach (var n in _w.Notices)
+        {
+            _noticeLog.Add((now, n.Text));
+            var sig = System.Text.RegularExpressions.Regex.Replace(n.Text, @"\d[\d,]*(\.\d+)?", "#");
+            var l = _noticeSigs.TryGetValue(n.Id, out var x) ? x : _noticeSigs[n.Id] = new();
+            if (l.Count == 0 || l[^1].sig != sig) l.Add((now, sig));
+            l.RemoveAll(e => now - e.t > 120);
+            var backs = 0;
+            for (var i = 2; i < l.Count; i++) if (l[i].sig == l[i - 2].sig && l[i].sig != l[i - 1].sig) backs++;
+            if (backs >= 3) Fail(now, "notice flipping", n.Id, $"notice \"{Short(n.Text)}\" changed back and forth {backs + 1} times in 2 minutes");
+        }
+        _noticeLog.RemoveAll(e => now - e.t > 600);
+
+        var fwd = V2.FromBearing(_w.UserTrack);
+        if (!_w.UserOnGround && _w.UserAltFt - _w.Apt.ElevationFt > 300)
+        {
+            var userLined = _w.UserLinedUpOn();
+            foreach (var f in _w.Flights)
+            {
+                if (f.Done || f.OnGround || f.Kind is not ("arrival" or "departure")) continue;
+                var apart = (f.Pos - u).Length / nm; var vert = Math.Abs(f.AltFt - _w.UserAltFt);
+                // Separation: 3 nm / 1,000 ft (terminal), parallel finals excepted.
+                var parallel = userLined is { } ul && _w.LinedUp(f) && f.Rwy is { } fr && fr.Runway != ul.Runway;
+                if (apart < 3 && vert < 1000 && !parallel)
+                {
+                    if (!_lossFrom.ContainsKey(f.Callsign)) _lossFrom[f.Callsign] = now;
+                    _lossMin[f.Callsign] = Math.Min(_lossMin.GetValueOrDefault(f.Callsign, 99), apart);
+                    Fail(now, "separation", f.Callsign, $"{f.Callsign} ({f.Type}) {apart:0.0} nm and {vert:0} ft from you (you at {_w.UserAltFt:N0} ft)");
+                }
+                else if (_lossFrom.Remove(f.Callsign) && _lossMin.Remove(f.Callsign, out var mn))
+                    _said.Remove("separation|" + f.Callsign);   // a new episode is said again
+                // Unwarned closure: ahead of the pilot, going their way, the gap shrinking.
+                var rel = f.Pos - u; var along = V2.Dot(rel, fwd) / nm; var side = Math.Abs(rel.X * fwd.Y - rel.Y * fwd.X) / nm;
+                var sameWay = Math.Abs(Geo2.Diff(f.Heading, _w.UserTrack)) < 45;
+                if (along > 0 && side < 5 && sameWay && vert < 2000)
+                {
+                    if (_closing.TryGetValue(f.Callsign, out var was) && now - was.t >= 30)
+                    {
+                        var shrinking = apart < was.apart - 0.05;
+                        _closing[f.Callsign] = (now, apart);
+                        // A warning names it and says what to do about the gap (a speed, slowing, catching or closing) — a
+                        // "joining your arrival … expect to follow" alone isn't one.
+                        if (shrinking && apart < 5 && !_noticeLog.Any(e => e.text.Contains(f.Callsign, StringComparison.Ordinal) && Warns(e.text)))
+                            Fail(now, "unwarned closure", f.Callsign, $"closing on {f.Callsign} ({f.Type}) ahead of you, {apart:0.0} nm and {vert:0} ft, with no warning about it in the last 10 minutes");
+                    }
+                    else if (!_closing.ContainsKey(f.Callsign)) _closing[f.Callsign] = (now, apart);
+                }
+                else _closing.Remove(f.Callsign);
+            }
+        }
+        // On the ground.
+        foreach (var f in _w.Flights)
+        {
+            if (f.Done || !f.OnGround) { _ground.Remove(f.Callsign); continue; }
+            // Holding for the pilot while ahead of them, going their way.
+            if (_w.UserOnGround && (f.HeadOnHold || f.BlockedByUser))
+            {
+                var rel = f.Pos - u; var along = V2.Dot(rel, fwd); var side = Math.Abs(rel.X * fwd.Y - rel.Y * fwd.X);
+                if (along > 0 && along < 800 && side < 40 && Math.Abs(Geo2.Diff(f.Heading, _w.UserTrack)) < 100)
+                    Fail(now, "holding for you while ahead", f.Callsign, $"{f.Callsign} ({f.Type}) stopped for your aircraft while {along:0} m ahead of you, going your way");
+            }
+            // Turning in place (not pushing back).
+            if (f.Phase is "pushback" or "parked" or "boarding" or "at gate") { _ground.Remove(f.Callsign); continue; }
+            var g = _ground.TryGetValue(f.Callsign, out var gl) ? gl : _ground[f.Callsign] = new();
+            g.Add((now, f.Heading, f.Pos));
+            g.RemoveAll(e => now - e.t > 10);
+            if (g.Count > 4)
+            {
+                var turned = 0.0; for (var i = 1; i < g.Count; i++) turned += Math.Abs(Geo2.Diff(g[i].hdg, g[i - 1].hdg));
+                var moved = (g[^1].p - g[0].p).Length;
+                if (turned > 60 && moved < 15) Fail(now, "turning in place", f.Callsign, $"{f.Callsign} ({f.Type}) turned {turned:0}° in 10 s moving {moved:0} m ({f.Phase})");
+            }
+        }
+        // Needless re-route: "Re-routed — X coming at you" while X was going the pilot's way.
+        foreach (var n in _w.Notices)
+        {
+            if (!n.Text.StartsWith("Re-routed — ", StringComparison.Ordinal)) continue;
+            var cs = n.Text["Re-routed — ".Length..].Split(' ')[0];
+            if (_w.Flights.FirstOrDefault(x => x.Callsign == cs && !x.Done) is { } o && Math.Abs(Geo2.Diff(o.Heading, _w.UserTrack)) < 90)
+                Fail(now, "needless re-route", cs + "@" + (int)(now / 60), $"your taxi route was changed for {cs} \"coming at you\" — it was heading {o.Heading:000}°, you {_w.UserTrack:000}°");
+        }
+    }
+
+    public void Finish() { }
+
+    private static bool Warns(string t) =>
+        new[] { "reduce", "slow", "Mach", "catching", "closing", "go around", "speed" }.Any(w => t.Contains(w, StringComparison.OrdinalIgnoreCase));
+
+    private static string Short(string s) => s.Length <= 90 ? s : s[..90] + "…";
+}

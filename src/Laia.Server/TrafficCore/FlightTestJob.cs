@@ -1,0 +1,90 @@
+using System.Text.Json;
+using Laia.Common.Airports;
+
+namespace Laia.Server.TrafficCore;
+
+/// <summary>
+/// A run of flight tests (agreed 28 Dec): every case with the airport files, learned profile and models the live World
+/// would use there, the result of each written to a log the Hub collects. The same code runs inside the Learning service
+/// (for the version installed) and in the flight-test runner downloaded for a candidate build (to prove a fix before it's
+/// released) — so both judge the same way.
+/// </summary>
+public sealed class FlightTestJob
+{
+    /// <summary>What's being tested ("0.1.399", or "candidate abc1234 (branch …)").</summary>
+    public string Label { get; set; } = "";
+    public List<string> Cases { get; set; } = new();
+    /// <summary>ICAO → the airport file (the scenery's layout, as LAIA reads it).</summary>
+    public Dictionary<string, string> Airports { get; set; } = new();
+    /// <summary>ICAO → the learned profile file.</summary>
+    public Dictionary<string, string> Profiles { get; set; } = new();
+    public string? AtcModel { get; set; }
+    /// <summary>Where the scoreboard approved the learned ATC model (as live).</summary>
+    public List<string> AtcAirports { get; set; } = new();
+    public string? Techniques { get; set; }
+    /// <summary>Where the logs go (the Learning PC's logs folder: shipped to the Hub).</summary>
+    public string OutDir { get; set; } = "";
+
+    public static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
+
+    /// <summary>Runs every case; returns the summary lines (also written to flight-tests-YYYY-MM-DD.log in OutDir).</summary>
+    public List<string> Run(Func<bool>? keepGoing = null, Action<string>? progress = null)
+    {
+        var lines = new List<string>();
+        var atc = AtcModel is { } ap && File.Exists(ap) ? TrafficCore.AtcModel.Load(ap) : null;
+        var tech = Techniques is { } tp && File.Exists(tp) ? TechniqueModel.Load(tp) : null;
+        var models = new Dictionary<string, AirportModel>(StringComparer.OrdinalIgnoreCase);
+        var passed = 0;
+        foreach (var path in Cases)
+        {
+            if (keepGoing is not null && !keepGoing()) { lines.Add("stopped before the end (someone started flying)"); break; }
+            var c = File.Exists(path) ? FlightCase.FromJson(File.ReadAllText(path)) : null;
+            if (c is null) { lines.Add($"{Path.GetFileNameWithoutExtension(path)}: couldn't be read"); continue; }
+            progress?.Invoke(c.Name);
+            if (!Airports.TryGetValue(c.Airport, out var af) || !File.Exists(af)) { lines.Add($"{c.Name}: no airport file for {c.Airport} here — not run"); continue; }
+            AirportProfile? prof = null;
+            if (Profiles.TryGetValue(c.Airport, out var pf) && File.Exists(pf))
+                try { prof = JsonSerializer.Deserialize<AirportProfile>(File.ReadAllText(pf), AdsbTrace.Json); } catch { }
+            FlightResult r;
+            try
+            {
+                // A fresh model each case (a replay changes the model's state as it runs).
+                var data = JsonSerializer.Deserialize<AirportData>(File.ReadAllText(af), WebJson)!;
+                var apt = new AirportModel(data);
+                r = FlightReplay.Run(apt, prof, c, Label, null, AtcAirports.Contains(c.Airport, StringComparer.OrdinalIgnoreCase) ? atc : null, tech, keepGoing);
+            }
+            catch (Exception ex) { lines.Add($"{c.Name}: the replay failed ({ex.GetType().Name}: {ex.Message})"); continue; }
+            if (r.Passed) passed++;
+            lines.Add(r.Line());
+            foreach (var f in r.Failures) lines.Add($"    {f.Utc} (+{f.T / 60:0.0} min) {f.Check}: {f.Text}");
+            WriteDetail(r);
+        }
+        lines.Insert(0, $"Flight tests — {Label}: {passed} of {Cases.Count} passed");
+        try
+        {
+            Directory.CreateDirectory(OutDir);
+            File.AppendAllLines(Path.Combine(OutDir, $"flight-tests-{DateTime.Now:yyyy-MM-dd}.log"),
+                new[] { $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} ----" }.Concat(lines));
+        }
+        catch { }
+        return lines;
+    }
+
+    /// <summary>Each case's replay in full for the review: the failures, what the pilot was shown, and the airport's log.</summary>
+    private void WriteDetail(FlightResult r)
+    {
+        try
+        {
+            var safe = new string((Label.Split(' ')[0] + "-" + r.Case).Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '.' ? ch : '_').ToArray());
+            var all = new List<string> { r.Line(), "", "FAILURES:" };
+            all.AddRange(r.Failures.Select(f => $"  {f.Utc} (+{f.T / 60:0.0} min) {f.Check}: {f.Text}"));
+            all.Add(""); all.Add("WHAT YOU WERE SHOWN (each notice as it changed; seconds into the replay):");
+            all.AddRange(r.NoticesShown);
+            all.Add(""); all.Add("THE AIRPORT'S LOG (seconds into the replay):");
+            all.AddRange(r.Log.Take(25000));
+            File.WriteAllLines(Path.Combine(OutDir, $"flighttest-{safe}.log"), all);
+        }
+        catch { }
+    }
+}

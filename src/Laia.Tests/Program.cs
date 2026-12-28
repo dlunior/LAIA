@@ -140,6 +140,59 @@ Console.WriteLine("== Release D: more than one pilot (a pretend second pilot)");
     Check(old.Id == "ip:10.0.0.9", "an older LAIA Sim with no ID is known by its address");
 }
 
+Console.WriteLine("== Flight tests: a recorded flight read back and flown again (28 Dec)");
+{
+    // A recording as World writes it: the pilot in from 40 nm east to runway 27, landing and stopping; one of LAIA's
+    // arrivals 2.5 nm ahead of them at their height and slower — a loss of separation the checks must catch.
+    var map = new LocalMap(40, -75);
+    var lines = new List<string>();
+    var t0 = 1798495200.0;
+    var nmM = 1852.0;
+    string Row(string cs, string type, string kind, V2 p, double alt, double gs, double hdg, string phase, string rwy)
+    {
+        var (la, lo) = map.ToLatLon(p);
+        return System.Text.Json.JsonSerializer.Serialize(new object[] { cs, type, kind, Math.Round(la, 5), Math.Round(lo, 5), Math.Round(alt), Math.Round(gs), Math.Round(hdg), phase, rwy, 0, "" });
+    }
+    var flyS = (40 * nmM - 1500) / (250 * 0.5144);
+    for (var t = 0.0; t <= flyS + 150; t += 5)
+    {
+        var rows = new List<string>();
+        if (t <= flyS)
+        {
+            var x = 40 * nmM - 250 * 0.5144 * t;
+            var alt = 10 + (7000 - 10) * Math.Max(0, (x - 1500) / (40 * nmM - 1500));
+            rows.Add(Row("DAL1196 (you)", "A359", "user", new V2(x, 0), alt, 250, 270, "air", "27"));
+            var ax = x - 2.5 * nmM;
+            if (t == 0) rows.Add(Row("TST100", "B738", "arrival", new V2(ax, 0), alt, 220, 270, "arriving", "27"));
+        }
+        else rows.Add(Row("DAL1196 (you)", "A359", "user", new V2(0, -200), 10, 0, 270, "ground", "27"));
+        lines.Add($"{{\"t\":{t0 + t:0},\"w\":\"TEST\",\"f\":[{string.Join(",", rows)}]}}");
+    }
+    lines.Add("{\"t\":1798495300,\"w\":\"enroute\",\"f\":[]}");
+    var apt0 = new AirportModel(TestAirport.Build(false));
+    var cases = FlightCase.FromRecording(lines, _ => apt0);
+    Check(cases.Count == 1, $"one flight in found in the recording ({cases.Count})");
+    if (cases.Count == 1)
+    {
+        var c = cases[0];
+        Check(!c.Outbound && c.Airport == "TEST" && c.UserCallsign == "DAL1196" && c.UserType == "A359", $"it's DAL1196 (A359) into TEST ({c.Name})");
+        Check(c.Traffic.Count == 1 && c.Traffic[0].Callsign == "TST100" && c.Traffic[0].AtStart, "LAIA's arrival in it, there from the start");
+        Check(c.ArrRunways.SequenceEqual(new[] { "27" }), "runway 27 in use");
+        Check(c.Minutes > 10, $"the whole flight in, to stopping ({c.Minutes:0.0} min)");
+        var back = FlightCase.FromJson(c.ToJson());
+        Check(back is not null && back.User.Count == c.User.Count && back.Traffic.Count == 1, "kept as a file and read back the same");
+        c.FillFromLog(new[] { "2026-12-28 12:49:03 INFO SimBriefService: SimBrief plan: DAL1196 KATL-TEST SID NASSA2 cruise 40000 route NASSA2 YAALL J14 GABBL HLYWD1",
+            "2026-12-28 17:00:31 INFO TrafficEngine: TEST prepared in 4 s (your destination): METAR wind: 250° at 6 kt (x)" });
+        Check(c.UserStar == "HLYWD1", $"the pilot's STAR from the log ({c.UserStar})");
+        var r = FlightReplay.Run(new AirportModel(TestAirport.Build(false)), null, c, "test");
+        Console.WriteLine("    " + r.Line());
+        foreach (var f in r.Failures.Take(6)) Console.WriteLine($"      {f.Check}: {f.Text}");
+        Check(r.Brought == 1, $"LAIA's arrival brought in ({r.Brought}; {string.Join("; ", r.SkippedWhy)})");
+        Check(r.Failures.Any(f => f.Check == "separation" && f.Text.Contains("TST100")), "the loss of separation with TST100 is caught");
+        Check(r.Log.Count > 0, "the airport's log of the replay is kept for the review");
+    }
+}
+
 Console.WriteLine("== Release D2b: first to park gets the gate");
 {
     var apt = new AirportModel(TestAirport.Build(false));

@@ -266,6 +266,12 @@ app.MapGet("/api/world", async (WorldLocator wl, ServerState s, HttpContext ctx,
 });
 // Logs and replay tracks from World and Learning, kept on the Hub (Release B).
 app.MapGet("/api/ingest/{machine}", (string machine) => Results.Json(LogShipper.Have(machine)));
+// Flight tests (28 Dec): the Learning PC copies the World boxes' recordings from the Hub (home network only, read-only).
+app.MapGet("/api/boxes/files", () => Results.Json(LogShipper.AllHave()));
+app.MapGet("/api/boxes/file/{machine}/{kind}/{name}", (string machine, string kind, string name) => LogShipper.BoxFile(machine, kind, name));
+// On the Learning PC: the flight tests' state, and "run them all again now".
+app.MapGet("/api/flighttests", () => Results.Json(new { status = LearningService.FlightTestStatus }, jsonOpts));
+app.MapPost("/api/flighttests/run", () => { LearningService.RunFlightTestsNow(); return Results.Json(new { ok = ServerRole.IsLearning }, jsonOpts); });
 app.MapPost("/api/ingest/{machine}/{kind}/{name}", (string machine, string kind, string name, long from, HttpContext ctx) =>
     LogShipper.Ingest(machine, kind, name, from, ctx.Request.Body, ctx.RequestAborted));
 app.MapGet("/api/sync/winds", (WindsAloftReader w) => w.ForWorld() is { } f ? Results.Json(f, jsonOpts) : Results.NotFound());
