@@ -89,6 +89,7 @@ internal sealed class TrayApp : ApplicationContext
 
         _sim.Server = () => _server;
         _sim.Pilot = () => (_settings.PilotId, _settings.SimBriefUser ?? "", _settings.VatsimMode);
+        _sim.Gates = () => (_settings.DepGate, _settings.ArrGate, _settings.GatesFor);
         var ui = SynchronizationContext.Current;
         _sim.StatusChanged += st => ui?.Post(_ => _simItem.Text = st, null);
         _ = _notices.Handle;   // so notices can be posted to it before it's first shown

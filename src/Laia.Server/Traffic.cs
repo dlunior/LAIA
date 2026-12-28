@@ -162,6 +162,36 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         return (null, "no real gate data for this flight");
     }
 
+    /// <summary>
+    /// Release D: a pilot's gate lists for their own plan, for LAIA Sim's Flight plan page (user, 27 Dec: gates move into
+    /// LAIA Sim, each pilot's own).
+    /// </summary>
+    public object GatesFor(string origin, string destination, string callsign)
+    {
+        if (origin.Length == 0 || destination.Length == 0) return new { ok = false, message = "Load a SimBrief plan first." };
+        static List<string> Stands(AirportModel? m) => m is null ? new() : m.Spots.Where(x => x.RadiusM >= 14 && x.Type is not (1 or 2 or 11 or 12 or 13)).Select(x => x.Label).Distinct().OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        var (dep, depWhy) = SuggestGate(origin, callsign, true, null);
+        var (arr, arrWhy) = SuggestGate(destination, callsign, false, null);
+        return new
+        {
+            ok = true, origin, destination, callsign,
+            gatesFor = $"{callsign}|{origin}|{destination}",
+            dep = new { suggested = dep, why = depWhy, options = Stands(airports.Model(origin)) },
+            arr = new { suggested = arr, why = arrWhy, options = Stands(airports.Model(destination)) },
+        };
+    }
+
+    /// <summary>The flying pilot's gate choices from their LAIA Sim (Release D): taken as the user's gates when they change.</summary>
+    public void PilotGates(string gatesFor, string dep, string arr)
+    {
+        var plan = simBrief.Plan;
+        if (plan is null || gatesFor != $"{plan.Callsign}|{plan.Origin}|{plan.Destination}") return;
+        var d = dep.Length == 0 ? null : dep; var a = arr.Length == 0 ? null : arr;
+        if (d == _userDepGate && a == _userArrGate && _userGatesPlan == gatesFor) return;
+        _userGatesPlan = gatesFor;
+        SetUserGates(d, a);
+    }
+
     /// <summary>The control page's gate boxes: the plan's two airports, their stands, LAIA's suggestion and the choice.</summary>
     public object UserGates()
     {

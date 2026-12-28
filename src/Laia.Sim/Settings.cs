@@ -51,6 +51,10 @@ public sealed class SimSettings
     public string? SimBriefUser { get; set; }
     /// <summary>Release D: VATSIM mode — LAIA draws no traffic in this sim and shows no notices.</summary>
     public bool VatsimMode { get; set; }
+    /// <summary>Release D: this pilot's gate choices (empty: let LAIA choose), for the plan in GatesFor ("callsign|from|to").</summary>
+    public string DepGate { get; set; } = "";
+    public string ArrGate { get; set; } = "";
+    public string GatesFor { get; set; } = "";
 
     private static string PathOnDisk => System.IO.Path.Combine(Log.Dir, "sim-settings.json");
     private static readonly JsonSerializerOptions Opts = new() { WriteIndented = true };

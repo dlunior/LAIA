@@ -98,9 +98,10 @@
     <div style="margin-top:12px"><button id="reload" class="ghost ctl">Reload SimBrief plan</button> <span class="muted" id="planStatus"></span></div>
     <div id="gates" class="ctl" style="margin-top:12px" hidden>
       <div class="muted" style="margin-bottom:6px">Your gates — LAIA keeps your arrival gate free and tells you the taxi route to expect.</div>
-      <label class="muted">Departure gate <span id="gDepApt"></span><br><select id="gDep"></select></label>
+      <label class="muted">Departure gate <span id="gDepApt"></span><br><select id="gDep" disabled></select></label>
       <span class="muted" id="gDepWhy"></span><br>
-      <label class="muted">Arrival gate <span id="gArrApt"></span><br><select id="gArr"></select></label>
+      <label class="muted">Arrival gate <span id="gArrApt"></span><br><select id="gArr" disabled></select></label>
+      <div class="muted" style="margin-top:4px">Pick your gates in LAIA Sim: Settings, Flight plan, "Your gates".</div>
       <span class="muted" id="gArrWhy"></span>
     </div>
   </section>
@@ -307,6 +308,7 @@ async function saveGates(){
   try { await fetch(W + "/api/usergates", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dep: $("gDep").value, arr: $("gArr").value }) }); } catch {}
   loadGates();
 }
+// Release D: each pilot picks their own gates in LAIA Sim (Settings > Flight plan); shown here read-only.
 $("gDep").addEventListener("change", saveGates);
 $("gArr").addEventListener("change", saveGates);
 loadGates(); setInterval(loadGates, 30000);

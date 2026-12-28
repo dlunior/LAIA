@@ -186,6 +186,7 @@ app.MapPost("/api/sim/state", async (HttpContext ctx, ServerState s, SimBriefSer
     }
     s.TouchSim(ctx.Connection.RemoteIpAddress?.ToString(), null);
     var justConnected = s.SetSim(st);
+    if (st.GatesFor.Length > 0) traffic.PilotGates(st.GatesFor, st.DepGate, st.ArrGate);
     if (st.SimBriefUser.Length > 0) sb.UserOverride = st.SimBriefUser;
     if (st.Connected && (justConnected || DateTime.UtcNow - sb.LastAttemptUtc > TimeSpan.FromMinutes(15)))
         _ = Task.Run(sb.RefreshAsync);
@@ -324,7 +325,13 @@ app.MapGet("/api/map/flow", (TrafficEngine t) => t.TaxiFlowMap() is { } r ? Resu
 app.MapGet("/api/learned", (TrafficEngine t, AdsbHistory h) => Results.Json(t.AirportsInUse().Select(i => new { icao = i, file = h.ProfileFile(i) })
     .Where(x => x.file is not null).Select(x => new { x.icao, modified = File.GetLastWriteTimeUtc(x.file!) }), jsonOpts));
 // The user's gates (user, 14 Dec): shown beside "Reload SimBrief plan".
-app.MapGet("/api/usergates", (TrafficEngine t) => Results.Json(t.UserGates(), jsonOpts));
+app.MapGet("/api/usergates", (HttpContext ctx, TrafficEngine t, Pilots pl) =>
+{
+    // Release D: LAIA Sim asks for its own pilot's gate lists (?pilot=its ID); the admin page for the flying pilot's.
+    if (ctx.Request.Query["pilot"].ToString() is { Length: > 0 } pid && pl.Live().FirstOrDefault(p => p.Id == pid) is { } me)
+        return Results.Json(t.GatesFor(me.PlanOrigin, me.PlanDestination, me.PlanCallsign), jsonOpts);
+    return Results.Json(t.UserGates(), jsonOpts);
+});
 app.MapPost("/api/usergates", async (HttpContext ctx, TrafficEngine t) =>
 {
     var body = await System.Text.Json.JsonSerializer.DeserializeAsync<Dictionary<string, string?>>(ctx.Request.Body) ?? new();

@@ -48,6 +48,10 @@ public sealed class AircraftState
     public string SimBriefUser { get; set; } = "";
     /// <summary>Release D: VATSIM mode — LAIA draws nothing in this pilot's sim and sends no notices.</summary>
     public bool VatsimMode { get; set; }
+    /// <summary>Release D: this pilot's own gate choices from LAIA Sim (empty: let LAIA choose), and the plan they're for.</summary>
+    public string DepGate { get; set; } = "";
+    public string ArrGate { get; set; } = "";
+    public string GatesFor { get; set; } = "";
     /// <summary>LAIA Sim's version (for "Who's flying" and the admin page).</summary>
     public string SimVersion { get; set; } = "";
     public AircraftState Clone() => (AircraftState)MemberwiseClone();
