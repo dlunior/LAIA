@@ -195,6 +195,7 @@ public sealed class Flight
     /// <summary>The SID's top altitude (the chart's "maintain 7,000", NaN: none) and whether the climb above it was given.</summary>
     public double TopAltFt = double.NaN, ReleaseAt = -99, TopReachedAt = double.NaN;
     public string? RealFloorSaid;
+    public V2 PushEnd; public double PushEndHdg = double.NaN;
     public double UserCatchIas = double.NaN;
     /// <summary>A departure closing in behind another: no faster than it (NaN: free). An arrival kept above another
     /// airport's traffic: not below this (NaN: free), and when it was last checked.</summary>
@@ -3853,6 +3854,7 @@ public sealed partial class TrafficWorld
         f.Timer = 1.5; // brakes off, then the push starts
         f.SetPhase("pushback", Time);
         Log($"{f.Callsign}: pushing back from {s.Label} ({plan.Describe()})");
+        f.PushEnd = plan.End; f.PushEndHdg = plan.EndHeading;
     }
 
     /// <summary>
@@ -4108,10 +4110,29 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>No pushback while another aircraft is taxiing or pushing right behind the gate.</summary>
+    /// <summary>Another aircraft moving, or stuck, within 300 m of this one's gate.</summary>
+    private bool GateAreaBusy(Flight f) => f.Spot is { } sp && Flights.Any(o => o != f && !o.Done && o.OnGround
+        && o.Phase is "pushback" or "engine start" or "taxi" or "taxi in" && (o.Pos - sp.P).Length < 300);
+
     private bool PushbackClear(Flight f)
     {
         var s = f.Spot;
         if (s is null) return true;
+        // Two pushes starting together that would end facing each other (agreed 27 Dec, KATL: DAL1906 off E30 and FFT3215 off
+        // E2 pushed in the same second and met nose to nose): the second waits until the first has gone (pushed and
+        // taxiing away, or 150 m off).
+        foreach (var o in Flights)
+        {
+            if (o == f || o.Done || !o.OnGround || o.Phase is not ("pushback" or "engine start") || double.IsNaN(o.PushEndHdg)) continue;
+            if ((o.PushEnd - s.P).Length > 250) continue;
+            var myEnd = s.P - V2.FromBearing(s.Heading) * Math.Max(30, f.P.LengthM);
+            var toMe = myEnd - o.PushEnd;
+            if (toMe.Length < 150 && (toMe.Length < 30 || V2.Dot(V2.FromBearing(o.PushEndHdg), toMe.Unit) > 0.5))
+            {
+                if (f.PushHoldNote != o.Callsign) { f.PushHoldNote = o.Callsign; if (double.IsNaN(f.PushHoldStart)) f.PushHoldStart = Time; Log($"{f.Callsign}: push held — {o.Callsign} is pushing back nearby, it would end facing it"); }
+                return false;
+            }
+        }
         var behind = s.P - V2.FromBearing(s.Heading) * Math.Max(30, f.P.LengthM);
         if (Flights.Any(o => o != f && o.OnGround && !o.Done && o.Phase is "pushback" or "taxi" or "taxi in" && (o.Pos - behind).Length < 90)) return false;
         // Nobody about to pass through where the push goes (test airport, 16 Nov: DAL2568 pushed 126 m back out of A1
@@ -4147,9 +4168,15 @@ public sealed partial class TrafficWorld
             foreach (var o in Flights)
             {
                 if (o == f || o.Done || !o.OnGround || o.Path is null || !(o.Phase is "pushback" or "taxi" or "taxi in" or "landing roll")) continue;
-                if (o.BlockedBy == f || (o.Gs < 0.5 && o.StuckFor > 60)) continue;   // waiting for this one, or not going anywhere soon
-                if ((o.Pos - s.P).Length > 2500) continue;
-                var look = o.Kind == "arrival" && !longWait ? Math.Min(2500, o.Path.Length - o.S) : 400;
+                // Waiting for this one — or stuck, unless it's stuck right where the push goes (agreed 27 Dec, KATL: AAL2005
+                // pushed into DAL836, stuck in the T alley after a standoff).
+                if (o.BlockedBy == f || (o.Gs < 0.5 && o.StuckFor > 60 && !pushPts.Any(pp => (pp - o.Pos).Length < 60))) continue;
+                // An arrival bound for a gate near this one (the same gate area) is looked at however far away it still is, along
+                // the rest of its way (agreed 27 Dec, KATL: DAL836 pushed from T3 while DAL3157, more than 2.5 km off, taxied in to
+                // T7 through the same dead-end alley; they met nose to nose).
+                var sameArea = o.Kind == "arrival" && o.Spot is { } os && (os.P - s.P).Length < 300 && o.Phase is "taxi in" or "landing roll";
+                if (!sameArea && (o.Pos - s.P).Length > 2500) continue;
+                var look = sameArea ? o.Path.Length - o.S : o.Kind == "arrival" && !longWait ? Math.Min(2500, o.Path.Length - o.S) : 400;
                 for (var d = 0.0; d <= look; d += 15)
                 {
                     var q = o.Path.At(Math.Min(o.Path.Length, o.S + (o.Reverse ? -d : d))).p;
@@ -11354,7 +11381,9 @@ public sealed partial class TrafficWorld
                 if (f.Timer <= 0 && PushbackClear(f)) StartPushback(f);
                 // Up to 5 minutes early when its runway is quiet (user, 23 Nov: traffic "doesn't have to be beholden to
                 // strict schedules" — departures as efficient as possible): nobody else on the way to it, no wait there.
-                else if (f.Timer > 0 && f.Timer <= 300 && RunwayQuiet(f) && PushbackClear(f))
+                // Not into a busy gate area (agreed 27 Dec, KATL: AAL2005 pushed 5 min early from T15 straight at DAL836): nobody
+                // moving or stuck within 300 m of the gate.
+                else if (f.Timer > 0 && f.Timer <= 300 && RunwayQuiet(f) && !GateAreaBusy(f) && PushbackClear(f))
                 {
                     Log($"{f.Callsign}: pushing back {f.Timer / 60:0.0} min early — runway {f.Rwy?.Ident} is quiet");
                     f.Timer = 0; f.GateHoldDone = true;
