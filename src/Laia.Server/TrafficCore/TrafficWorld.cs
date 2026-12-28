@@ -13007,6 +13007,17 @@ public sealed partial class TrafficWorld
             _climbStops++;
             Log($"{d.Callsign}: climb stopped at {Math.Max(stop, d.AltFt):N0} ft for {who} ({whoAlt:N0} ft, {whoNm:0.0} nm)");
         }
+        // A stop isn't lifted while the one it was for is still close above (agreed 27 Dec, KATL: DAL2716 was stopped at
+        // 6,000 ft for FFT4435; FFT4435 was re-planned onto a new path, the projection no longer met, the stop lifted and
+        // DAL2716 climbed to within 2.6 nm and 880 ft of it): kept until that one is 6 nm or more away or no longer above.
+        if (who is null && d.StoppedFor is { } was && !double.IsNaN(d.ClimbStop))
+        {
+            var name = was.Split(' ')[0];
+            var still = Flights.FirstOrDefault(a => a.Callsign == name && !a.Done && !a.OnGround) is { } af
+                ? (af.Pos - d.Pos).Length < 6 * Geo2.MPerNm && af.AltFt > d.AltFt - 300
+                : Others.FirstOrDefault(o => o.Callsign == name) is { } of && (of.Pos - d.Pos).Length < 6 * Geo2.MPerNm && of.AltFt > d.AltFt - 300;
+            if (still) return d.ClimbStop;
+        }
         if (who is null) d.StoppedFor = null;
         return stop;
     }
