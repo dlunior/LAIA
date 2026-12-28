@@ -69,6 +69,7 @@
   <section class="card wide" id="usersCard">
     <h2>Pilots and the users' page</h2>
     <div class="muted" id="pilotsLine">Who's flying: …</div>
+    <div class="muted" id="seatsLine" style="margin-top:6px;white-space:pre-line"></div>
     <div style="margin-top:10px"><a href="/map" target="_blank">Open the users' page</a> · <a href="/map?admin=1" target="_blank">Open the map with the admin tools</a></div>
     <div style="margin-top:12px"><label class="muted" for="motdBox">Message of the day (shown on the users' page; leave empty for none)</label><br>
       <textarea id="motdBox" rows="2" maxlength="400" style="width:100%;margin-top:4px;background:var(--panel2,#18223a);color:inherit;border:1px solid #24314f;border-radius:8px;padding:6px;font:inherit"></textarea>
@@ -316,6 +317,9 @@ loadGates(); setInterval(loadGates, 30000);
 async function loadUsers(){
   try{const ps=await (await fetch(W+"/api/pilots",{cache:"no-store"})).json();
     $("pilotsLine").textContent=ps.length?"Who's flying: "+ps.map(p=>`${p.callsign} ${p.dep||"?"}-${p.arr||"?"}${p.vatsim?" (VATSIM mode)":""}`).join(" · "):"Who's flying: nobody right now";}catch{}
+  // Each pilot's load on World (Release D2b): their airports, aircraft, and any neighbouring field the safety valve has asleep.
+  try{const ss=await (await fetch(W+"/api/seats",{cache:"no-store"})).json();
+    $("seatsLine").textContent=ss.length?"Load per pilot:\n"+ss.map(x=>`${x.pilot}${x.live?"":" (not connected)"}: ${x.airports.length?x.airports.join(", "):"no airports"} · ${x.aircraft} aircraft${x.asleep.length?" · asleep (World busy): "+x.asleep.join(", "):""}`).join("\n"):"";}catch{}
 }
 async function loadUserSettings(){
   try{const st=await (await fetch(W+"/api/settings",{cache:"no-store"})).json();

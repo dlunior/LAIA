@@ -3161,6 +3161,7 @@ public sealed partial class TrafficWorld
         // The user's arrival gate is kept for them (user, 14 Dec: "LAIA can protect the user's arriving gate and not park
         // planes there"), and the stands overlapping it.
         !(ProtectedSpot is { } ps && (ps == s || s.Overlaps.Contains(ps) || ps.Overlaps.Contains(s))) &&
+        !(OtherPilotGates.Count > 0 && (OtherPilotGates.Contains(s.Label) || s.Overlaps.Any(o => OtherPilotGates.Contains(o.Label)))) &&
         !Flights.Any(f => !f.Done && f.Spot is not null && (f.Spot == s || s.Overlaps.Contains(f.Spot))) &&
         // Not next to an aircraft bigger than its own stand (a freighter on a ramp stand): its wings cover the neighbours.
         !Flights.Any(f => !f.Done && f.Spot is { } o && o != s && o.RadiusM > 0 && f.P.SpanM / 2 > o.RadiusM + 2 && (o.P - s.P).Length < f.P.SpanM / 2 + Math.Max(s.RadiusM, 10)) &&

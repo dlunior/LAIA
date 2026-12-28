@@ -1225,6 +1225,8 @@ public sealed partial class TrafficWorld
     /// gate"): the stand labels at the origin and destination.</summary>
     public string? UserDepGate { get; set; }
     public string? UserArrGate { get; set; }
+    /// <summary>Release D2b: the other pilots' gates here (parked on, or their arrival gate) — kept free of LAIA's aircraft too.</summary>
+    public HashSet<string> OtherPilotGates { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     internal AirportModel.ParkingSpot? SpotLabelled(string? label) =>
         string.IsNullOrWhiteSpace(label) ? null : Apt.Spots.FirstOrDefault(x => string.Equals(x.Label, label.Trim(), StringComparison.OrdinalIgnoreCase));
 
