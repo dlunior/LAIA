@@ -180,6 +180,25 @@ public sealed class LogShipper(SettingsStore settings, ILogger<LogShipper> log) 
         return res;
     }
 
+    /// <summary>Every box's files on the Hub (flight tests, 28 Dec: the Learning PC copies the World boxes' recordings).</summary>
+    public static Dictionary<string, Dictionary<string, long>> AllHave()
+    {
+        var res = new Dictionary<string, Dictionary<string, long>>(StringComparer.OrdinalIgnoreCase);
+        var root = Path.Combine(Paths.DataDir, "boxes");
+        if (!ServerRole.IsHub || !Directory.Exists(root)) return res;
+        foreach (var d in Directory.GetDirectories(root)) { var m = Path.GetFileName(d); if (Safe(m)) res[m] = Have(m); }
+        return res;
+    }
+
+    /// <summary>One of a box's files on the Hub (read-only), or not found.</summary>
+    public static IResult BoxFile(string machine, string kind, string name)
+    {
+        if (!ServerRole.IsHub || !Safe(machine) || kind is not ("logs" or "tracks") || !Safe(name)) return Results.NotFound();
+        var path = Path.Combine(BoxDir(machine, kind), name);
+        if (!File.Exists(path)) return Results.NotFound();
+        return Results.Stream(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete), "application/octet-stream");
+    }
+
     /// <summary>New bytes from a box: appended when "from" is where the Hub's copy ends (0 starts it again); otherwise
     /// the Hub's length is returned so the box carries on from there.</summary>
     public static async Task<IResult> Ingest(string machine, string kind, string name, long from, Stream body, CancellationToken ct)

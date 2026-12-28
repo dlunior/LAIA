@@ -3566,7 +3566,7 @@ public sealed partial class TrafficWorld
 
     private string NewId() => $"{Apt.Icao}{_nextId++:000}";
 
-    private Flight SpawnParked(AirportModel.ParkingSpot s, ScheduleLeg? leg = null)
+    internal Flight SpawnParked(AirportModel.ParkingSpot s, ScheduleLeg? leg = null)
     {
         var id = leg is not null ? new AircraftIdentity(leg.Operator, leg.Type, leg.Callsign, leg.Arr)
             : Source.NewAircraft(Apt.Icao, s.Size, Rng, AirlinesAt(s) is { Count: > 0 } al ? al.ToList() : null);

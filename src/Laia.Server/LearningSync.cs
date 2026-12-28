@@ -42,6 +42,7 @@ public sealed partial class LearningService
         LinkStatus = "learning for the Hub";
         _ = Task.Run(() => RequestLoop(ct), ct);
         _ = Task.Run(() => UpdateLoop(ct), ct);
+        _ = Task.Run(() => FlightTestLoop(ct), ct);   // the pilot's flights flown again (agreed 28 Dec)
         try { await Task.Delay(TimeSpan.FromMinutes(2), ct); } catch { return; }
         var path = Path.Combine(Root, RoundFile);
         var last = File.Exists(path) ? (await File.ReadAllTextAsync(path, ct)).Trim() : "";

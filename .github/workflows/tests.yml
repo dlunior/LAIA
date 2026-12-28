@@ -37,6 +37,8 @@ jobs:
           if ($LASTEXITCODE) { throw "server setup build failed" }
           dotnet build src/Laia.Setup.Learning -c Release -v q
           if ($LASTEXITCODE) { throw "LAIA Learning setup build failed" }
+          dotnet build src/Laia.FlightTest -c Release -v q
+          if ($LASTEXITCODE) { throw "flight-test runner build failed" }
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
