@@ -3880,7 +3880,9 @@ public sealed partial class TrafficWorld
                 // The stretch it's on now and the next 400 m: taken the other way only if there's no other way at all
                 // (agreed 26 Dec, KLAX: six head-on meetings on single taxilanes, each "settled" by one driving through
                 // the other) — a head-on meeting there can't be undone, aircraft don't reverse.
-                if (ahead < 400) near.Add((r[i], r[i + 1]));
+                // …and as far as it will taxi in the next few minutes (agreed 27 Dec, KSJC: SWA4085 was routed head-on into
+                // QXE2129, 400 m away on the same parallel — only the next 400 m had been closed): 1,500 m.
+                if (ahead < 1500) near.Add((r[i], r[i + 1]));
                 if (i >= k) ahead += (Apt.Nodes[r[i + 1]] - Apt.Nodes[r[i]]).Length;
             }
         }
