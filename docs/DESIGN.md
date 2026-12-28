@@ -922,7 +922,7 @@ Pilots:
 - Other pilots are traffic every airport keeps clear of.
 - The users' page has the real-track toggles again, Follow me works again, and pilots are shown and drawn at their flight level.
 
-**0.1.39x — D2b: every pilot their own seat (agreed 27 Dec: "should be treated like when we were testing with me as a single user").**
+**0.1.398 — D2b: every pilot their own seat (agreed 27 Dec: "should be treated like when we were testing with me as a single user").**
 - Everything that was "the pilot's" is one seat per pilot: their aircraft, their SimBrief plan, their airports (field, destination prepared ahead, neighbouring fields), the traffic switch (on at their origin gate, off 5 minutes at their arrival gate), their gates, their pause handling, the cruise traffic kept clear of them, their height scale, and the positions sent to their sim (their own drawing range). Notices are their own.
 - The first pilot to connect has the home seat: World's own SimBrief setting, the switch kept over a restart, and the admin page's flight, gates and test buttons are theirs, as before. It's free again 5 minutes after its pilot was last seen with their airports asleep. A pilot joining in flight (after a World restart) gets traffic for their flight at once.
 - One copy of an airport: a second pilot whose field or destination is already running for another pilot shares it. Its landing order, departures and notices are built around the airport's pilot (a connected one first); the other pilot there is traffic it keeps clear of in the air (as in D1), and draws everything near them. Their notices come from their own airports only. An airport another pilot still uses carries on when one pilot leaves it.
