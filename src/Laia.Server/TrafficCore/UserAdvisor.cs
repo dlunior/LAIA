@@ -1623,7 +1623,8 @@ public sealed partial class TrafficWorld
         var sig = System.Text.RegularExpressions.Regex.Replace(n.Text, @"\d[\d,]*(\.\d+)?\s*(nm|min|ft|o'clock|m\b|s\b)", "#");
         if (_steady.TryGetValue(n.Id, out var was) && was.sig == sig && Time - was.at < 120) return n with { Text = was.text };
         // A different message for the same notice: not more often than every 10 s, unless it's become a warning (agreed 27 Dec).
-        if (was.text is not null && was.sig != sig && Time - was.at < 10 && !(n.Warning && !was.warn)) return n with { Text = was.text, Warning = was.warn };
+        // (The landing-order notices: on the ground "hold short" → "cross now" must come at once.)
+        if (n.Id is "seq" or "stream" && was.text is not null && was.sig != sig && Time - was.at < 10 && !(n.Warning && !was.warn)) return n with { Text = was.text, Warning = was.warn };
         _steady[n.Id] = (sig, n.Text, Time, n.Warning);
         return n;
     }
