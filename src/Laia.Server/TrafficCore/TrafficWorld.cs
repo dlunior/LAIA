@@ -194,6 +194,8 @@ public sealed class Flight
     public string? StoppedFor;
     /// <summary>The SID's top altitude (the chart's "maintain 7,000", NaN: none) and whether the climb above it was given.</summary>
     public double TopAltFt = double.NaN, ReleaseAt = -99, TopReachedAt = double.NaN;
+    public string? RealFloorSaid;
+    public double UserCatchIas = double.NaN;
     /// <summary>A departure closing in behind another: no faster than it (NaN: free). An arrival kept above another
     /// airport's traffic: not below this (NaN: free), and when it was last checked.</summary>
     public double DepSpeedCap = double.NaN, DescentFloor = double.NaN, DescentProbeAt = -99;
@@ -5736,6 +5738,15 @@ public sealed partial class TrafficWorld
         pts.AddRange(f.DepPlan!);
         f.Route = f.DepRoute;
         (f.TopAltFt, f.TopSource) = TopAltitude(f.DepRoute);
+        // The arrivals'-floor guess never holds a departure lower than real ones off this runway fly (agreed 27 Dec, KSJC:
+        // SWA4387 levelled at 2,000 ft "under the arrivals' lowest", where real 30R departures are at 2,100–2,700 ft by
+        // 4 nm and 3,655–4,405 by 6): with real departures known, no corridor top below their lower edge 10 nm out.
+        if (f.TopSource.StartsWith("under the arrivals") && f.DepRef is { } drTop && drTop.AltLo.Length > 10 && !double.IsNaN(drTop.AltLo[10])
+            && drTop.AltLo[10] > f.TopAltFt + 500)
+        {
+            Log($"{f.Callsign}: no level-off at {f.TopAltFt:N0} ft under the arrivals — real departures here are at {drTop.AltLo[10]:N0} ft or more 10 nm out");
+            f.TopAltFt = double.NaN; f.TopSource = "";
+        }
         f.ClimbReleased = double.IsNaN(f.TopAltFt);
         // Keep going 30 nm past the last point so the path never runs out before the aircraft is removed.
         var last = pts[^1].P; var prev = pts[^2].P;
@@ -12626,6 +12637,21 @@ public sealed partial class TrafficWorld
                 targetIas = Math.Max(f.P.V2 + 20, f.AltFt < 10000 ? Math.Min(250, dsr.IasMid[kNm]) : Math.Min(340, dsr.IasMid[kNm]));
         }
         if (!double.IsNaN(f.DepSpeedCap) && agl > 1500) targetIas = Math.Min(targetIas, Math.Max(f.P.V2 + 20, f.DepSpeedCap));
+        // Never slower than the user closing in behind on the same way out (agreed 27 Dec, KSJC: the user, 1½ min behind
+        // SWA4387 at 230–240 kt, caught it — 0.9–1.1 nm and about 550 ft for minutes): it gets the speed it needs, within
+        // 250 kt below 10,000 ft.
+        f.UserCatchIas = double.NaN;
+        if (agl > 1500 && UserTraffic() is { } me && me.Phase == "user" && Math.Abs(Geo2.Diff(me.Track, f.Heading)) < 60)
+        {
+            var rel = f.Pos - me.Pos;
+            var behind = V2.Dot(rel, V2.FromBearing(me.Track));
+            if (behind > 0 && behind < 8 * Geo2.MPerNm && Math.Abs(me.AltFt - f.AltFt) < 2500 && me.GsKt > f.Gs + 5)
+            {
+                var want = f.Ias + (me.GsKt - f.Gs) + 10;
+                targetIas = Math.Max(targetIas, Math.Min(f.AltFt < 10000 ? 250 : IasCap(f), want));
+                f.UserCatchIas = targetIas;
+            }
+        }
         // 91.117(b): 200 knots at or below 2,500 ft within 4 nm of a Class C or D airport.
         if (agl <= 2500 && f.Pos.Length < 4 * Geo2.MPerNm && Airspace.Has200KnotArea(Apt.Icao)) targetIas = Math.Min(targetIas, 200);
         // The SID's published speed limits.
@@ -12806,6 +12832,17 @@ public sealed partial class TrafficWorld
     /// maintain 1,000 ft below the lowest the arrival will be (in whole thousands), as departure control would —
     /// whatever its SID, radar vectors included. NaN when nothing's in the way.
     /// </summary>
+    /// <summary>The lower edge of real departures' heights off this runway over the next 2 nm (NaN: no real data).</summary>
+    private static double RealLowEdge(Flight d)
+    {
+        if (d.DepRef is not { } dr || double.IsNaN(d.DepRefS0)) return double.NaN;
+        var k = (int)Math.Round((d.S - d.DepRefS0) / Geo2.MPerNm);
+        var best = double.NaN;
+        for (var i = Math.Max(0, k); i <= k + 2 && i < dr.AltLo.Length; i++)
+            if (!double.IsNaN(dr.AltLo[i])) best = double.IsNaN(best) ? dr.AltLo[i] : Math.Max(best, dr.AltLo[i]);
+        return best;
+    }
+
     private double ProbeArrivals(Flight d, double climbFpm)
     {
         if (d.Path is null) return double.NaN;
@@ -12896,7 +12933,20 @@ public sealed partial class TrafficWorld
                 if (lat < 6 * Geo2.MPerNm) lowest = Math.Min(lowest, Math.Min(o.AltFt, oAlt));
                 if (lat < 5 * Geo2.MPerNm && Math.Abs(d.AltFt + climbFpm * t / 60 - oAlt) < 1000 && d.AltFt < oAlt) conflict = true;
             }
-            if (conflict && lowest < double.MaxValue) Stop(Math.Floor((lowest - 1000) / 1000) * 1000, $"{o.Callsign} ({o.Airport})", o.AltFt, o.Pos);
+            if (conflict && lowest < double.MaxValue)
+            {
+                var lvl = Math.Floor((lowest - 1000) / 1000) * 1000;
+                // Another airport's traffic (not the user, not the whole sky) above it is kept above by its own airport —
+                // its descent is stopped for this one — so this one isn't also stopped below where real departures off this
+                // runway are (agreed 27 Dec, KSJC: SWA4387 stopped at 3,000–4,000 ft eight times for KSFO arrivals up to 15 nm
+                // away while their descents were stopped for it; only one of the pair is limited).
+                if (o.Phase != "user" && o.Kind == "arrival" && o.AltFt > d.AltFt && RealLowEdge(d) is var lo && !double.IsNaN(lo) && lvl < lo - 200)
+                {
+                    if (d.RealFloorSaid != o.Callsign) { d.RealFloorSaid = o.Callsign; Log($"{d.Callsign}: climbs on past {o.Callsign} ({o.Airport}) — kept above by {o.Airport}; real departures here are at {lo:N0} ft or more by now"); }
+                    continue;
+                }
+                Stop(lvl, $"{o.Callsign} ({o.Airport})", o.AltFt, o.Pos);
+            }
         }
         if (who is not null && d.StoppedFor != who)
         {

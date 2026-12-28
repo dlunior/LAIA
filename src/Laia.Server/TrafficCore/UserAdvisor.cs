@@ -1467,6 +1467,12 @@ public sealed partial class TrafficWorld
             }
             // Catching traffic on the same arrival, whatever its runway (user, 14 Dec, TIST–KATL).
             if (StreamAdvice is { } adv && Time < adv.until) list.Add(new Notice("stream", adv.text, false));
+            // A departure ahead on the same way out that the user is catching (agreed 27 Dec, KSJC: SWA4387): it's speeding up.
+            foreach (var o in Flights.Where(o => !o.Done && !o.OnGround && o.Kind == "departure" && !double.IsNaN(o.UserCatchIas)))
+            {
+                var dnm = (o.Pos - u).Length / Geo2.MPerNm; var dv = Math.Round((o.AltFt - UserAltFt) / 100) * 100;
+                list.Add(new Notice("depahead-" + o.Id, $"Traffic ahead on the same departure: {o.Callsign} ({o.Type}), {dnm:0.0} nm, {(Math.Abs(dv) < 100 ? "at your level" : $"{Math.Abs(dv):N0} ft {(dv > 0 ? "above" : "below")}")} — it's speeding up; don't close on it", true));
+            }
             // Traffic joining the user's arrival from another way within 10 nm at the merge: one call, shown a minute; said
             // again only if it changes from ahead of the user to behind or back (user, 24 Dec).
             foreach (var m in _closeMerging)
