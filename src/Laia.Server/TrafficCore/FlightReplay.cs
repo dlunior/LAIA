@@ -1,3 +1,5 @@
+using Laia.Common.Airports;
+
 namespace Laia.Server.TrafficCore;
 
 /// <summary>A check a flight test failed: when (seconds into the case and UTC), which check, and what happened.</summary>
