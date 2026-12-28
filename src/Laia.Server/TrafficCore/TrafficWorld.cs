@@ -13535,6 +13535,10 @@ public sealed partial class TrafficWorld
                 if ((o.Pos - d.Pos).Length >= 3 * Geo2.MPerNm || Math.Abs(o.AltFt - d.AltFt) >= 900) continue;
                 // A departure off one parallel while an arrival is on final to another, near the field, is legal.
                 if (o.Kind == "arrival" && o.Phase is "final" or "approach" && d.Pos.Length < 6 * Geo2.MPerNm) continue;
+                // …whatever its phase is called, once it's within 10 nm of a parallel runway's threshold (agreed 27 Dec, KATL:
+                // DAL2341 off 26L and DAL360 on its way in to 26R, 1.9 nm and 460 ft — ATL's normal close pair).
+                if (o.Kind == "arrival" && o.Rwy is { } oar && d.Rwy is { } ddr && oar.Runway != ddr.Runway && Math.Abs(Geo2.Diff(oar.Heading, ddr.Heading)) < 10
+                    && o.ThrS - o.S < 10 * Geo2.MPerNm && d.Pos.Length < 6 * Geo2.MPerNm) continue;
                 // Two departures off different parallel runways at once, near the field: legal (diverging SIDs).
                 if (o.Kind == "departure" && o.Rwy is not null && d.Rwy is not null && o.Rwy.Runway != d.Rwy.Runway && d.Pos.Length < 6 * Geo2.MPerNm && o.Pos.Length < 6 * Geo2.MPerNm) continue;
                 var key = (d.Callsign, o.Callsign);
