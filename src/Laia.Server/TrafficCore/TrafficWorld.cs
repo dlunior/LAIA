@@ -194,6 +194,9 @@ public sealed class Flight
     public string? StoppedFor;
     /// <summary>The SID's top altitude (the chart's "maintain 7,000", NaN: none) and whether the climb above it was given.</summary>
     public double TopAltFt = double.NaN, ReleaseAt = -99, TopReachedAt = double.NaN;
+    public string? RealFloorSaid;
+    public V2 PushEnd; public double PushEndHdg = double.NaN;
+    public double UserCatchIas = double.NaN;
     /// <summary>A departure closing in behind another: no faster than it (NaN: free). An arrival kept above another
     /// airport's traffic: not below this (NaN: free), and when it was last checked.</summary>
     public double DepSpeedCap = double.NaN, DescentFloor = double.NaN, DescentProbeAt = -99;
@@ -2611,7 +2614,11 @@ public sealed partial class TrafficWorld
         if (ArrRwy is null) SelectRunways(true);
         rwy ??= ArrRwy;
         var taken = Flights.Where(o => !o.Done && o.Kind == "arrival" && !o.OnGround && o.Rwy is not null && rwy is not null && o.Rwy.Runway == rwy.Runway)
-            .Select(o => o.Phase == "go-around" ? 12.0 : (o.ThrS - o.S) / Geo2.MPerNm).OrderBy(x => x).ToList();
+            .Select(o => o.Phase == "go-around" ? 12.0 : (o.ThrS - o.S) / Geo2.MPerNm).ToList();
+        // The user landing on this runway holds their place too (agreed 27 Dec, KATL: woken with the user on a 14 nm final,
+        // SWA483 was placed 1.3 nm ahead of them at their height and DAL471 6 nm ahead).
+        if (UserArr is { Rwy: { } urw } ua && rwy is not null && urw.Runway == rwy.Runway && !UserOnGround) taken.Add((ua.ThrS - ua.S) / Geo2.MPerNm);
+        taken.Sort();
         var d = wantNm;
         for (var tries = 0; tries < 60; tries++)
         {
@@ -2620,6 +2627,55 @@ public sealed partial class TrafficWorld
             d = clash + need(clash + 5);
         }
         return -1;
+    }
+
+    /// <summary>Inside the user's space (agreed 27 Dec): within 5 nm and 1,500 ft of them, or on their runway's way in
+    /// within the gap needed ahead or behind them.</summary>
+    internal bool InUserSpace(Flight f)
+    {
+        if (UserPos is not { } u || UserOnGround || f.OnGround || f.Done) return false;
+        if ((f.Pos - u).Length < 5 * Geo2.MPerNm && Math.Abs(f.AltFt - UserAltFt) < 1500) return true;
+        if (f.Kind == "arrival" && UserArr is { Rwy: { } urw } ua && f.Rwy?.Runway == urw.Runway)
+        {
+            var mine = (ua.ThrS - ua.S) / Geo2.MPerNm; var its = (f.ThrS - f.S) / Geo2.MPerNm;
+            var need = InjectGap(double.NaN, double.NaN)(Math.Max(mine, its));
+            if (Math.Abs(mine - its) < need) return true;
+        }
+        return false;
+    }
+
+    /// <summary>A flight just placed inside the user's space is placed again further back, or not at all (logged).</summary>
+    private Flight? KeepClearOfUser(Flight? f, ScheduleLeg l, (RunwayEnd? rwy, (Procedure p, Transition? t)? star) plan, double d)
+    {
+        if (f is null || !InUserSpace(f)) return f;
+        Flights.Remove(f);
+        var need = InjectGap(double.NaN, double.NaN);
+        var d2 = ArrivalSlot(Math.Max(d, (UserArr is { } ua ? (ua.ThrS - ua.S) / Geo2.MPerNm : d)) + need(d + 5), plan.rwy);
+        var g = d2 > 0 ? SpawnArrival(d2, false, l, plan) : null;
+        if (g is not null && InUserSpace(g)) { Flights.Remove(g); g = null; }
+        Log(g is not null ? $"{l.Callsign}: would have started inside your space — started {d2:0} nm out instead" : $"{l.Callsign}: would have started inside your space and there's no room behind — left out of this arrival bank");
+        return g;
+    }
+
+    /// <summary>
+    /// Back from a pause with the airport still running (agreed 27 Dec): an arrival that ended up inside the user's space,
+    /// still more than 4 nm from its runway, is placed again behind them (or left out if there's no room) — not left for
+    /// the user to deal with.
+    /// </summary>
+    public void ClearUserSpace()
+    {
+        foreach (var f in Flights.Where(f => f.Kind == "arrival" && !f.Test && InUserSpace(f) && (f.ThrS - f.S) > 4 * Geo2.MPerNm).ToList())
+        {
+            var l = Schedule?.Legs.FirstOrDefault(x => x.Callsign == f.Callsign && x.Arr.Equals(Apt.Icao, StringComparison.OrdinalIgnoreCase));
+            Flights.Remove(f);
+            if (l is null) { Log($"{f.Callsign}: inside your space as you resumed — taken out (no schedule to place it again)"); continue; }
+            var plan = PlanArrival(l.Dep, l.Type, l.Callsign);
+            var mine = UserArr is { } ua ? (ua.ThrS - ua.S) / Geo2.MPerNm : 10;
+            var d = ArrivalSlot(mine + InjectGap(double.NaN, double.NaN)(mine + 5), plan.rwy);
+            var g = d > 0 ? SpawnArrival(d, false, l, plan) : null;
+            if (g is not null && InUserSpace(g)) { Flights.Remove(g); g = null; }
+            Log(g is not null ? $"{f.Callsign}: inside your space as you resumed — placed again {d:0} nm out, behind you" : $"{f.Callsign}: inside your space as you resumed — no room behind you; left out of this arrival bank");
+        }
     }
 
     /// <summary>
@@ -2934,7 +2990,7 @@ public sealed partial class TrafficWorld
                 var d = ArrivalSlot(Math.Clamp(Until(l.ArrMin) * 3.2, 7, 40), plan.rwy);
                 if (d < 0) break;
                 _done.Add(Key(l, 'A'));
-                SpawnArrival(d, false, l, plan);
+                KeepClearOfUser(SpawnArrival(d, false, l, plan), l, plan, d);
             }
             Log($"{me}: following the real {Schedule.Source} schedule ({deps.Count} departures and {arrs.Count} arrivals a week at {Level}; {(maxObjects >= 400 ? "no cap" : $"up to {maxObjects} aircraft, {maxActive} moving, airport size x{SizeFactor:0.0}")}); {placed} aircraft at the gates pushing back in the next {GateBeforeMin} minutes");
         }
@@ -3075,7 +3131,7 @@ public sealed partial class TrafficWorld
             var d = ArrivalSlot(Math.Clamp(u * 3.2, 7, 40), plan.rwy);
             if (d < 0) continue;
             _done.Add(Key(l, 'A'));
-            if (SpawnArrival(d, false, l, plan) is not null) { active++; Movements++; }
+            if (KeepClearOfUser(SpawnArrival(d, false, l, plan), l, plan, d) is not null) { active++; Movements++; }
         }
         // Too many parked aircraft: remove the ones with no flight soon.
         if (Flights.Count > maxObjects)
@@ -3798,6 +3854,7 @@ public sealed partial class TrafficWorld
         f.Timer = 1.5; // brakes off, then the push starts
         f.SetPhase("pushback", Time);
         Log($"{f.Callsign}: pushing back from {s.Label} ({plan.Describe()})");
+        f.PushEnd = plan.End; f.PushEndHdg = plan.EndHeading;
     }
 
     /// <summary>
@@ -3823,7 +3880,9 @@ public sealed partial class TrafficWorld
                 // The stretch it's on now and the next 400 m: taken the other way only if there's no other way at all
                 // (agreed 26 Dec, KLAX: six head-on meetings on single taxilanes, each "settled" by one driving through
                 // the other) — a head-on meeting there can't be undone, aircraft don't reverse.
-                if (ahead < 400) near.Add((r[i], r[i + 1]));
+                // …and as far as it will taxi in the next few minutes (agreed 27 Dec, KSJC: SWA4085 was routed head-on into
+                // QXE2129, 400 m away on the same parallel — only the next 400 m had been closed): 1,500 m.
+                if (ahead < 1500) near.Add((r[i], r[i + 1]));
                 if (i >= k) ahead += (Apt.Nodes[r[i + 1]] - Apt.Nodes[r[i]]).Length;
             }
         }
@@ -4053,10 +4112,29 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>No pushback while another aircraft is taxiing or pushing right behind the gate.</summary>
+    /// <summary>Another aircraft moving, or stuck, within 300 m of this one's gate.</summary>
+    private bool GateAreaBusy(Flight f) => f.Spot is { } sp && Flights.Any(o => o != f && !o.Done && o.OnGround
+        && o.Phase is "pushback" or "engine start" or "taxi" or "taxi in" && (o.Pos - sp.P).Length < 300);
+
     private bool PushbackClear(Flight f)
     {
         var s = f.Spot;
         if (s is null) return true;
+        // Two pushes starting together that would end facing each other (agreed 27 Dec, KATL: DAL1906 off E30 and FFT3215 off
+        // E2 pushed in the same second and met nose to nose): the second waits until the first has gone (pushed and
+        // taxiing away, or 150 m off).
+        foreach (var o in Flights)
+        {
+            if (o == f || o.Done || !o.OnGround || o.Phase is not ("pushback" or "engine start") || double.IsNaN(o.PushEndHdg)) continue;
+            if ((o.PushEnd - s.P).Length > 250) continue;
+            var myEnd = s.P - V2.FromBearing(s.Heading) * Math.Max(30, f.P.LengthM);
+            var toMe = myEnd - o.PushEnd;
+            if (toMe.Length < 150 && (toMe.Length < 30 || V2.Dot(V2.FromBearing(o.PushEndHdg), toMe.Unit) > 0.5))
+            {
+                if (f.PushHoldNote != o.Callsign) { f.PushHoldNote = o.Callsign; if (double.IsNaN(f.PushHoldStart)) f.PushHoldStart = Time; Log($"{f.Callsign}: push held — {o.Callsign} is pushing back nearby, it would end facing it"); }
+                return false;
+            }
+        }
         var behind = s.P - V2.FromBearing(s.Heading) * Math.Max(30, f.P.LengthM);
         if (Flights.Any(o => o != f && o.OnGround && !o.Done && o.Phase is "pushback" or "taxi" or "taxi in" && (o.Pos - behind).Length < 90)) return false;
         // Nobody about to pass through where the push goes (test airport, 16 Nov: DAL2568 pushed 126 m back out of A1
@@ -4092,9 +4170,15 @@ public sealed partial class TrafficWorld
             foreach (var o in Flights)
             {
                 if (o == f || o.Done || !o.OnGround || o.Path is null || !(o.Phase is "pushback" or "taxi" or "taxi in" or "landing roll")) continue;
-                if (o.BlockedBy == f || (o.Gs < 0.5 && o.StuckFor > 60)) continue;   // waiting for this one, or not going anywhere soon
-                if ((o.Pos - s.P).Length > 2500) continue;
-                var look = o.Kind == "arrival" && !longWait ? Math.Min(2500, o.Path.Length - o.S) : 400;
+                // Waiting for this one — or stuck, unless it's stuck right where the push goes (agreed 27 Dec, KATL: AAL2005
+                // pushed into DAL836, stuck in the T alley after a standoff).
+                if (o.BlockedBy == f || (o.Gs < 0.5 && o.StuckFor > 60 && !pushPts.Any(pp => (pp - o.Pos).Length < 60))) continue;
+                // An arrival bound for a gate near this one (the same gate area) is looked at however far away it still is, along
+                // the rest of its way (agreed 27 Dec, KATL: DAL836 pushed from T3 while DAL3157, more than 2.5 km off, taxied in to
+                // T7 through the same dead-end alley; they met nose to nose).
+                var sameArea = o.Kind == "arrival" && o.Spot is { } os && (os.P - s.P).Length < 300 && o.Phase is "taxi in" or "landing roll";
+                if (!sameArea && (o.Pos - s.P).Length > 2500) continue;
+                var look = sameArea ? o.Path.Length - o.S : o.Kind == "arrival" && !longWait ? Math.Min(2500, o.Path.Length - o.S) : 400;
                 for (var d = 0.0; d <= look; d += 15)
                 {
                     var q = o.Path.At(Math.Min(o.Path.Length, o.S + (o.Reverse ? -d : d))).p;
@@ -4831,7 +4915,11 @@ public sealed partial class TrafficWorld
                 if (other(t) is not { } ot) continue;
                 var (po, zo) = ot;
                 if ((pf - po).Length >= 3 * nm) continue;
-                if (zo - 1000 >= Math.Max(zf, rwy.ElevationFt + 2000) - 1) continue;   // passed under, levelled off below it
+                // Passed under: the climb is stopped 1,000 ft below it (the climb stop covers this airport's, the neighbours'
+                // and the whole sky's traffic) — wherever this one would otherwise have climbed to by then (user, 27 Dec, KSJC:
+                // "swa4387 lined up and not departing" — held on 30R for ACA739, a KSFO arrival at 5,500 ft, because by
+                // then it would have climbed past 4,500 ft, though it would have been levelled at 4,500).
+                if (zo - 1000 >= rwy.ElevationFt + 2000 - 1) continue;
                 if (zf >= zo + 1000) continue;
                 atT = t; return true;
             }
@@ -5732,6 +5820,15 @@ public sealed partial class TrafficWorld
         pts.AddRange(f.DepPlan!);
         f.Route = f.DepRoute;
         (f.TopAltFt, f.TopSource) = TopAltitude(f.DepRoute);
+        // The arrivals'-floor guess never holds a departure lower than real ones off this runway fly (agreed 27 Dec, KSJC:
+        // SWA4387 levelled at 2,000 ft "under the arrivals' lowest", where real 30R departures are at 2,100–2,700 ft by
+        // 4 nm and 3,655–4,405 by 6): with real departures known, no corridor top below their lower edge 10 nm out.
+        if (f.TopSource.StartsWith("under the arrivals") && f.DepRef is { } drTop && drTop.AltLo.Length > 10 && !double.IsNaN(drTop.AltLo[10])
+            && drTop.AltLo[10] > f.TopAltFt + 500)
+        {
+            Log($"{f.Callsign}: no level-off at {f.TopAltFt:N0} ft under the arrivals — real departures here are at {drTop.AltLo[10]:N0} ft or more 10 nm out");
+            f.TopAltFt = double.NaN; f.TopSource = "";
+        }
         f.ClimbReleased = double.IsNaN(f.TopAltFt);
         // Keep going 30 nm past the last point so the path never runs out before the aircraft is removed.
         var last = pts[^1].P; var prev = pts[^2].P;
@@ -11286,7 +11383,9 @@ public sealed partial class TrafficWorld
                 if (f.Timer <= 0 && PushbackClear(f)) StartPushback(f);
                 // Up to 5 minutes early when its runway is quiet (user, 23 Nov: traffic "doesn't have to be beholden to
                 // strict schedules" — departures as efficient as possible): nobody else on the way to it, no wait there.
-                else if (f.Timer > 0 && f.Timer <= 300 && RunwayQuiet(f) && PushbackClear(f))
+                // Not into a busy gate area (agreed 27 Dec, KATL: AAL2005 pushed 5 min early from T15 straight at DAL836): nobody
+                // moving or stuck within 300 m of the gate.
+                else if (f.Timer > 0 && f.Timer <= 300 && RunwayQuiet(f) && !GateAreaBusy(f) && PushbackClear(f))
                 {
                     Log($"{f.Callsign}: pushing back {f.Timer / 60:0.0} min early — runway {f.Rwy?.Ident} is quiet");
                     f.Timer = 0; f.GateHoldDone = true;
@@ -11650,6 +11749,15 @@ public sealed partial class TrafficWorld
             return false;
         }
         if ((u - f.Pos).Length > 700) return false;
+        // Already on the user's way ahead, going the same way: it's the traffic the user follows, not one joining in front
+        // (user, 27 Dec, KSJC: "swa4387 was waiting for me when i was behind it" — it stopped 500 m ahead "for your aircraft —
+        // its way ahead joins yours 0 m on" and the two waited for each other).
+        {
+            var uf = V2.FromBearing(UserTrack);
+            var rel = f.Pos - u;
+            var aheadAlong = V2.Dot(rel, uf);
+            if (aheadAlong > 0 && Math.Abs(rel.X * uf.Y - rel.Y * uf.X) < 35 && Math.Abs(Geo2.Diff(path.At(f.S).dir, UserTrack)) < 60) return false;
+        }
         // The user parked on a stand is part of the scenery (UserInTheWay covers it).
         if (UserGs < 2 && Apt.Spots.Any(sp => (sp.P - u).Length < sp.RadiusM + 5)) return false;
         var ufwd = V2.FromBearing(UserTrack);
@@ -11800,6 +11908,13 @@ public sealed partial class TrafficWorld
         var crossSec = CrossSec(f, st);
         if (ArrivalEta(runway) is var eta && eta < Math.Max(60, crossSec + 30)) return $"an arrival {eta:0} s out";
         if (Flights.FirstOrDefault(o => o != f && o.Rwy?.Runway == runway && o.Phase is "lined up" or "takeoff roll" && !PassedCrossing(o, f, st) && !DepartureYields(o, f, st)) is { } dep) return $"{dep.Callsign} departing";
+        // Just airborne isn't past (user, 27 Dec, KSJC: "review swa4085's runway crossing" — SWA4085 crossed 30R as SWA8503
+        // lifted off 450 m short of the crossing, and went over it at 354 ft): a departure off this runway still low and not
+        // yet 300 m past the crossing keeps it shut, as real controllers wait for it to pass.
+        if (f.Path is { } cp && Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.Kind == "departure" && o.Rwy is { } orw && orw.Runway == runway
+                && o.AltFt - orw.ElevationFt < 1500 && orw.Along(o.Pos) < orw.Along(cp.At(st.S).p) + 300
+                && orw.Along(o.Pos) > -300 && Math.Abs(orw.Offset(o.Pos)) < 600) is { } air)
+            return $"{air.Callsign} just airborne, not past the crossing yet";
         // First come, first served at the same runway (14 Dec test: SCX560 at the hold line first watched DAL504 and then
         // DAL503, both arriving there after it, take the gaps in turn): one that has waited longer and could go now —
         // not at a crossing well apart, which may go at the same time — goes first.
@@ -12606,6 +12721,21 @@ public sealed partial class TrafficWorld
                 targetIas = Math.Max(f.P.V2 + 20, f.AltFt < 10000 ? Math.Min(250, dsr.IasMid[kNm]) : Math.Min(340, dsr.IasMid[kNm]));
         }
         if (!double.IsNaN(f.DepSpeedCap) && agl > 1500) targetIas = Math.Min(targetIas, Math.Max(f.P.V2 + 20, f.DepSpeedCap));
+        // Never slower than the user closing in behind on the same way out (agreed 27 Dec, KSJC: the user, 1½ min behind
+        // SWA4387 at 230–240 kt, caught it — 0.9–1.1 nm and about 550 ft for minutes): it gets the speed it needs, within
+        // 250 kt below 10,000 ft.
+        f.UserCatchIas = double.NaN;
+        if (agl > 1500 && UserTraffic() is { } me && me.Phase == "user" && Math.Abs(Geo2.Diff(me.Track, f.Heading)) < 60)
+        {
+            var rel = f.Pos - me.Pos;
+            var behind = V2.Dot(rel, V2.FromBearing(me.Track));
+            if (behind > 0 && behind < 8 * Geo2.MPerNm && Math.Abs(me.AltFt - f.AltFt) < 2500 && me.GsKt > f.Gs + 5)
+            {
+                var want = f.Ias + (me.GsKt - f.Gs) + 10;
+                targetIas = Math.Max(targetIas, Math.Min(f.AltFt < 10000 ? 250 : IasCap(f), want));
+                f.UserCatchIas = targetIas;
+            }
+        }
         // 91.117(b): 200 knots at or below 2,500 ft within 4 nm of a Class C or D airport.
         if (agl <= 2500 && f.Pos.Length < 4 * Geo2.MPerNm && Airspace.Has200KnotArea(Apt.Icao)) targetIas = Math.Min(targetIas, 200);
         // The SID's published speed limits.
@@ -12786,6 +12916,17 @@ public sealed partial class TrafficWorld
     /// maintain 1,000 ft below the lowest the arrival will be (in whole thousands), as departure control would —
     /// whatever its SID, radar vectors included. NaN when nothing's in the way.
     /// </summary>
+    /// <summary>The lower edge of real departures' heights off this runway over the next 2 nm (NaN: no real data).</summary>
+    private static double RealLowEdge(Flight d)
+    {
+        if (d.DepRef is not { } dr || double.IsNaN(d.DepRefS0)) return double.NaN;
+        var k = (int)Math.Round((d.S - d.DepRefS0) / Geo2.MPerNm);
+        var best = double.NaN;
+        for (var i = Math.Max(0, k); i <= k + 2 && i < dr.AltLo.Length; i++)
+            if (!double.IsNaN(dr.AltLo[i])) best = double.IsNaN(best) ? dr.AltLo[i] : Math.Max(best, dr.AltLo[i]);
+        return best;
+    }
+
     private double ProbeArrivals(Flight d, double climbFpm)
     {
         if (d.Path is null) return double.NaN;
@@ -12876,13 +13017,37 @@ public sealed partial class TrafficWorld
                 if (lat < 6 * Geo2.MPerNm) lowest = Math.Min(lowest, Math.Min(o.AltFt, oAlt));
                 if (lat < 5 * Geo2.MPerNm && Math.Abs(d.AltFt + climbFpm * t / 60 - oAlt) < 1000 && d.AltFt < oAlt) conflict = true;
             }
-            if (conflict && lowest < double.MaxValue) Stop(Math.Floor((lowest - 1000) / 1000) * 1000, $"{o.Callsign} ({o.Airport})", o.AltFt, o.Pos);
+            if (conflict && lowest < double.MaxValue)
+            {
+                var lvl = Math.Floor((lowest - 1000) / 1000) * 1000;
+                // Another airport's traffic (not the user, not the whole sky) above it is kept above by its own airport —
+                // its descent is stopped for this one — so this one isn't also stopped below where real departures off this
+                // runway are (agreed 27 Dec, KSJC: SWA4387 stopped at 3,000–4,000 ft eight times for KSFO arrivals up to 15 nm
+                // away while their descents were stopped for it; only one of the pair is limited).
+                if (o.Phase != "user" && o.Airport != "en route" && o.Kind == "arrival" && o.AltFt > d.AltFt && RealLowEdge(d) is var lo && !double.IsNaN(lo) && lvl < lo - 200)
+                {
+                    if (d.RealFloorSaid != o.Callsign) { d.RealFloorSaid = o.Callsign; Log($"{d.Callsign}: climbs on past {o.Callsign} ({o.Airport}) — kept above by {o.Airport}; real departures here are at {lo:N0} ft or more by now"); }
+                    continue;
+                }
+                Stop(lvl, $"{o.Callsign} ({o.Airport})", o.AltFt, o.Pos);
+            }
         }
         if (who is not null && d.StoppedFor != who)
         {
             d.StoppedFor = who;
             _climbStops++;
             Log($"{d.Callsign}: climb stopped at {Math.Max(stop, d.AltFt):N0} ft for {who} ({whoAlt:N0} ft, {whoNm:0.0} nm)");
+        }
+        // A stop isn't lifted while the one it was for is still close above (agreed 27 Dec, KATL: DAL2716 was stopped at
+        // 6,000 ft for FFT4435; FFT4435 was re-planned onto a new path, the projection no longer met, the stop lifted and
+        // DAL2716 climbed to within 2.6 nm and 880 ft of it): kept until that one is 6 nm or more away or no longer above.
+        if (who is null && d.StoppedFor is { } was && !double.IsNaN(d.ClimbStop))
+        {
+            var name = was.Split(' ')[0];
+            var still = Flights.FirstOrDefault(a => a.Callsign == name && !a.Done && !a.OnGround) is { } af
+                ? (af.Pos - d.Pos).Length < 6 * Geo2.MPerNm && af.AltFt > d.AltFt - 300
+                : Others.FirstOrDefault(o => o.Callsign == name) is { } of && (of.Pos - d.Pos).Length < 6 * Geo2.MPerNm && of.AltFt > d.AltFt - 300;
+            if (still) return d.ClimbStop;
         }
         if (who is null) d.StoppedFor = null;
         return stop;
@@ -13401,6 +13566,10 @@ public sealed partial class TrafficWorld
                 if ((o.Pos - d.Pos).Length >= 3 * Geo2.MPerNm || Math.Abs(o.AltFt - d.AltFt) >= 900) continue;
                 // A departure off one parallel while an arrival is on final to another, near the field, is legal.
                 if (o.Kind == "arrival" && o.Phase is "final" or "approach" && d.Pos.Length < 6 * Geo2.MPerNm) continue;
+                // …whatever its phase is called, once it's within 10 nm of a parallel runway's threshold (agreed 27 Dec, KATL:
+                // DAL2341 off 26L and DAL360 on its way in to 26R, 1.9 nm and 460 ft — ATL's normal close pair).
+                if (o.Kind == "arrival" && o.Rwy is { } oar && d.Rwy is { } ddr && oar.Runway != ddr.Runway && Math.Abs(Geo2.Diff(oar.Heading, ddr.Heading)) < 10
+                    && o.ThrS - o.S < 10 * Geo2.MPerNm && d.Pos.Length < 6 * Geo2.MPerNm) continue;
                 // Two departures off different parallel runways at once, near the field: legal (diverging SIDs).
                 if (o.Kind == "departure" && o.Rwy is not null && d.Rwy is not null && o.Rwy.Runway != d.Rwy.Runway && d.Pos.Length < 6 * Geo2.MPerNm && o.Pos.Length < 6 * Geo2.MPerNm) continue;
                 var key = (d.Callsign, o.Callsign);

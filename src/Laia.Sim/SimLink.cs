@@ -27,6 +27,8 @@ internal sealed class SimLink : IDisposable
     public Func<ServerInfo?>? Server { get; set; }
     /// <summary>Release D: who this pilot is — their LAIA Sim's ID, their SimBrief username, VATSIM mode — sent with every update.</summary>
     public Func<(string id, string simBrief, bool vatsim)>? Pilot { get; set; }
+    /// <summary>Release D: this pilot's gate choices (departure, arrival, the plan they're for).</summary>
+    public Func<(string dep, string arr, string forPlan)>? Gates { get; set; }
     /// <summary>World's reason for putting this pilot in VATSIM mode itself (null when it hasn't).</summary>
     public string? VatsimBecause { get; private set; }
     public event Action<string?>? VatsimBecauseChanged;
@@ -216,6 +218,7 @@ internal sealed class SimLink : IDisposable
                 var server = Server?.Invoke();
                 var snap = Snapshot();
                 if (Pilot?.Invoke() is { } who) { snap.PilotId = who.id; snap.SimBriefUser = who.simBrief; snap.VatsimMode = who.vatsim; }
+                if (Gates?.Invoke() is { } gs) { snap.DepGate = gs.dep; snap.ArrGate = gs.arr; snap.GatesFor = gs.forPlan; }
                 snap.SimVersion = Version;
                 if (server is not null && (snap.Connected || lastSentConnected))
                 {

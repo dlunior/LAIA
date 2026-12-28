@@ -162,6 +162,36 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         return (null, "no real gate data for this flight");
     }
 
+    /// <summary>
+    /// Release D: a pilot's gate lists for their own plan, for LAIA Sim's Flight plan page (user, 27 Dec: gates move into
+    /// LAIA Sim, each pilot's own).
+    /// </summary>
+    public object GatesFor(string origin, string destination, string callsign)
+    {
+        if (origin.Length == 0 || destination.Length == 0) return new { ok = false, message = "Load a SimBrief plan first." };
+        static List<string> Stands(AirportModel? m) => m is null ? new() : m.Spots.Where(x => x.RadiusM >= 14 && x.Type is not (1 or 2 or 11 or 12 or 13)).Select(x => x.Label).Distinct().OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        var (dep, depWhy) = SuggestGate(origin, callsign, true, null);
+        var (arr, arrWhy) = SuggestGate(destination, callsign, false, null);
+        return new
+        {
+            ok = true, origin, destination, callsign,
+            gatesFor = $"{callsign}|{origin}|{destination}",
+            dep = new { suggested = dep, why = depWhy, options = Stands(airports.Model(origin)) },
+            arr = new { suggested = arr, why = arrWhy, options = Stands(airports.Model(destination)) },
+        };
+    }
+
+    /// <summary>The flying pilot's gate choices from their LAIA Sim (Release D): taken as the user's gates when they change.</summary>
+    public void PilotGates(string gatesFor, string dep, string arr)
+    {
+        var plan = simBrief.Plan;
+        if (plan is null || gatesFor != $"{plan.Callsign}|{plan.Origin}|{plan.Destination}") return;
+        var d = dep.Length == 0 ? null : dep; var a = arr.Length == 0 ? null : arr;
+        if (d == _userDepGate && a == _userArrGate && _userGatesPlan == gatesFor) return;
+        _userGatesPlan = gatesFor;
+        SetUserGates(d, a);
+    }
+
     /// <summary>The control page's gate boxes: the plan's two airports, their stands, LAIA's suggestion and the choice.</summary>
     public object UserGates()
     {
@@ -1296,6 +1326,9 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
 
     /// <summary>Separation for the whole-sky flights near the user (see EnRouteSeparation): against each other, the
     /// user and the airports' aircraft.</summary>
+    /// <summary>When to clear the user's space after a resume (agreed 27 Dec) — a few seconds on, once their arrival is known.</summary>
+    private DateTime? _clearSpaceAt;
+
     private void SeparateEnRoute(AircraftState sim, List<Laia.Server.TrafficCore.NetLeg> legs)
     {
         var obs = new List<EnRouteSeparation.Obstacle>();
@@ -1429,6 +1462,14 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 var vs = NetRate(l) ?? (NetworkModel.At(l, clock + 0.25) is { } q ? (q.AltFt - p.AltFt) * 4 : 0);
                 list.Add(new TrafficWorld.Foreign(l.Callsign, "en route", vs < -300 ? "arrival" : "departure", w.Apt.Map.ToXY(p.Lat, p.Lon), a, vs, p.GsKt, p.Heading, p.Phase, true));
             }
+            // The other pilots flying (Release D, agreed 27 Dec: "AI kept clear of every pilot at the airports too"): this
+            // airport's climbs stop below them, its descents above, its take-offs wait — as for any other airport's traffic.
+            if (OtherPilots?.Invoke() is { Count: > 0 } ops)
+                foreach (var op in ops)
+                {
+                    if (op.onGround || Geo2.DistanceNm(op.lat, op.lon, w.Apt.Data.Lat, w.Apt.Data.Lon) > 80) continue;
+                    list.Add(new TrafficWorld.Foreign(op.name, "pilot", "pilot", w.Apt.Map.ToXY(op.lat, op.lon), op.altFt, op.vs, op.gs, op.hdg, "pilot", false));
+                }
             w.Others = list;
             // The other airports' landing runways in use (in this airport's frame), within 40 nm: the approach here is
             // picked to keep clear of their finals when the ATIS doesn't name one (LGA's RNAV X or Y 31 by JFK's flow).
@@ -1511,14 +1552,14 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 if (still && armed) { _pause = PauseState.Paused; _pauseStepAt = now; log.LogInformation("{cs} (you): paused in the air (not moving for 15 s) — out of the landing order; the traffic ignores you until you resume", UserCallsignOf(sim) ?? "you"); }
                 break;
             case PauseState.Paused:
-                if (moved || !airborne) { _pause = PauseState.None; log.LogInformation("{cs} (you): moving again without Ready to resume — fitted back in now; traffic close by may need sharp turns or level-offs", UserCallsignOf(sim) ?? "you"); }
+                if (moved || !airborne) { _pause = PauseState.None; _clearSpaceAt = DateTime.UtcNow.AddSeconds(4); log.LogInformation("{cs} (you): moving again without Ready to resume — fitted back in now; traffic inside your space is placed again behind you", UserCallsignOf(sim) ?? "you"); }
                 break;
             case PauseState.Preparing:
             case PauseState.Ready:
                 if (moved || !airborne)
                 {
                     log.LogInformation("{cs} (you): unpaused — carrying on", UserCallsignOf(sim) ?? "you");
-                    _pause = PauseState.None; break;
+                    _pause = PauseState.None; _clearSpaceAt = DateTime.UtcNow.AddSeconds(4); break;
                 }
                 if (_pause == PauseState.Preparing)
                 {
@@ -2606,6 +2647,11 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     partSw.Restart();
                     if (live && now - lastWorldCheck > 5) { UpdateWorld(sim!); lastWorldCheck = now; Part("airport check"); }
                     AirportsAwake = Worlds().Count(x => x != _testWorld && x.Automatic);
+                    if (_clearSpaceAt is { } csa && DateTime.UtcNow >= csa)
+                    {
+                        _clearSpaceAt = null;
+                        try { foreach (var cw in new[] { _world, _ahead }) cw?.ClearUserSpace(); } catch (Exception ex) { log.LogInformation("Clearing your space failed: {msg}", ex.Message); }
+                    }
                     if (now - _othersAt > 1) { _othersAt = now; ShareTraffic(); Part("sharing between airports"); }
                     if (live) UpdateFlCorrection(sim!);
                     if (live) { try { UpdatePause(sim!); } catch (Exception ex) { log.LogInformation("Pause check failed: {msg}", ex.Message); } }

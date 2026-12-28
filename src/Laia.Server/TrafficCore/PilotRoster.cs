@@ -136,7 +136,12 @@ public sealed class PilotRoster
             if (o == me || !o.State.Connected) continue;
             var s = o.State;
             if (Geo2.DistanceNm(me.State.Lat, me.State.Lon, s.Lat, s.Lon) > 80 || Math.Abs(me.State.AltitudeFt - s.AltitudeFt) > 20000) continue;
-            res.Add(Draw(o));
+            var d = Draw(o);
+            // On the receiver's scale, as LAIA's own traffic is drawn: the other pilot's flight level plus the receiver's
+            // true − pressure (both read the same altimeter setting, so they see each other where their altimeters say).
+            if (o.State.PressureAltFt != 0 && me.State.PressureAltFt != 0 && !o.State.OnGround)
+                d.AltFt = o.State.PressureAltFt + Math.Clamp(me.State.AltitudeFt - me.State.PressureAltFt, -3000, 3000);
+            res.Add(d);
         }
         return res;
     }
@@ -170,6 +175,13 @@ public sealed class PilotRoster
     }
 
     /// <summary>For the map and "Who's flying" (user, 27 Dec: "Gold is good, with callsign DEP-ARR ATL").</summary>
+    /// <summary>
+    /// A pilot's height on the standard pressure scale LAIA's traffic flies by — their flight level as their altimeter
+    /// shows it on 29.92, not the true altitude the sim also reports (user, 27 Dec: "I am still concerned im not being seen
+    /// at the proper altitude" — the map said FL354 at FL350: it was his true altitude, 35,4xx ft on a cold day).
+    /// </summary>
+    public static double LevelFt(AircraftState s) => s.PressureAltFt != 0 ? s.PressureAltFt : s.AltitudeFt;
+
     public List<object> MapList() => Live().Select(p => (object)new
     {
         id = "pilot-" + (p.Id.Length > 12 ? p.Id[..12] : p.Id),
@@ -178,7 +190,7 @@ public sealed class PilotRoster
         arr = p.PlanDestination,
         type = p.PlanAircraft,
         lat = Math.Round(p.State.Lat, 5), lon = Math.Round(p.State.Lon, 5),
-        alt = Math.Round(p.State.AltitudeFt), hdg = Math.Round(p.State.HeadingTrue), gs = Math.Round(p.State.GroundSpeed),
+        alt = Math.Round(LevelFt(p.State)), hdg = Math.Round(p.State.HeadingTrue), gs = Math.Round(p.State.GroundSpeed),
         onGround = p.State.OnGround,
         vatsim = p.Quiet,
         minutes = (int)(DateTime.UtcNow - p.FirstSeenUtc).TotalMinutes,
