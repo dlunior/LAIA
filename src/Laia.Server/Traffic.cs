@@ -1296,6 +1296,9 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
 
     /// <summary>Separation for the whole-sky flights near the user (see EnRouteSeparation): against each other, the
     /// user and the airports' aircraft.</summary>
+    /// <summary>When to clear the user's space after a resume (agreed 27 Dec) — a few seconds on, once their arrival is known.</summary>
+    private DateTime? _clearSpaceAt;
+
     private void SeparateEnRoute(AircraftState sim, List<Laia.Server.TrafficCore.NetLeg> legs)
     {
         var obs = new List<EnRouteSeparation.Obstacle>();
@@ -1511,14 +1514,14 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 if (still && armed) { _pause = PauseState.Paused; _pauseStepAt = now; log.LogInformation("{cs} (you): paused in the air (not moving for 15 s) — out of the landing order; the traffic ignores you until you resume", UserCallsignOf(sim) ?? "you"); }
                 break;
             case PauseState.Paused:
-                if (moved || !airborne) { _pause = PauseState.None; log.LogInformation("{cs} (you): moving again without Ready to resume — fitted back in now; traffic close by may need sharp turns or level-offs", UserCallsignOf(sim) ?? "you"); }
+                if (moved || !airborne) { _pause = PauseState.None; _clearSpaceAt = DateTime.UtcNow.AddSeconds(4); log.LogInformation("{cs} (you): moving again without Ready to resume — fitted back in now; traffic inside your space is placed again behind you", UserCallsignOf(sim) ?? "you"); }
                 break;
             case PauseState.Preparing:
             case PauseState.Ready:
                 if (moved || !airborne)
                 {
                     log.LogInformation("{cs} (you): unpaused — carrying on", UserCallsignOf(sim) ?? "you");
-                    _pause = PauseState.None; break;
+                    _pause = PauseState.None; _clearSpaceAt = DateTime.UtcNow.AddSeconds(4); break;
                 }
                 if (_pause == PauseState.Preparing)
                 {
@@ -2606,6 +2609,11 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                     partSw.Restart();
                     if (live && now - lastWorldCheck > 5) { UpdateWorld(sim!); lastWorldCheck = now; Part("airport check"); }
                     AirportsAwake = Worlds().Count(x => x != _testWorld && x.Automatic);
+                    if (_clearSpaceAt is { } csa && DateTime.UtcNow >= csa)
+                    {
+                        _clearSpaceAt = null;
+                        try { foreach (var cw in new[] { _world, _ahead }) cw?.ClearUserSpace(); } catch (Exception ex) { log.LogInformation("Clearing your space failed: {msg}", ex.Message); }
+                    }
                     if (now - _othersAt > 1) { _othersAt = now; ShareTraffic(); Part("sharing between airports"); }
                     if (live) UpdateFlCorrection(sim!);
                     if (live) { try { UpdatePause(sim!); } catch (Exception ex) { log.LogInformation("Pause check failed: {msg}", ex.Message); } }

@@ -2613,7 +2613,11 @@ public sealed partial class TrafficWorld
         if (ArrRwy is null) SelectRunways(true);
         rwy ??= ArrRwy;
         var taken = Flights.Where(o => !o.Done && o.Kind == "arrival" && !o.OnGround && o.Rwy is not null && rwy is not null && o.Rwy.Runway == rwy.Runway)
-            .Select(o => o.Phase == "go-around" ? 12.0 : (o.ThrS - o.S) / Geo2.MPerNm).OrderBy(x => x).ToList();
+            .Select(o => o.Phase == "go-around" ? 12.0 : (o.ThrS - o.S) / Geo2.MPerNm).ToList();
+        // The user landing on this runway holds their place too (agreed 27 Dec, KATL: woken with the user on a 14 nm final,
+        // SWA483 was placed 1.3 nm ahead of them at their height and DAL471 6 nm ahead).
+        if (UserArr is { Rwy: { } urw } ua && rwy is not null && urw.Runway == rwy.Runway && !UserOnGround) taken.Add((ua.ThrS - ua.S) / Geo2.MPerNm);
+        taken.Sort();
         var d = wantNm;
         for (var tries = 0; tries < 60; tries++)
         {
@@ -2622,6 +2626,55 @@ public sealed partial class TrafficWorld
             d = clash + need(clash + 5);
         }
         return -1;
+    }
+
+    /// <summary>Inside the user's space (agreed 27 Dec): within 5 nm and 1,500 ft of them, or on their runway's way in
+    /// within the gap needed ahead or behind them.</summary>
+    internal bool InUserSpace(Flight f)
+    {
+        if (UserPos is not { } u || UserOnGround || f.OnGround || f.Done) return false;
+        if ((f.Pos - u).Length < 5 * Geo2.MPerNm && Math.Abs(f.AltFt - UserAltFt) < 1500) return true;
+        if (f.Kind == "arrival" && UserArr is { Rwy: { } urw } ua && f.Rwy?.Runway == urw.Runway)
+        {
+            var mine = (ua.ThrS - ua.S) / Geo2.MPerNm; var its = (f.ThrS - f.S) / Geo2.MPerNm;
+            var need = InjectGap(double.NaN, double.NaN)(Math.Max(mine, its));
+            if (Math.Abs(mine - its) < need) return true;
+        }
+        return false;
+    }
+
+    /// <summary>A flight just placed inside the user's space is placed again further back, or not at all (logged).</summary>
+    private Flight? KeepClearOfUser(Flight? f, ScheduleLeg l, (RunwayEnd? rwy, (Procedure p, Transition? t)? star) plan, double d)
+    {
+        if (f is null || !InUserSpace(f)) return f;
+        Flights.Remove(f);
+        var need = InjectGap(double.NaN, double.NaN);
+        var d2 = ArrivalSlot(Math.Max(d, (UserArr is { } ua ? (ua.ThrS - ua.S) / Geo2.MPerNm : d)) + need(d + 5), plan.rwy);
+        var g = d2 > 0 ? SpawnArrival(d2, false, l, plan) : null;
+        if (g is not null && InUserSpace(g)) { Flights.Remove(g); g = null; }
+        Log(g is not null ? $"{l.Callsign}: would have started inside your space — started {d2:0} nm out instead" : $"{l.Callsign}: would have started inside your space and there's no room behind — left out of this arrival bank");
+        return g;
+    }
+
+    /// <summary>
+    /// Back from a pause with the airport still running (agreed 27 Dec): an arrival that ended up inside the user's space,
+    /// still more than 4 nm from its runway, is placed again behind them (or left out if there's no room) — not left for
+    /// the user to deal with.
+    /// </summary>
+    public void ClearUserSpace()
+    {
+        foreach (var f in Flights.Where(f => f.Kind == "arrival" && !f.Test && InUserSpace(f) && (f.ThrS - f.S) > 4 * Geo2.MPerNm).ToList())
+        {
+            var l = Schedule?.Legs.FirstOrDefault(x => x.Callsign == f.Callsign && x.Arr.Equals(Apt.Icao, StringComparison.OrdinalIgnoreCase));
+            Flights.Remove(f);
+            if (l is null) { Log($"{f.Callsign}: inside your space as you resumed — taken out (no schedule to place it again)"); continue; }
+            var plan = PlanArrival(l.Dep, l.Type, l.Callsign);
+            var mine = UserArr is { } ua ? (ua.ThrS - ua.S) / Geo2.MPerNm : 10;
+            var d = ArrivalSlot(mine + InjectGap(double.NaN, double.NaN)(mine + 5), plan.rwy);
+            var g = d > 0 ? SpawnArrival(d, false, l, plan) : null;
+            if (g is not null && InUserSpace(g)) { Flights.Remove(g); g = null; }
+            Log(g is not null ? $"{f.Callsign}: inside your space as you resumed — placed again {d:0} nm out, behind you" : $"{f.Callsign}: inside your space as you resumed — no room behind you; left out of this arrival bank");
+        }
     }
 
     /// <summary>
@@ -2936,7 +2989,7 @@ public sealed partial class TrafficWorld
                 var d = ArrivalSlot(Math.Clamp(Until(l.ArrMin) * 3.2, 7, 40), plan.rwy);
                 if (d < 0) break;
                 _done.Add(Key(l, 'A'));
-                SpawnArrival(d, false, l, plan);
+                KeepClearOfUser(SpawnArrival(d, false, l, plan), l, plan, d);
             }
             Log($"{me}: following the real {Schedule.Source} schedule ({deps.Count} departures and {arrs.Count} arrivals a week at {Level}; {(maxObjects >= 400 ? "no cap" : $"up to {maxObjects} aircraft, {maxActive} moving, airport size x{SizeFactor:0.0}")}); {placed} aircraft at the gates pushing back in the next {GateBeforeMin} minutes");
         }
@@ -3077,7 +3130,7 @@ public sealed partial class TrafficWorld
             var d = ArrivalSlot(Math.Clamp(u * 3.2, 7, 40), plan.rwy);
             if (d < 0) continue;
             _done.Add(Key(l, 'A'));
-            if (SpawnArrival(d, false, l, plan) is not null) { active++; Movements++; }
+            if (KeepClearOfUser(SpawnArrival(d, false, l, plan), l, plan, d) is not null) { active++; Movements++; }
         }
         // Too many parked aircraft: remove the ones with no flight soon.
         if (Flights.Count > maxObjects)
