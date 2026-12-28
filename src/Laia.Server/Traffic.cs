@@ -3029,6 +3029,8 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                             log.LogInformation("Whole sky slow: {ms:0} ms in one update — {why}", skyMs, _farSlowWhy.Count > 0 ? string.Join("; ", _farSlowWhy) : "no single part over 5 ms (the rest of the update's whole-sky work)");
                         }
                     }
+                    network.PilotFlights = seats.Where(x => x.Live).Select(x => x.Plan ?? (x.ServerPlan ? simBrief.Plan : null))
+                        .Where(p => p is { Callsign.Length: > 0, Origin.Length: > 0, Destination.Length: > 0 }).Select(p => (p!.Callsign, p.Origin, p.Destination)).ToList();
                     foreach (var st in seats) if (st.Live) { t_cur = st; UpdateWinds(st.Sim!, now); }
                     t_cur = null;
                     if (AirportStore.Nav is null && nasrDb.Nav is { } navLoaded) { AirportStore.Nav = navLoaded; airports.NavLoaded(); }
