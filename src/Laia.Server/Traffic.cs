@@ -1462,6 +1462,14 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 var vs = NetRate(l) ?? (NetworkModel.At(l, clock + 0.25) is { } q ? (q.AltFt - p.AltFt) * 4 : 0);
                 list.Add(new TrafficWorld.Foreign(l.Callsign, "en route", vs < -300 ? "arrival" : "departure", w.Apt.Map.ToXY(p.Lat, p.Lon), a, vs, p.GsKt, p.Heading, p.Phase, true));
             }
+            // The other pilots flying (Release D, agreed 27 Dec: "AI kept clear of every pilot at the airports too"): this
+            // airport's climbs stop below them, its descents above, its take-offs wait — as for any other airport's traffic.
+            if (OtherPilots?.Invoke() is { Count: > 0 } ops)
+                foreach (var op in ops)
+                {
+                    if (op.onGround || Geo2.DistanceNm(op.lat, op.lon, w.Apt.Data.Lat, w.Apt.Data.Lon) > 80) continue;
+                    list.Add(new TrafficWorld.Foreign(op.name, "pilot", "pilot", w.Apt.Map.ToXY(op.lat, op.lon), op.altFt, op.vs, op.gs, op.hdg, "pilot", false));
+                }
             w.Others = list;
             // The other airports' landing runways in use (in this airport's frame), within 40 nm: the approach here is
             // picked to keep clear of their finals when the ATIS doesn't name one (LGA's RNAV X or Y 31 by JFK's flow).

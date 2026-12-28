@@ -13024,7 +13024,7 @@ public sealed partial class TrafficWorld
                 // its descent is stopped for this one — so this one isn't also stopped below where real departures off this
                 // runway are (agreed 27 Dec, KSJC: SWA4387 stopped at 3,000–4,000 ft eight times for KSFO arrivals up to 15 nm
                 // away while their descents were stopped for it; only one of the pair is limited).
-                if (o.Phase != "user" && o.Kind == "arrival" && o.AltFt > d.AltFt && RealLowEdge(d) is var lo && !double.IsNaN(lo) && lvl < lo - 200)
+                if (o.Phase != "user" && o.Airport != "en route" && o.Kind == "arrival" && o.AltFt > d.AltFt && RealLowEdge(d) is var lo && !double.IsNaN(lo) && lvl < lo - 200)
                 {
                     if (d.RealFloorSaid != o.Callsign) { d.RealFloorSaid = o.Callsign; Log($"{d.Callsign}: climbs on past {o.Callsign} ({o.Airport}) — kept above by {o.Airport}; real departures here are at {lo:N0} ft or more by now"); }
                     continue;
