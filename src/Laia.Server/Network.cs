@@ -334,7 +334,10 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
     /// 14 Dec: "if a human user flies an identical callsign and city pairing to one of LAIA's AI aircraft, the user
     /// aircraft stays, the AI one is removed").</summary>
     public (string cs, string dep, string arr)? UserFlight { get; set; }
-    private bool IsUsers(NetLeg l) => UserFlight is { } u && l.Flight.Equals(u.cs, StringComparison.OrdinalIgnoreCase)
+    /// <summary>Release D2b: every pilot's flight (the same rule for each of them).</summary>
+    public volatile List<(string cs, string dep, string arr)> PilotFlights = new();
+    private bool IsUsers(NetLeg l) => UserFlight is { } u && Same(l, u) || PilotFlights.Any(u2 => Same(l, u2));
+    private static bool Same(NetLeg l, (string cs, string dep, string arr) u) => l.Flight.Equals(u.cs, StringComparison.OrdinalIgnoreCase)
         && l.Dep.Equals(u.dep, StringComparison.OrdinalIgnoreCase) && l.Arr.Equals(u.arr, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Flights in the air now within a radius, nearest first, leaving out the airports run in detail.</summary>

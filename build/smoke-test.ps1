@@ -176,6 +176,14 @@ $o2 = @{ connected = $true; simulator = "MSFS 2024"; lat = 40.80; lon = -73.90; 
 $r2 = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:47801/api/sim/state" -ContentType "application/json" -Body ($o2 | ConvertTo-Json)
 Write-Host "second pilot's reply: $($r2.traffic | ConvertTo-Json -Compress)"
 if (-not (@($r2.traffic) | Where-Object { $_.id -like "pilot-*" })) { Fail "the second pilot doesn't see the first pilot" }
+# Release D2b: the second pilot has a seat of their own — LAIA's traffic near them is in their own reply too.
+Start-Sleep 2
+$r2 = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:47801/api/sim/state" -ContentType "application/json" -Body ($o2 | ConvertTo-Json)
+Write-Host "second pilot's reply (again): $($r2.traffic | ConvertTo-Json -Compress)"
+if (-not (@($r2.traffic) | Where-Object { $_.id -notlike "pilot-*" })) { Fail "the second pilot doesn't get LAIA's traffic near them (Release D2b: every pilot their own seat)" }
+$seats = Invoke-RestMethod "http://127.0.0.1:47801/api/seats"
+Write-Host "seats: $($seats | ConvertTo-Json -Compress -Depth 4)"
+if (@($seats).Count -lt 2) { Fail "the admin page's load per pilot doesn't list both pilots" }
 $ps = Invoke-RestMethod "http://127.0.0.1:47801/api/pilots"
 Write-Host "pilots: $($ps | ConvertTo-Json -Compress)"
 if (@($ps).Count -lt 2) { Fail "Who's flying doesn't list both pilots" }

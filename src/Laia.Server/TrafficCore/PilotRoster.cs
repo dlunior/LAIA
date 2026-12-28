@@ -196,3 +196,31 @@ public sealed class PilotRoster
         minutes = (int)(DateTime.UtcNow - p.FirstSeenUtc).TotalMinutes,
     }).ToList();
 }
+
+/// <summary>
+/// Two pilots wanting one gate (Release D2b, user 27 Dec: "First to actually take the spot"): whoever parks there first has
+/// it. Choosing it, or flying towards it, holds nothing against another pilot; a pilot whose gate is taken by another pilot
+/// parked on it gets the nearest stand that's as big and free, and a notice saying so.
+/// </summary>
+public static class PilotGateRule
+{
+    /// <summary>The stand another pilot is parked on (within its radius + 15 m), or null.</summary>
+    public static AirportModel.ParkingSpot? ParkedOn(AirportModel apt, V2 p)
+    {
+        var best = apt.Spots.MinBy(sp => (sp.P - p).Length);
+        return best is not null && (best.P - p).Length <= Math.Max(best.RadiusM + 15, 30) ? best : null;
+    }
+
+    /// <summary>Taken: the stand itself, or one drawn over it, has another pilot parked on it.</summary>
+    public static bool Taken(AirportModel.ParkingSpot want, IEnumerable<AirportModel.ParkingSpot> parked) =>
+        parked.Any(o => o == want || want.Overlaps.Contains(o) || o.Overlaps.Contains(want));
+
+    /// <summary>The nearest stand to <paramref name="want"/> at least as big, of a passenger kind, and not taken.</summary>
+    public static AirportModel.ParkingSpot? Instead(AirportModel apt, AirportModel.ParkingSpot want, IReadOnlyCollection<AirportModel.ParkingSpot> parked)
+    {
+        return apt.Spots
+            .Where(s => s != want && s.RadiusM >= want.RadiusM - 0.5 && s.Type is not (1 or 2 or 11 or 12 or 13) && !Taken(s, parked))
+            .OrderBy(s => (s.P - want.P).Length)
+            .FirstOrDefault();
+    }
+}

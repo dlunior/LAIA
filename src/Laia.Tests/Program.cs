@@ -110,7 +110,7 @@ Console.WriteLine("== Release D: more than one pilot (a pretend second pilot)");
     var b = roster.Seen(St("pilotB", 33.96, -118.30, 5000), "10.0.0.3");
     roster.PlanLoaded(b, "UAL455", "KSFO", "KLAX", "B738");
     Check(roster.Live().Count == 2, $"two pilots flying ({roster.Live().Count})");
-    Check(roster.Driver() == a, "the airports are built around the first to connect (for now, D1)");
+    Check(roster.Driver() == a, "the first to connect is listed first (the home seat, Release D2b)");
     var forB = roster.DrawFor(b);
     Check(forB.Count == 1 && forB[0].Callsign == "DAL1196" && forB[0].Airline == "DAL" && forB[0].Type == "A319", $"the second pilot sees the first as DAL A319 ({string.Join(",", forB.Select(x => $"{x.Callsign} {x.Airline} {x.Type}"))})");
     var forA = roster.DrawFor(a);
@@ -138,6 +138,24 @@ Console.WriteLine("== Release D: more than one pilot (a pretend second pilot)");
     // A LAIA Sim from before Release D (no ID): known by its address.
     var old = roster.Seen(new Laia.Common.SimConnect.AircraftState { Connected = true, Lat = 1, Lon = 1 }, "10.0.0.9");
     Check(old.Id == "ip:10.0.0.9", "an older LAIA Sim with no ID is known by its address");
+}
+
+Console.WriteLine("== Release D2b: first to park gets the gate");
+{
+    var apt = new AirportModel(TestAirport.Build(false));
+    var stands = apt.Spots.Where(x => x.RadiusM >= 14 && x.Type is not (1 or 2 or 11 or 12 or 13)).ToList();
+    Check(stands.Count >= 3, $"the test airport has stands ({stands.Count})");
+    var want = stands[0];
+    var parkedThere = PilotGateRule.ParkedOn(apt, want.P + new V2(3, 2));
+    Check(parkedThere == want, "a pilot stopped on a stand is parked on it");
+    Check(PilotGateRule.ParkedOn(apt, want.P + new V2(400, 400)) != want, "a pilot far from it isn't");
+    var parked = new List<AirportModel.ParkingSpot> { want };
+    Check(PilotGateRule.Taken(want, parked), "the gate another pilot is parked on is taken");
+    var instead = PilotGateRule.Instead(apt, want, parked);
+    Check(instead is not null && instead != want && instead.RadiusM >= want.RadiusM - 0.5, $"the other pilot gets the nearest stand as big ({instead?.Label} for {want.Label})");
+    var nearest = stands.Where(s => s != want && s.RadiusM >= want.RadiusM - 0.5).MinBy(s => (s.P - want.P).Length);
+    Check(instead == nearest, "and it's the nearest suitable one");
+    Check(!PilotGateRule.Taken(want, new List<AirportModel.ParkingSpot>()), "a gate merely chosen (nobody parked) holds nothing against the other pilot");
 }
 
 Console.WriteLine("== Taxi routes make no hairpin turns (KLAX, 26 Dec: \"via D, D7, E7, E6\" — 30 m up E7 and about 160° back down its corner piece)");

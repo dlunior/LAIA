@@ -10,6 +10,9 @@ namespace Laia.Server;
 public sealed class Pilots
 {
     private readonly PilotRoster _r = new();
+    /// <summary>Each pilot's whole SimBrief plan (Release D2b: their seat flies by it — STAR, gates, destination).</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, FlightPlan> _plans = new();
+    public FlightPlan? PlanOf(Pilot p) => _plans.TryGetValue(p.Id, out var fp) ? fp : null;
 
     public Pilots(FrequencyDb freqs, ILogger<Pilots> log)
     {
@@ -20,6 +23,7 @@ public sealed class Pilots
             {
                 var (plan, status) = await SimBriefService.FetchAsync(user, freqs);
                 p.PlanStatus = status;
+                if (plan is not null) _plans[p.Id] = plan;
                 if (plan is not null) _r.PlanLoaded(p, plan.Callsign, plan.Origin, plan.Destination, plan.Aircraft);
             }
             catch (Exception ex) { p.PlanStatus = "Couldn't load SimBrief plan: " + ex.Message; }

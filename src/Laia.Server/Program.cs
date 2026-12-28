@@ -94,11 +94,11 @@ var mapHtml = Resource("map.html");
 // Release D: the other pilots for the whole sky to keep clear of, and every pilot for the map.
 {
     var pl = app.Services.GetRequiredService<Pilots>();
+    // Every pilot with their ID: each pilot's seat leaves out its own pilot (Release D2b).
     TrafficEngine.OtherPilots = () =>
     {
-        var drv = pl.Driver();
-        return pl.Live().Where(p => p != drv && p.State.Connected)
-            .Select(p => (Pilots.Name(p), p.State.Lat, p.State.Lon, p.State.HeadingTrue, p.State.GroundSpeed, Laia.Server.TrafficCore.PilotRoster.LevelFt(p.State), p.State.VerticalSpeed, p.State.OnGround)).ToList();
+        return pl.Live().Where(p => p.State.Connected)
+            .Select(p => (p.Id, Pilots.Name(p), p.State.Lat, p.State.Lon, p.State.HeadingTrue, p.State.GroundSpeed, Laia.Server.TrafficCore.PilotRoster.LevelFt(p.State), p.State.VerticalSpeed, p.State.OnGround)).ToList();
     };
     TrafficEngine.PilotsForMap = pl.MapList;
     var te = app.Services.GetRequiredService<TrafficEngine>();
@@ -172,33 +172,36 @@ app.MapPost("/api/sim/state", async (HttpContext ctx, ServerState s, SimBriefSer
 {
     var st = await JsonSerializer.DeserializeAsync<Laia.Common.SimConnect.AircraftState>(ctx.Request.Body, jsonOpts);
     if (st is null) return Results.BadRequest();
-    // Release D: every LAIA Sim is a pilot of its own. For now (D1) the airports and notices are built around one of them —
-    // the first to connect who isn't in VATSIM mode — as they were around the single pilot; the others are drawn in each
-    // other's sims and shown on the map.
+    // Release D2b: every LAIA Sim is a pilot with a seat of their own — their own airports, landing and departure order,
+    // notices, taxi routes and pause handling. A pilot in VATSIM mode (their choice, or asked to refile) gets nothing from
+    // LAIA and their seat sleeps like a closed sim; the others still see them.
     var pilot = pilots.Seen(st, ctx.Connection.RemoteIpAddress?.ToString());
-    var driver = pilots.Driver();
-    var drives = driver == pilot;
     var reply = new Laia.Common.SimConnect.SimStateReply { ServerTimeMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Motion = traffic.Motion, VatsimBecause = pilot.VatsimBecause };
-    if (!drives)
+    if (pilot.Quiet)
     {
-        if (st.Connected) reply.Traffic = pilots.DrawFor(pilot);
+        traffic.PilotQuiet(pilot.Id);
         return Results.Json(reply, jsonOpts);
     }
-    s.TouchSim(ctx.Connection.RemoteIpAddress?.ToString(), null);
-    var justConnected = s.SetSim(st);
-    if (st.GatesFor.Length > 0) traffic.PilotGates(st.GatesFor, st.DepGate, st.ArrGate);
-    if (st.SimBriefUser.Length > 0) sb.UserOverride = st.SimBriefUser;
-    if (st.Connected && (justConnected || DateTime.UtcNow - sb.LastAttemptUtc > TimeSpan.FromMinutes(15)))
-        _ = Task.Run(sb.RefreshAsync);
+    // The first pilot has the home seat (World's own SimBrief setting and the admin page are theirs, as before Release D).
+    var home = traffic.PilotState(pilot.Id, st, pilots.PlanOf(pilot), Pilots.Name(pilot));
+    if (home)
+    {
+        s.TouchSim(ctx.Connection.RemoteIpAddress?.ToString(), null);
+        var justConnected = s.SetSim(st);
+        if (st.SimBriefUser.Length > 0) sb.UserOverride = st.SimBriefUser;
+        if (st.Connected && (justConnected || DateTime.UtcNow - sb.LastAttemptUtc > TimeSpan.FromMinutes(15)))
+            _ = Task.Run(sb.RefreshAsync);
+    }
+    if (st.GatesFor.Length > 0) traffic.PilotGates(pilot.Id, st.GatesFor, st.DepGate, st.ArrGate);
     // The reply carries the AI traffic for LAIA Sim to draw, and the other pilots near them.
-    reply.Traffic = st.Connected ? traffic.Snapshot() : new();
+    reply.Traffic = st.Connected ? traffic.Snapshot(pilot.Id) : new();
     if (st.Connected && pilots.DrawFor(pilot) is { Count: > 0 } others) reply.Traffic = reply.Traffic.Concat(others).ToList();   // a copy: the snapshot is shared
     if (st.Connected)
     {
         try { var need = traffic.NeededAirports(st); if (need.Count > 0) reply.NeedAirports = need; } catch { }
         try { var sch = traffic.NeededSchedules(st); if (sch.Count > 0) reply.NeedSchedules = sch; } catch { }
         reply.NeedCatalog = !src.HasCatalog;
-        try { reply.Notices = traffic.UserNotices(); } catch { }
+        try { reply.Notices = traffic.UserNotices(pilot.Id); } catch { }
     }
     reply.NeedNetwork = src.HasCatalog && net.Wanted();
     return Results.Json(reply, jsonOpts);
@@ -224,6 +227,8 @@ app.MapPost("/api/feedback", async (HttpContext ctx, SettingsStore st, ServerSta
 app.MapGet("/download/laia-sim", (ServerState s) => Results.Redirect($"https://github.com/dlunior/LAIA/releases/download/v{s.Version}/LAIA-Sim-Setup.zip"));
 // Who's flying (Release D): every pilot, for the users' page and the admin page.
 app.MapGet("/api/pilots", (Pilots p) => Results.Json(p.MapList(), jsonOpts));
+// Each pilot's load (Release D2b): their airports and aircraft, for the admin page.
+app.MapGet("/api/seats", (TrafficEngine t) => Results.Json(t.SeatLoad(), jsonOpts));
 // One admin page (user, 25 Dec: "having two spots with the same info and options is confusing" — Real world was set on
 // the NAS's page while the NUC ran Peak): the Hub's page shows and controls World through the Hub (/w/... is passed to
 // World when World is up; while it's down the Hub runs the world and its page works on itself).
