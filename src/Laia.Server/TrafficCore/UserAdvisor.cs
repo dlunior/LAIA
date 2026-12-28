@@ -1026,10 +1026,15 @@ public sealed partial class TrafficWorld
             var apart = (ahead.Pos - u).Length / Geo2.MPerNm;
             var closing = !double.IsNaN(_tightWas) && apart < _tightWas - 0.02;
             _tightWas = apart;
-            if (apart < 4 && closing)
+            // Once given, the warning stays (agreed 27 Dec, KATL: it and "reduce speed to 180" swapped every second for 13 s
+            // as "closing" flickered update to update): until it's 4.5 nm or more behind, or 20 s without closing.
+            if (apart < 4 && closing) _tightUntil = Time + 20;
+            if (apart >= 4.5 || _tightFor != ahead.Callsign) _tightUntil = double.NaN;
+            _tightFor = ahead.Callsign;
+            if (!double.IsNaN(_tightUntil) && Time < _tightUntil)
                 advice = $"{apart:0.0} nm behind {ahead.Callsign} and closing — slow to your approach speed now; if it gets under 3 nm, go around";
         }
-        else _tightWas = double.NaN;
+        else { _tightWas = double.NaN; _tightUntil = double.NaN; }
         WatchAdvice(me);
         Sequence = new UserSequence(me.Rwy!.Ident, me.Seq, ahead?.Callsign, ahead?.Type, ahead is null || !onArrival ? null : Where(ahead),
             behind?.Callsign, behind?.Type, changed && onArrival, me.EtaSec, advice, onArrival, ahead is null ? null : WakeNote(ahead, me));
@@ -1611,14 +1616,18 @@ public sealed partial class TrafficWorld
     /// minutes and clock positions alone don't make a new one; with nothing else changed the same notice stands for two
     /// minutes before its numbers are brought up to date (the live map shows them as they change).
     /// </summary>
+    private double _tightUntil = double.NaN; private string? _tightFor;
+
     private Notice Steady(Notice n)
     {
         var sig = System.Text.RegularExpressions.Regex.Replace(n.Text, @"\d[\d,]*(\.\d+)?\s*(nm|min|ft|o'clock|m\b|s\b)", "#");
         if (_steady.TryGetValue(n.Id, out var was) && was.sig == sig && Time - was.at < 120) return n with { Text = was.text };
-        _steady[n.Id] = (sig, n.Text, Time);
+        // A different message for the same notice: not more often than every 10 s, unless it's become a warning (agreed 27 Dec).
+        if (was.text is not null && was.sig != sig && Time - was.at < 10 && !(n.Warning && !was.warn)) return n with { Text = was.text, Warning = was.warn };
+        _steady[n.Id] = (sig, n.Text, Time, n.Warning);
         return n;
     }
-    private readonly Dictionary<string, (string sig, string text, double at)> _steady = new();
+    private readonly Dictionary<string, (string sig, string text, double at, bool warn)> _steady = new();
 
     /// <summary>Every notice shown to the user, word for word, when it appears or its wording changes (user, 10 Dec:
     /// the notices weren't in the logs, so a review couldn't compare what he was told with what the traffic did).</summary>
