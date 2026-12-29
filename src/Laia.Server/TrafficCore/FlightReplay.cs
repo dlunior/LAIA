@@ -176,7 +176,7 @@ public sealed class FlightChecks
     private readonly HashSet<string> _reroutes = new();
 
     private readonly HashSet<string> _atStart, _inheritedSaid = new();
-    public FlightChecks(TrafficWorld w, FlightCase c, FlightResult r) { _w = w; _c = c; _r = r; _atStart = c.Traffic.Where(a => a.AtStart).Select(a => a.Callsign).ToHashSet(); }
+    public FlightChecks(TrafficWorld w, FlightCase c, FlightResult r) { _w = w; _c = c; _r = r; _atStart = c.Traffic.Where(a => a.AtStart || a.FirstT - c.StartT <= 60).Select(a => a.Callsign).ToHashSet(); }   // in the recording's first minute: LAIA's live start-up placed it (KATL-in: SWA483 1.2 nm from the pilot 48 s in)
 
     private void Fail(double now, string check, string key, string text)
     {
