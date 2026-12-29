@@ -13588,7 +13588,13 @@ public sealed partial class TrafficWorld
             o.UserSepSteps = 1; o.UserSepActAt = Time; o.UserSepUntil = Time + 180;
             string what;
             if (o.AltFt <= UserAltFt) { o.UserSepCeil = Math.Max(Apt.ElevationFt + 1500, UserAltFt - 1000); o.UserSepFloor = double.NaN; what = $"descend to {o.UserSepCeil:N0} ft, 1,000 ft below you"; }
-            else { o.UserSepFloor = o.AltFt; o.UserSepCeil = double.NaN; what = $"level at {o.AltFt:N0} ft above you"; }
+            // Above the pilot: kept 1,000 ft above them — "level where it is" left it 180 ft above (28 Dec flight test, KBOS:
+            // FFT3058, JBU1492, AAL1595 and JBU8596 each "level at 3,017 ft above you" with the pilot at 2,840 ft).
+            else
+            {
+                o.UserSepFloor = Math.Max(o.AltFt, Math.Ceiling((UserAltFt + 1000) / 100) * 100); o.UserSepCeil = double.NaN;
+                what = o.UserSepFloor > o.AltFt + 50 ? $"climb to {o.UserSepFloor:N0} ft, 1,000 ft above you" : $"level at {o.AltFt:N0} ft, 1,000 ft or more above you";
+            }
             var turned = da > 12 && Time - o.LastVector > 30 && Vector(o, 60, $"separation with {UserCallsign} (you)", rejoinNm: 15, maxOffDeg: 30, forUser: true);
             Log($"SEPARATION ACTION (you): {o.Callsign} {apart:0.0} nm and {Math.Abs(o.AltFt - UserAltFt):0} ft from you — {what}{(turned ? ", and turned off its way" : "")}");
         }
@@ -13974,6 +13980,8 @@ public sealed partial class TrafficWorld
                     // you" at 10,931 ft, the pilot then came down through it to 6,023 ft with it at 6,561).
                     if (!double.IsNaN(f.UserSepCeil)) f.UserSepCeil = Math.Max(Apt.ElevationFt + 1500, Math.Min(f.UserSepCeil, UserAltFt - 1000));
                     if (!double.IsNaN(f.UserSepCeil)) want = Math.Min(want, double.IsNaN(floorAhead) ? f.UserSepCeil : Math.Max(f.UserSepCeil, floorAhead));
+                    // …and 1,000 ft above the pilot as they climb (the same, the other way).
+                    if (!double.IsNaN(f.UserSepFloor)) f.UserSepFloor = Math.Max(f.UserSepFloor, UserAltFt + 1000);
                     if (!double.IsNaN(f.UserSepFloor)) want = Math.Max(want, f.UserSepFloor);
                 }
                 f.DbgWant = want; f.DbgFloor = floorAhead; f.DbgPlan = plan;
@@ -14026,6 +14034,9 @@ public sealed partial class TrafficWorld
                 // Not below 10,000 ft until slowed to 250 kt (14 CFR 91.117(a)): level off at 10,000 if need be.
                 if (f.Ias > 252 && f.AltFt > 9900 && f.AltFt < 12000) vsTarget = Math.Max(vsTarget, Math.Clamp((10000 - f.AltFt) * 1.5, -1500, 0));
                 vsTarget = OnTheGlideslope(f, rwy, dth, vsTarget);
+                // Told to climb to 1,000 ft above the pilot (separation, 28 Dec): it climbs — arrivals otherwise only descend.
+                if (Time < f.UserSepUntil && !double.IsNaN(f.UserSepFloor) && f.UserSepFloor > f.AltFt + 50 && dth > 6)
+                    vsTarget = Math.Min(1500, (f.UserSepFloor - f.AltFt) * 2);
                 f.Vs += Math.Clamp(vsTarget - f.Vs, -500 * dt, 500 * dt);
             }
             f.AltFt += f.Vs / 60 * dt;
