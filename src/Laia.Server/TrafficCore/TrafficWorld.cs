@@ -13978,10 +13978,10 @@ public sealed partial class TrafficWorld
                 {
                     // Kept 1,000 ft below the pilot as the pilot descends (28 Dec flight test, KLAX: DAL508 told "1,000 ft below
                     // you" at 10,931 ft, the pilot then came down through it to 6,023 ft with it at 6,561).
-                    if (!double.IsNaN(f.UserSepCeil)) f.UserSepCeil = Math.Max(Apt.ElevationFt + 1500, Math.Min(f.UserSepCeil, UserAltFt - 1000));
+                    if (!double.IsNaN(f.UserSepCeil)) f.UserSepCeil = Math.Max(Apt.ElevationFt + 1500, Math.Min(f.UserSepCeil, UserAltFt - 1200));   // 200 ft for the lag as the pilot comes down (KLAX UAL1001: 894–899 ft)
                     if (!double.IsNaN(f.UserSepCeil)) want = Math.Min(want, double.IsNaN(floorAhead) ? f.UserSepCeil : Math.Max(f.UserSepCeil, floorAhead));
                     // …and 1,000 ft above the pilot as they climb (the same, the other way).
-                    if (!double.IsNaN(f.UserSepFloor)) f.UserSepFloor = Math.Max(f.UserSepFloor, UserAltFt + 1000);
+                    if (!double.IsNaN(f.UserSepFloor)) f.UserSepFloor = Math.Max(f.UserSepFloor, UserAltFt + 1200);
                     if (!double.IsNaN(f.UserSepFloor)) want = Math.Max(want, f.UserSepFloor);
                 }
                 f.DbgWant = want; f.DbgFloor = floorAhead; f.DbgPlan = plan;
