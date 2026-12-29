@@ -46,6 +46,7 @@ public sealed partial class TrafficWorld
     // The pilot's predicted way in, worked out once per picture: their real-lane way (from their STAR), else straight in.
     private List<V2> _pw = new(); private double[] _pwCum = Array.Empty<double>();
     private bool _targetsSaid;
+    private readonly Dictionary<string, string> _sideSaid = new();
     /// <summary>The pilot's place along their way every 15 s for 15 minutes, per speed scale (worked out once per picture).</summary>
     private readonly Dictionary<double, double[]> _usCache = new();
     private double[] UserSteps(double scale)
@@ -231,7 +232,10 @@ public sealed partial class TrafficWorld
                 // 2. The pilot told, with a realistic speed that keeps the gap.
                 if (advice is null && SpeedFor(o, target) is { } sp)
                 {
-                    var side = n.Rel == Relation.MergingAhead ? $", joining your way in from the {(Geo2.Diff(UserTrack, (o.Pos - u).Bearing) >= 0 ? "right" : "left")}" : "";
+                    // The side said once per aircraft (KBOS, 29 Dec: "from the right" / "from the left" took turns as it came
+                    // nearly dead ahead).
+                    if (!_sideSaid.TryGetValue(o.Callsign, out var sideW)) _sideSaid[o.Callsign] = sideW = Geo2.Diff(UserTrack, (o.Pos - u).Bearing) >= 0 ? "right" : "left";
+                    var side = n.Rel == Relation.MergingAhead ? $", joining your way in from the {sideW}" : "";
                     var v = Math.Round(n.VertFt / 100) * 100;
                     var lvl = Math.Abs(v) < 100 ? "at your level" : $"{Math.Abs(v):N0} ft {(v > 0 ? "above" : "below")}";
                     advice = sp.enough

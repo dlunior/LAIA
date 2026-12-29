@@ -55,6 +55,8 @@ public sealed partial class TrafficWorld
     /// arrivals are spaced 5–7).</summary>
     private const double UserSideGapSec = 155;
 
+    private string? _shortWasFor;
+
     private bool UserArriving()
     {
         if (UserPos is not { } u || UserOnGround) return false;
@@ -926,8 +928,12 @@ public sealed partial class TrafficWorld
         // The aircraft ahead of the pilot in the landing order already short of the gap at the runway (the shared picture,
         // 28 Dec, ATL–LAX: at 17:15, 200 nm out, LAIA knew he'd be 89 s behind SWA1399 against 155 needed and said nothing
         // until 40 nm): the speed is worked out and given from then — naming the one he really follows, as asked on 2 Dec.
-        var shortNow = ahead is not null && !double.IsNaN(ahead.EtaSec) && !double.IsNaN(me.EtaSec) && ahead.Rwy?.Runway == me.Rwy?.Runway
-            && Math.Max(ThresholdGapNeeded(ahead, me, forDepartures: false), UserSideGapSec) - (me.EtaSec - ahead.EtaSec) > 20;
+        // Steady (29 Dec flight test, CYVR: the speed and "Follow ACA297" took turns every 10 s as the one ahead was sped up
+        // and the shortfall crossed 20 s and back): once given, the speed stays until the gap is met; given again only past 20 s.
+        var shortSec = ahead is not null && !double.IsNaN(ahead.EtaSec) && !double.IsNaN(me.EtaSec) && ahead.Rwy?.Runway == me.Rwy?.Runway
+            ? Math.Max(ThresholdGapNeeded(ahead, me, forDepartures: false), UserSideGapSec) - (me.EtaSec - ahead.EtaSec) : double.NegativeInfinity;
+        var shortNow = shortSec > (_shortWasFor == ahead?.Callsign ? 0 : 20);
+        _shortWasFor = shortNow ? ahead?.Callsign : null;
         if (!onArrival && !shortNow)
         {
             // Spacing before the arrival (user, 2 Dec: "Spacing should also be considered for the aircraft in front of me
