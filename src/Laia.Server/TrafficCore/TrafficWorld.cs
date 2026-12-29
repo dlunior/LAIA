@@ -5029,6 +5029,11 @@ public sealed partial class TrafficWorld
                 var pf = At(1800 + (t - 35) * 190 * Kt);
                 var zf = rwy.ElevationFt + (t - 35) * f.P.ClimbFpm * 0.8 / 60;
                 var zu = UserAltFt + Math.Clamp(UserVs, -3000, 4000) * Math.Min(t, 120) / 60;
+                // A climbing pilot levels where departures here level (the same initial altitude LAIA's own get), not
+                // straight up at their vertical speed (KATL: the pilot climbing 3,000 ft/min looked 6,000 ft clear; he
+                // levelled near 4,000 and DAL3193 met him there).
+                if (UserVs > 0 && !double.IsNaN(f.TopAltFt) && f.TopAltFt > 0) zu = Math.Min(zu, Math.Max(UserAltFt, f.TopAltFt));
+                if (zf > (double.IsNaN(f.TopAltFt) || f.TopAltFt <= 0 ? double.MaxValue : f.TopAltFt)) zf = f.TopAltFt;
                 if ((pf - (up + uv * t)).Length < 3 * nm && Math.Abs(zf - zu) < 1000) return $"{UserCallsign} (you)";
             }
         }

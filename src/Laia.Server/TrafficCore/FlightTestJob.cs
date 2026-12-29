@@ -113,7 +113,7 @@ public sealed class FlightTestJob
     {
         try
         {
-            var safe = new string((Label.Split(' ')[0] + "-" + r.Case).Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '.' ? ch : '_').ToArray());
+            var safe = new string((string.Join("-", Label.Split(' ').Take(2)) + "-" + r.Case)   // the build in the name: each run its own file (the Hub's copy is sent by appending).Select(ch => char.IsLetterOrDigit(ch) || ch is '-' or '.' ? ch : '_').ToArray());
             var all = new List<string> { r.Line(), "", "FAILURES:" };
             all.AddRange(r.Failures.Select(f => $"  {f.Utc} (+{f.T / 60:0.0} min) {f.Check}: {f.Text}"));
             all.Add(""); all.Add("WHAT YOU WERE SHOWN (each notice as it changed; seconds into the replay):");
