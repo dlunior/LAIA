@@ -241,7 +241,7 @@ public sealed partial class TrafficWorld
                     advice = sp.enough
                         ? $"Traffic ahead: {o.Callsign} ({UserAdvisorTypeWords(o.Type)}), {n.ApartNm:0} nm{side}, {lvl}, slower than you — {sp.words} keeps about {target:0} nm behind it"
                         : $"Traffic ahead: {o.Callsign} ({UserAdvisorTypeWords(o.Type)}), {n.ApartNm:0} nm{side}, {lvl}, slower than you — {sp.words}, the slowest that's realistic here; LAIA can't make more room in front of it";
-                    adviceKey = sp.key; adviceFor = o.Callsign;
+                    adviceKey = sp.key + (sp.enough ? "+" : "-"); adviceFor = o.Callsign;   // a change of wording waits 30 s like a change of speed (KBOS RPA4708 took turns)
                     if (Logged(o.Callsign + ">advice:" + sp.key))
                         Log($"{UserCallsign} (you): closing on {o.Callsign} ({RelWords(n.Rel)}, {n.ApartNm:0.0} nm, would be {n.MinNm:0.0} nm, {target:0} kept for you) — advised {sp.words}");
                 }
