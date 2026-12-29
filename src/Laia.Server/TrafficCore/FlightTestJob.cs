@@ -26,6 +26,14 @@ public sealed class FlightTestJob
     public string OutDir { get; set; } = "";
 
     public static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+
+    /// <summary>Recorded flights the user has said aren't a fair test, with why — not flown or counted.</summary>
+    public static readonly Dictionary<string, string> Excluded = new(StringComparer.OrdinalIgnoreCase)
+    {
+        // User, 29 Dec: "skip the Boston arrival as I had to fly irregularly due to flying on the VATSIM network and we
+        // hadn't implemented VATSIM mode yet."
+        ["KBOS-in-DAL1196-20261226-0411"] = "flown on VATSIM, following VATSIM controllers, before LAIA's VATSIM mode (the user, 29 Dec)",
+    };
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 
     /// <summary>Runs every case; returns the summary lines (also written to flight-tests-YYYY-MM-DD.log in OutDir).</summary>
@@ -45,7 +53,7 @@ public sealed class FlightTestJob
         var atc = AtcModel is { } ap && File.Exists(ap) ? TrafficCore.AtcModel.Load(ap) : null;
         var tech = Techniques is { } tp && File.Exists(tp) ? TechniqueModel.Load(tp) : null;
         var models = new Dictionary<string, AirportModel>(StringComparer.OrdinalIgnoreCase);
-        var passed = 0;
+        var passed = 0; var skipped = 0;
         // The real arrival streams first (the replay spaces by them), then the cases.
         var streams = MineStreams(Cases.Select(c => Path.GetFileNameWithoutExtension(c).Split('-')[0]).Distinct(StringComparer.OrdinalIgnoreCase));
         foreach (var path in Cases)
@@ -53,6 +61,7 @@ public sealed class FlightTestJob
             if (keepGoing is not null && !keepGoing()) { lines.Add("stopped before the end (someone started flying)"); break; }
             var c = File.Exists(path) ? FlightCase.FromJson(File.ReadAllText(path)) : null;
             if (c is null) { lines.Add($"{Path.GetFileNameWithoutExtension(path)}: couldn't be read"); continue; }
+            if (Excluded.TryGetValue(c.Name, out var whyOut)) { lines.Add($"{c.Name}: left out — {whyOut}"); skipped++; continue; }
             progress?.Invoke(c.Name);
             if (!Airports.TryGetValue(c.Airport, out var af) || !File.Exists(af)) { lines.Add($"{c.Name}: no airport file for {c.Airport} here — not run"); continue; }
             AirportProfile? prof = null;
@@ -72,7 +81,7 @@ public sealed class FlightTestJob
             foreach (var f in r.Failures) lines.Add($"    {f.Utc} (+{f.T / 60:0.0} min) {f.Check}: {f.Text}");
             WriteDetail(r);
         }
-        lines.Insert(0, $"Flight tests — {Label}: {passed} of {Cases.Count} passed");
+        lines.Insert(0, $"Flight tests — {Label}: {passed} of {Cases.Count - skipped} passed{(skipped > 0 ? $" ({skipped} left out)" : "")}");
         try
         {
             Directory.CreateDirectory(OutDir);
