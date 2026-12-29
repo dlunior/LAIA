@@ -228,6 +228,7 @@ Console.WriteLine("== The shared picture: closing on traffic ahead is acted on e
         var acted = r.Log.FirstOrDefault(l => l.Contains("TST200: increase speed") || l.Contains("(you): closing on TST200"));
         var told = r.NoticesShown.FirstOrDefault(l => l.Contains("Traffic ahead: TST200"));
         Console.WriteLine("    acted: " + (acted ?? "—")); Console.WriteLine("    told: " + (told ?? "—"));
+        if (acted is null) { foreach (var l in r.Log.Where(l => l.Contains("(you)") || l.Contains("TST200") || l.Contains("picture")).Take(25)) Console.WriteLine("      | " + l); foreach (var l in r.NoticesShown.Take(10)) Console.WriteLine("      notice | " + l); }
         Check(acted is not null, "LAIA acts on the closure: speeds the traffic ahead up or works out a speed for the pilot");
         Check(told is not null || r.Log.Any(l => l.Contains("TST200: increase speed")), "and the pilot is told when the traffic ahead can't simply be sped up");
         Check(!r.Failures.Any(f => f.Check == "notice flipping"), "no notice flips back and forth");
