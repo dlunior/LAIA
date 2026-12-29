@@ -13715,7 +13715,10 @@ public sealed partial class TrafficWorld
     private bool LegalDepartingBeside(Flight d, V2 up) =>
         d.Rwy is { } dr && UserDepartedFrom(up) is { } ur && ur.Runway != dr.Runway && Math.Abs(Geo2.Diff(ur.Heading, dr.Heading)) < 10
         && Math.Abs(ur.Offset(dr.Threshold)) >= 762 && up.Length < 5 * Geo2.MPerNm
-        && (d.DepPlan is not { Count: >= 2 } pl || Math.Abs(ur.Offset(pl[Math.Min(2, pl.Count - 1)].P)) >= Math.Abs(ur.Offset(dr.Threshold)) - 100);
+        // Diverging all through its first 8 nm, not just its first leg (29 Dec flight test, KATL: DAL3193's HAALO3 off 27R
+        // turned north across the pilot climbing off 26L — its first points still looked parallel).
+        && (d.DepPlan is not { Count: >= 2 } pl || pl.Where(q => (q.P - dr.FarEnd).Length < 8 * Geo2.MPerNm)
+            .All(q => Math.Abs(ur.Offset(q.P)) >= Math.Abs(ur.Offset(dr.Threshold)) - 100 && Math.Sign(ur.Offset(q.P)) == Math.Sign(ur.Offset(dr.Threshold))));
 
     internal bool LegalBesideUser(Flight o, V2 up0)
     {
