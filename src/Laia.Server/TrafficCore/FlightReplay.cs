@@ -69,7 +69,7 @@ public static class FlightReplay
     }
 
     public static FlightResult Run(AirportModel apt, AirportProfile? learned, FlightCase c, string version = "",
-        RouteModel? routes = null, AtcModel? atc = null, TechniqueModel? tech = null, Func<bool>? keepGoing = null, StreamMiner.AirportStreams? streams = null, RealBands? bands = null)
+        RouteModel? routes = null, AtcModel? atc = null, TechniqueModel? tech = null, Func<bool>? keepGoing = null, StreamMiner.AirportStreams? streams = null, RealBands? bands = null, PastWinds? winds = null)
     {
         var res = new FlightResult { Case = c.Name, Version = version, Minutes = c.Minutes };
         if (c.User.Count < 2) { res.Failures.Add(new(0, "", "case", "no track for the pilot")); return res; }
@@ -122,7 +122,7 @@ public static class FlightReplay
             w.Step(0.5);
             checks.Step(now);
             // Against the real bands every 10 s (step 1: measuring only).
-            if (bands is not null && (int)Math.Round(w.Time * 2) % 20 == 0) BandStep(w, bands, res, now);
+            if (bands is not null && (int)Math.Round(w.Time * 2) % 20 == 0) BandStep(w, bands, res, now, winds);
             // What the pilot was shown, as it changed (for the review).
             foreach (var n in w.Notices)
                 if (!lastShown.TryGetValue(n.Id, out var was) || was != n.Text) { lastShown[n.Id] = n.Text; if (res.NoticesShown.Count < 3000) res.NoticesShown.Add($"{w.Time,6:0} {n.Text}"); }
@@ -133,7 +133,7 @@ public static class FlightReplay
     }
 
     /// <summary>Each of LAIA's aircraft in the air checked against the band for its runway and kind (step 1 of the air core).</summary>
-    private static void BandStep(TrafficWorld w, RealBands bands, FlightResult res, double now)
+    private static void BandStep(TrafficWorld w, RealBands bands, FlightResult res, double now, PastWinds? winds)
     {
         res.Bands ??= new();
         foreach (var f in w.Flights)
@@ -141,7 +141,7 @@ public static class FlightReplay
             if (f.Done || f.OnGround || f.Rwy is null || f.Kind is not ("arrival" or "departure")) continue;
             if (!res.Bands.TryGetValue(f.Callsign, out var t)) res.Bands[f.Callsign] = t = new RealBands.FlightTally { Callsign = f.Callsign, Kind = f.Kind, Runway = f.Rwy.Ident };
             t.Points++;
-            var j = bands.Judge(f.Rwy.Ident, f.Kind == "arrival", f.Pos, f.Heading, f.AltFt, f.Gs);
+            var j = bands.Judge(f.Rwy.Ident, f.Kind == "arrival", f.Pos, f.Heading, f.AltFt, f.Gs, winds?.Along(now, f.AltFt, f.Heading) ?? double.NaN);
             if (j is not { } v) { t.NoBand++; continue; }
             var when = DateTimeOffset.FromUnixTimeSeconds((long)now).UtcDateTime.ToString("HH:mm:ss");
             var where = $"{f.Pos.Length / Geo2.MPerNm:0} nm {Geo2.Norm(f.Pos.Bearing):000}° from the field, {f.AltFt:0} ft, {f.Gs:0} kt, heading {Geo2.Norm(f.Heading):000}";

@@ -57,7 +57,7 @@ public sealed class FlightTestJob
         // The real arrival streams first (the replay spaces by them), then the cases.
         var streams = MineStreams(Cases.Select(c => Path.GetFileNameWithoutExtension(c).Split('-')[0]).Distinct(StringComparer.OrdinalIgnoreCase));
         // The real bands (step 1 of the air core, 29 Dec): built, and every LAIA aircraft measured against them.
-        var bands = BuildBands(Cases.Select(c => Path.GetFileNameWithoutExtension(c).Split('-')[0]).Distinct(StringComparer.OrdinalIgnoreCase));
+        var (bands, winds) = BuildBands(Cases.Select(c => Path.GetFileNameWithoutExtension(c).Split('-')[0]).Distinct(StringComparer.OrdinalIgnoreCase));
         var bandLines = new List<string>();
         foreach (var path in Cases)
         {
@@ -76,7 +76,7 @@ public sealed class FlightTestJob
                 // A fresh model each case (a replay changes the model's state as it runs).
                 var data = JsonSerializer.Deserialize<AirportData>(File.ReadAllText(af), WebJson)!;
                 var apt = new AirportModel(data);
-                r = FlightReplay.Run(apt, prof, c, Label, null, AtcAirports.Contains(c.Airport, StringComparer.OrdinalIgnoreCase) ? atc : null, tech, keepGoing, streams.GetValueOrDefault(c.Airport), bands.GetValueOrDefault(c.Airport));
+                r = FlightReplay.Run(apt, prof, c, Label, null, AtcAirports.Contains(c.Airport, StringComparer.OrdinalIgnoreCase) ? atc : null, tech, keepGoing, streams.GetValueOrDefault(c.Airport), bands.GetValueOrDefault(c.Airport), winds.GetValueOrDefault(c.Airport));
             }
             catch (Exception ex) { lines.Add($"{c.Name}: the replay failed ({ex.GetType().Name}: {ex.Message})"); continue; }
             if (r.Passed) passed++;
@@ -135,29 +135,48 @@ public sealed class FlightTestJob
 
     /// <summary>The real bands at the tested airports (step 1 of the air core, 29 Dec), from the Learning PC's stored real tracks
     /// (dataset-long, else dataset), cached in data/learning/bands.</summary>
-    private Dictionary<string, RealBands> BuildBands(IEnumerable<string> icaos)
+    private (Dictionary<string, RealBands> bands, Dictionary<string, PastWinds> winds) BuildBands(IEnumerable<string> icaos)
     {
         var res = new Dictionary<string, RealBands>(StringComparer.OrdinalIgnoreCase);
+        var wres = new Dictionary<string, PastWinds>(StringComparer.OrdinalIgnoreCase);
         try
         {
             var root = Path.GetDirectoryName(Path.GetFullPath(OutDir));
-            if (root is null) return res;
+            if (root is null) return (res, wres);
             var learning = Path.Combine(root, "data", "learning");
-            if (!Directory.Exists(learning)) return res;
+            if (!Directory.Exists(learning)) return (res, wres);
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("LAIA-Learning/1.0 (+https://github.com/dlunior/LAIA)");
             foreach (var icao in icaos)
             {
                 try
                 {
                     if (!Airports.TryGetValue(icao, out var af) || !File.Exists(af)) continue;
                     var apt = new AirportModel(JsonSerializer.Deserialize<AirportData>(File.ReadAllText(af), WebJson)!);
-                    var b = RealBands.ForAirport(icao, apt, learning, Path.Combine(learning, "bands"));
+                    // The past winds aloft for the real days and the days of the recorded flights here (speeds up high from
+                    // real flights with about the same wind — user, 29 Dec).
+                    var days = new List<string>();
+                    foreach (var sub in new[] { "dataset-long", "dataset" })
+                    {
+                        var d = Path.Combine(learning, sub, icao);
+                        if (Directory.Exists(d)) days.AddRange(Directory.GetFiles(d, "*.json.gz").Select(f => Path.GetFileName(f)[..10]));
+                    }
+                    foreach (var cf in Cases.Where(c => Path.GetFileNameWithoutExtension(c).StartsWith(icao + "-", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var digits = Path.GetFileNameWithoutExtension(cf).Split('-').FirstOrDefault(x => x.Length == 8 && x.All(char.IsDigit));
+                        if (digits is not null) days.Add($"{digits[..4]}.{digits[4..6]}.{digits[6..]}");
+                    }
+                    var pw = PastWinds.Load(icao, apt.Map.Lat0, apt.Map.Lon0, days, Path.Combine(learning, "winds-aloft"), http);
+                    if (pw.Note.Length > 0) File.AppendAllText(Path.Combine(OutDir, "bands-errors.log"), $"{DateTime.Now:u} {icao} {pw.Note}\n");
+                    wres[icao] = pw;
+                    var b = RealBands.ForAirport(icao, apt, learning, Path.Combine(learning, "bands"), pw.Hours > 0 ? pw : null);
                     if (b is not null) res[icao] = b;
                 }
                 catch (Exception ex) { try { File.AppendAllText(Path.Combine(OutDir, "bands-errors.log"), $"{DateTime.Now:u} {icao} {ex}\n"); } catch { } }
             }
         }
         catch (Exception ex) { try { File.AppendAllText(Path.Combine(OutDir, "bands-errors.log"), $"{DateTime.Now:u} {ex}\n"); } catch { } }
-        return res;
+        return (res, wres);
     }
 
     /// <summary>Each case's replay in full for the review: the failures, what the pilot was shown, and the airport's log.</summary>
