@@ -59,6 +59,9 @@ public sealed partial class TrafficWorld
     {
         if (UserPos is not { } u || UserOnGround) return false;
         var nm = u.Length / Geo2.MPerNm;
+        // On the runway or just off it, not coming down (29 Dec flight test, KATL: the pilot rolling on 27R, read as off the
+        // ground at 1,018 ft, was made an arrival to 26R — "number 0", every arrival re-ordered behind him).
+        if (nm < 3 && UserAltFt - Apt.ElevationFt < 300 && UserVs > -300) return false;
         // With a flight plan to here: in the sequence from 200 nm, as far out as LAIA takes its own arrivals over, so
         // the arrival manager slows the traffic behind in good time (user, 16 Nov, KGPI: "LAIA should be able to read
         // my groundspeed and slow the other plane in time without having it to do a loop or hold" — the user joined

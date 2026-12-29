@@ -4969,6 +4969,16 @@ public sealed partial class TrafficWorld
         // the user crosses.
         if (f.Phase == "lined up" && UserCrossReady(r)) return false;
         if (WakeRemaining(f) > 0) return false;
+        // The pilot just off this runway, or a close parallel, ahead of it (29 Dec flight test, KATL: DAL3193 rolled 50 s after
+        // the pilot off 27R and climbed into him 2.9 nm on): not until the pilot is 5 nm past the runway's end (about two
+        // minutes; 7110.65 5-8-3 needs only 1 nm diverging, but the pilot's way isn't known — a logged rule).
+        if (UserPos is { } upd && !UserOnGround && UserAltFt - Apt.ElevationFt < 10000 && UserDepartedFrom(upd) is { } ud
+            && (ud.Runway == r || CloseParallel(ud, f.Rwy)) && Math.Abs(Geo2.Diff(ud.Heading, f.Rwy.Heading)) < 10
+            && (upd - f.Rwy.FarEnd).Length < 5 * Geo2.MPerNm)
+        {
+            if (f.HoldWhy != "you") { f.HoldWhy = "you"; Log($"{f.Callsign}: waits on {f.Rwy.Ident} until {UserCallsign} (you), just off {ud.Ident} ahead of it, is 5 nm past the runway"); }
+            return false;
+        }
         return DepartureConflict(f) is null;
     }
 
