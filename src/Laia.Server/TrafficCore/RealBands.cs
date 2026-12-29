@@ -1,0 +1,361 @@
+using System.IO.Compression;
+using System.Text.Json;
+
+namespace Laia.Server.TrafficCore;
+
+/// <summary>
+/// The real bands (user, 29 Dec — the hard rule: "LAIA is forbidden to make tracks outside the ADS-B cones of real traffic
+/// laterally or vertically, it may not go slower than or faster than ADS-B data by 15 knots. Only when ADS-B data is not
+/// available then it can fall back on the rules we've worked on"). For every runway end, arrivals and departures apart,
+/// from the real tracks out to 200 nm: at each spot, for each direction of flight (30° buckets), how many different real
+/// aircraft flew there, and the lowest, median and highest altitude and the slowest, median and fastest ground speed they
+/// flew there.
+/// <list type="bullet">
+/// <item>A spot is in the band when at least <see cref="MinAircraft"/> different real aircraft flew through it going the same
+/// way (30° directions, the neighbouring one counted too); spots grow with the distance from the runway, as real traffic
+/// spreads out: 0.5 nm squares within 10 nm, 1 nm to 30 nm, 2 nm to 80 nm, 4 nm out to 200 nm.</item>
+/// <item>Lowest and highest (slowest and fastest) only count values that <see cref="MinAircraft"/> different real aircraft
+/// reached there: the 5th from each end, so one bad ADS-B point never widens a band.</item>
+/// <item>LAIA may fly anywhere inside, between the lowest and highest, and within <see cref="SpeedMarginKt"/> of the real
+/// slowest and fastest ("if the fastest and slowest speed over a certain waypoint is 250–290 kt, then it can do
+/// 235–305"). Normally it flies the median.</item>
+/// <item>A runway (and kind) with fewer than <see cref="MinTracks"/> real tracks has no band: LAIA's own rules there, logged.</item>
+/// </list>
+/// Ground speed as recorded (user, 29 Dec: the band of real speeds is purposely ground speed). Published altitude and speed
+/// restrictions on a STAR, SID or approach come first; the band is used inside them.
+/// Step 1 of the air core (agreed 29 Dec): measuring only — the bands are built and every LAIA aircraft in the flight tests is
+/// checked against them; nothing flies by them yet.
+/// </summary>
+public sealed class RealBands
+{
+    public const int MinAircraft = 5;
+    public const int MinTracks = 30;
+    public const double SpeedMarginKt = 15;
+    public const double MaxNm = 200;
+    private const int Buckets = 12;
+
+    public string Icao { get; set; } = "";
+    public string Signature { get; set; } = "";
+    public int Days { get; set; }
+    /// <summary>Real tracks per runway end and kind ("22L A", "04R D"), including those too few to make a band.</summary>
+    public Dictionary<string, int> Tracks { get; set; } = new();
+    /// <summary>The bands, per runway end and kind (only those with at least <see cref="MinTracks"/> real tracks).</summary>
+    public Dictionary<string, Band> Bands { get; set; } = new();
+
+    /// <summary>One runway end's band for one kind: the spots, each [x, y, bucket, aircraft, altLo, altMed, altHi, gsLo, gsMed, gsHi]
+    /// (x, y in the airport's frame, nm ×10 of the spot's centre), then its size ring (0.5, 1, 2, 4 nm).</summary>
+    public sealed class Band
+    {
+        public int Tracks { get; set; }
+        public List<int[]> Spots { get; set; } = new();
+        private Dictionary<(int, int, int, int), int[]>? _idx;
+
+        internal Dictionary<(int, int, int, int), int[]> Index()
+        {
+            if (_idx is not null) return _idx;
+            var d = new Dictionary<(int, int, int, int), int[]>();
+            foreach (var s in Spots)
+            {
+                if (s.Length < 11) continue;
+                var cs = RingNm(s[10]);
+                d[(s[10], Fl(s[0] / 10.0 * Geo2.MPerNm, cs), Fl(s[1] / 10.0 * Geo2.MPerNm, cs), s[2])] = s;
+            }
+            return _idx = d;
+        }
+    }
+
+    /// <summary>What the band says at a point going a direction: the real aircraft there (0 = outside), and the limits.</summary>
+    public readonly record struct At(int Aircraft, double AltLo, double AltMed, double AltHi, double GsLo, double GsMed, double GsHi)
+    {
+        public bool Inside => Aircraft >= MinAircraft;
+        public double GsMin => GsLo - SpeedMarginKt;
+        public double GsMax => GsHi + SpeedMarginKt;
+    }
+
+    /// <summary>
+    /// The spot size (nm) at a distance from the airport, about as wide as "near" is there (real traffic spreads out with
+    /// distance): 0.5 nm within 10 nm, 1 nm to 30 nm, 2 nm to 80 nm, 4 nm beyond.
+    /// </summary>
+    private static double CellNm(double fromNm) => fromNm < 10 ? 0.5 : fromNm < 30 ? 1 : fromNm < 80 ? 2 : 4;
+    private static int Ring(double cellNm) => cellNm < 0.75 ? 0 : cellNm < 1.5 ? 1 : cellNm < 3 ? 2 : 3;
+    private static double RingNm(int ring) => ring switch { 0 => 0.5, 1 => 1, 2 => 2, _ => 4 };
+    private static int Fl(double m, double cellNm) => (int)Math.Floor(m / (cellNm * Geo2.MPerNm));
+    private static int Bucket(double deg) => (int)Math.Floor(Geo2.Norm(deg) / 30) % Buckets;
+
+    public Band? For(string rwy, bool arrival) => Bands.GetValueOrDefault($"{rwy} {(arrival ? 'A' : 'D')}");
+
+    /// <summary>
+    /// The band at a point (the airport's frame) going a direction: the point's own spot (its direction, else the
+    /// neighbouring 30° direction within 45°), else the nearest spot in the band among the eight around it. Default (0
+    /// aircraft) when outside the band.
+    /// </summary>
+    public static At Look(Band b, V2 p, double dirDeg)
+    {
+        var idx = b.Index();
+        var cs = CellNm(p.Length / Geo2.MPerNm); var ring = Ring(cs);
+        int cx = Fl(p.X, cs), cy = Fl(p.Y, cs);
+        int[]? best = null; var bestD = double.MaxValue;
+        var bk0 = Bucket(dirDeg);
+        foreach (var bk in new[] { bk0, (bk0 + 1) % Buckets, (bk0 + Buckets - 1) % Buckets })
+        {
+            if (Math.Abs(Geo2.Diff(bk * 30 + 15, dirDeg)) > 45) continue;
+            for (var x = cx - 1; x <= cx + 1; x++)
+                for (var y = cy - 1; y <= cy + 1; y++)
+                {
+                    if (!idx.TryGetValue((ring, x, y, bk), out var s) || s[3] < MinAircraft) continue;
+                    var c = new V2((x + 0.5) * cs * Geo2.MPerNm, (y + 0.5) * cs * Geo2.MPerNm);
+                    // Its own spot first, then its own direction; a neighbouring spot only within one spot's width.
+                    var d = (x == cx && y == cy ? 0 : (c - p).Length) + (bk == bk0 ? 0 : 0.01);
+                    if (x != cx || y != cy) { if ((c - p).Length > cs * Geo2.MPerNm) continue; }
+                    if (d < bestD) { bestD = d; best = s; }
+                }
+        }
+        static double N(int v) => v == int.MinValue ? double.NaN : v;
+        return best is null ? default : new At(best[3], N(best[4]), N(best[5]), N(best[6]), N(best[7]), N(best[8]), N(best[9]));
+    }
+
+    // ------------------------------------------------------------------ building
+
+    private sealed class Sample { public int Track; public float Alt, Gs; public double D; }
+
+    /// <summary>
+    /// Builds an airport's bands from the Learning PC's stored real tracks: dataset-long/ICAO (each arrival's last 200 nm and
+    /// departure's first 200 nm, every height) when there are any, else dataset/ICAO (the arrivals within 45 nm). Cached in
+    /// cacheDir by the files' count and size.
+    /// </summary>
+    public static RealBands? ForAirport(string icao, AirportModel apt, string learningDir, string? cacheDir)
+    {
+        var longDir = Path.Combine(learningDir, "dataset-long", icao);
+        var nearDir = Path.Combine(learningDir, "dataset", icao);
+        var useLong = Directory.Exists(longDir) && Directory.GetFiles(longDir, "*.json.gz").Length > 0;
+        var dir = useLong ? longDir : nearDir;
+        if (!Directory.Exists(dir)) return null;
+        var files = Directory.GetFiles(dir, "*.json.gz");
+        var sig = $"b2:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}";
+        var cache = cacheDir is null ? null : Path.Combine(cacheDir, icao + ".json.gz");
+        if (cache is not null && File.Exists(cache))
+            try
+            {
+                using var fs = File.OpenRead(cache); using var gz = new GZipStream(fs, CompressionMode.Decompress);
+                var c = JsonSerializer.Deserialize<RealBands>(gz);
+                if (c?.Signature == sig) return c;
+            }
+            catch { }
+        var tracks = new Dictionary<string, List<List<(double t, V2 p, double alt)>>>();
+        var days = 0;
+        foreach (var f in files)
+        {
+            try
+            {
+                var bytes = Gunzip(File.ReadAllBytes(f));
+                if (useLong)
+                {
+                    foreach (var (kind, _, _, pts) in TrackStore.ReadLong(bytes))
+                    {
+                        if (kind is not ("A" or "D")) continue;
+                        var xy = pts.Where(q => q.AltFt is { } a && a > -1000).Select(q => (q.T, apt.Map.ToXY(q.Lat, q.Lon), q.AltFt!.Value)).ToList();
+                        if (xy.Count < 8) continue;
+                        var arr = kind == "A";
+                        var end = arr ? ArrivalRunway(apt, xy) : DepartureRunway(apt, xy);
+                        if (end is null) continue;
+                        Add(tracks, $"{end.Ident} {(arr ? 'A' : 'D')}", xy);
+                    }
+                }
+                else
+                {
+                    using var doc = JsonDocument.Parse(bytes);
+                    if (!doc.RootElement.TryGetProperty("Arrivals", out var arrs)) continue;
+                    foreach (var a in arrs.EnumerateArray())
+                    {
+                        var rwy = a.TryGetProperty("Rwy", out var rr) ? rr.GetString() ?? "" : "";
+                        if (apt.Ends.All(e => e.Ident != rwy) || !a.TryGetProperty("Pts", out var ps)) continue;
+                        var xy = new List<(double, V2, double)>();
+                        foreach (var q in ps.EnumerateArray())
+                        {
+                            if (q.GetArrayLength() < 4 || q[3].ValueKind != JsonValueKind.Number) continue;
+                            var alt = q[3].GetDouble();
+                            if (alt < -1000) continue;
+                            xy.Add((q[0].GetDouble(), apt.Map.ToXY(q[1].GetDouble(), q[2].GetDouble()), alt));
+                        }
+                        if (xy.Count >= 8) Add(tracks, $"{rwy} A", xy);
+                    }
+                }
+                days++;
+            }
+            catch { }
+        }
+        var res = new RealBands { Icao = icao, Signature = sig, Days = days };
+        foreach (var (key, list) in tracks)
+        {
+            res.Tracks[key] = list.Count;
+            if (list.Count < MinTracks) continue;
+            res.Bands[key] = Build(list);
+        }
+        if (cache is not null)
+            try
+            {
+                Directory.CreateDirectory(cacheDir!);
+                using var fs = File.Create(cache + ".tmp");
+                using (var gz = new GZipStream(fs, CompressionLevel.Optimal)) JsonSerializer.Serialize(gz, res);
+                fs.Close();
+                File.Move(cache + ".tmp", cache, true);
+            }
+            catch { }
+        return res;
+
+        static void Add(Dictionary<string, List<List<(double, V2, double)>>> d, string k, List<(double, V2, double)> t)
+        {
+            if (!d.TryGetValue(k, out var l)) d[k] = l = new();
+            l.Add(t);
+        }
+    }
+
+    /// <summary>The runway an arrival landed on: its last points on an end's final (within 0.6 nm of the centreline, going its
+    /// way within 25°, from 4 nm out to the threshold). Null when none.</summary>
+    public static RunwayEnd? ArrivalRunway(AirportModel apt, IReadOnlyList<(double t, V2 p, double alt)> xy)
+    {
+        RunwayEnd? best = null; var bestN = 0;
+        foreach (var e in apt.Ends)
+        {
+            var n = 0;
+            for (var i = Math.Max(1, xy.Count - 20); i < xy.Count; i++)
+            {
+                var p = xy[i].p; var dir = (xy[i].p - xy[i - 1].p).Bearing;
+                var along = e.Along(p);
+                if (along < -4 * Geo2.MPerNm || along > e.LengthM || Math.Abs(e.Offset(p)) > 0.6 * Geo2.MPerNm) continue;
+                if ((xy[i].p - xy[i - 1].p).Length > 20 && Math.Abs(Geo2.Diff(dir, e.Heading)) > 25) continue;
+                n++;
+            }
+            if (n > bestN) { bestN = n; best = e; }
+        }
+        return bestN >= 2 ? best : null;
+    }
+
+    /// <summary>The runway a departure took off from: its first airborne points along an end's centreline past the threshold
+    /// (within 0.6 nm, going its way within 25°, up to 4 nm beyond the far end). Null when none.</summary>
+    public static RunwayEnd? DepartureRunway(AirportModel apt, IReadOnlyList<(double t, V2 p, double alt)> xy)
+    {
+        RunwayEnd? best = null; var bestN = 0;
+        foreach (var e in apt.Ends)
+        {
+            var n = 0;
+            for (var i = 1; i < Math.Min(xy.Count, 20); i++)
+            {
+                var p = xy[i].p; var dir = (xy[i].p - xy[i - 1].p).Bearing;
+                var along = e.Along(p);
+                if (along < 0 || along > e.LengthM + 4 * Geo2.MPerNm || Math.Abs(e.Offset(p)) > 0.6 * Geo2.MPerNm) continue;
+                if ((xy[i].p - xy[i - 1].p).Length > 20 && Math.Abs(Geo2.Diff(dir, e.Heading)) > 25) continue;
+                n++;
+            }
+            if (n > bestN) { bestN = n; best = e; }
+        }
+        return bestN >= 2 ? best : null;
+    }
+
+    /// <summary>One band from its real tracks: each track resampled every 0.25 nm (with its altitude and ground speed), one sample
+    /// per track per spot and direction (the one nearest the spot's centre), then each spot's limits from its own samples.</summary>
+    private static Band Build(List<List<(double t, V2 p, double alt)>> list)
+    {
+        var cells = new Dictionary<(int ring, int x, int y, int b), Dictionary<int, Sample>>();
+        for (var ti = 0; ti < list.Count; ti++)
+        {
+            var tr = list[ti];
+            // Ground speed at each point over about the 2 points either side.
+            var gs = new double[tr.Count];
+            var cum = new double[tr.Count];
+            for (var i = 1; i < tr.Count; i++) cum[i] = cum[i - 1] + (tr[i].p - tr[i - 1].p).Length;
+            for (var i = 0; i < tr.Count; i++)
+            {
+                int a = Math.Max(0, i - 2), b = Math.Min(tr.Count - 1, i + 2);
+                var dt = tr[b].t - tr[a].t;
+                gs[i] = dt > 5 ? (cum[b] - cum[a]) / Geo2.MPerNm / dt * 3600 : double.NaN;
+            }
+            var step = 0.25 * Geo2.MPerNm;
+            for (var i = 1; i < tr.Count; i++)
+            {
+                var seg = tr[i].p - tr[i - 1].p;
+                var len = seg.Length;
+                if (len < 1 || len > 30 * Geo2.MPerNm) continue;   // a gap in the data
+                var dir = seg.Bearing;
+                var n = Math.Max(1, (int)Math.Ceiling(len / step));
+                for (var k = 0; k < n; k++)
+                {
+                    var f = k / (double)n;
+                    var p = tr[i - 1].p + seg * f;
+                    var r = p.Length / Geo2.MPerNm;
+                    if (r > MaxNm) continue;
+                    var alt = tr[i - 1].alt + (tr[i].alt - tr[i - 1].alt) * f;
+                    var g = double.IsNaN(gs[i - 1]) ? gs[i] : double.IsNaN(gs[i]) ? gs[i - 1] : gs[i - 1] + (gs[i] - gs[i - 1]) * f;
+                    var cs = CellNm(r);
+                    var key = (Ring(cs), Fl(p.X, cs), Fl(p.Y, cs), Bucket(dir));
+                    if (!cells.TryGetValue(key, out var byTrack)) cells[key] = byTrack = new();
+                    var dc = (p - new V2((key.Item2 + 0.5) * cs * Geo2.MPerNm, (key.Item3 + 0.5) * cs * Geo2.MPerNm)).Length;
+                    if (!byTrack.TryGetValue(ti, out var have) || dc < have.D) byTrack[ti] = new Sample { Track = ti, Alt = (float)alt, Gs = double.IsNaN(g) ? float.NaN : (float)g, D = dc };
+                }
+            }
+        }
+        var band = new Band { Tracks = list.Count };
+        foreach (var (key, byTrack) in cells)
+        {
+            if (byTrack.Count < MinAircraft) continue;
+            var cs = RingNm(key.ring);
+            var c = new V2((key.x + 0.5) * cs * Geo2.MPerNm, (key.y + 0.5) * cs * Geo2.MPerNm);
+            var alts = byTrack.Values.Select(m => (double)m.Alt).OrderBy(v => v).ToList();
+            var gss = byTrack.Values.Where(m => !float.IsNaN(m.Gs) && m.Gs is > 60 and < 700).Select(m => (double)m.Gs).OrderBy(v => v).ToList();
+            var k = MinAircraft - 1;
+            double Lo(List<double> v) => v.Count >= MinAircraft ? v[k] : double.NaN;
+            double Hi(List<double> v) => v.Count >= MinAircraft ? v[^(k + 1)] : double.NaN;
+            double Med(List<double> v) => v.Count == 0 ? double.NaN : v[v.Count / 2];
+            static int R(double v) => double.IsNaN(v) ? int.MinValue : (int)Math.Round(v);
+            band.Spots.Add(new[] { (int)Math.Round(c.X / Geo2.MPerNm * 10), (int)Math.Round(c.Y / Geo2.MPerNm * 10), key.b, byTrack.Count,
+                R(Lo(alts)), R(Med(alts)), R(Hi(alts)), R(Lo(gss)), R(Med(gss)), R(Hi(gss)), key.ring });
+        }
+        return band;
+    }
+
+    private static byte[] Gunzip(byte[] b)
+    {
+        if (b.Length < 2 || b[0] != 0x1f || b[1] != 0x8b) return b;
+        using var ms = new MemoryStream(b); using var gz = new GZipStream(ms, CompressionMode.Decompress); using var o = new MemoryStream();
+        gz.CopyTo(o); return o.ToArray();
+    }
+
+    // ------------------------------------------------------------------ checking (step 1: measuring old LAIA)
+
+    /// <summary>What one aircraft did against the bands over a replay.</summary>
+    public sealed class FlightTally
+    {
+        public string Callsign = "", Kind = "", Runway = "";
+        public int Points, NoBand, Outside, Low, High, Slow, Fast;
+        public double WorstLateral, WorstAltFt, WorstKt;
+        public string FirstOut = "";
+    }
+
+    /// <summary>
+    /// Checks one LAIA aircraft's position against the band for its runway and kind: outside laterally (no real aircraft there
+    /// going that way), below the lowest or above the highest, slower than the slowest − 15 kt or faster than the fastest + 15.
+    /// Speeds are only judged where the band has them. Null when there's no band (LAIA's own rules apply there).
+    /// </summary>
+    public (bool lateral, double belowFt, double aboveFt, double slowKt, double fastKt)? Judge(string rwy, bool arrival, V2 p, double dirDeg, double altFt, double gsKt)
+    {
+        var b = For(rwy, arrival);
+        if (b is null || p.Length / Geo2.MPerNm > MaxNm) return null;
+        var at = Look(b, p, dirDeg);
+        if (!at.Inside) return (true, 0, 0, 0, 0);
+        var below = double.IsNaN(at.AltLo) ? 0 : Math.Max(0, at.AltLo - altFt);
+        var above = double.IsNaN(at.AltHi) ? 0 : Math.Max(0, altFt - at.AltHi);
+        var slow = double.IsNaN(at.GsLo) ? 0 : Math.Max(0, at.GsMin - gsKt);
+        var fast = double.IsNaN(at.GsHi) ? 0 : Math.Max(0, gsKt - at.GsMax);
+        return (false, below, above, slow, fast);
+    }
+
+    /// <summary>Plain-English lines for the log: each band's size.</summary>
+    public IEnumerable<string> Describe()
+    {
+        yield return $"{Icao}: real bands from {Days} days of real tracks (a band needs {MinTracks} real tracks; a spot {MinAircraft} different aircraft)";
+        foreach (var (k, n) in Tracks.OrderBy(x => x.Key))
+            yield return Bands.TryGetValue(k, out var b)
+                ? $"  {k.Replace(" A", " arrivals").Replace(" D", " departures")}: {n:N0} real tracks, {b.Spots.Count:N0} spots in the band"
+                : $"  {k.Replace(" A", " arrivals").Replace(" D", " departures")}: {n:N0} real tracks — too few for a band; LAIA's own rules there";
+    }
+}

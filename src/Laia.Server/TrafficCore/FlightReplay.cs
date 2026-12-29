@@ -20,6 +20,20 @@ public sealed class FlightResult
     /// <summary>What was noted but not failed (e.g. too close at the start as the recording had it).</summary>
     public List<string> Notes { get; } = new();
     public bool Passed => Failures.Count == 0;
+    /// <summary>Step 1 of the air core (29 Dec): every LAIA aircraft checked against the real bands every 10 s — measured, not
+    /// failed yet. Null when the airport has no bands here.</summary>
+    public Dictionary<string, RealBands.FlightTally>? Bands { get; set; }
+    /// <summary>One line: how much of LAIA's flying was outside the real bands.</summary>
+    public string BandLine()
+    {
+        if (Bands is null) return $"{Case}: real bands — none for this airport here";
+        var all = Bands.Values.ToList();
+        int pts = all.Sum(t => t.Points), nob = all.Sum(t => t.NoBand), outL = all.Sum(t => t.Outside), low = all.Sum(t => t.Low), high = all.Sum(t => t.High), slow = all.Sum(t => t.Slow), fast = all.Sum(t => t.Fast);
+        var judged = pts - nob;
+        var bad = all.Count(t => t.Outside + t.Low + t.High + t.Slow + t.Fast > 0);
+        string P(int n) => judged == 0 ? "0%" : $"{100.0 * n / judged:0.#}%";
+        return $"{Case}: real bands — {all.Count} of LAIA's aircraft, {judged:N0} points judged every 10 s ({nob:N0} with no band: LAIA's own rules); outside: side to side {outL:N0} ({P(outL)}), below {low:N0} ({P(low)}), above {high:N0} ({P(high)}), slower {slow:N0} ({P(slow)}), faster {fast:N0} ({P(fast)}); {bad} aircraft left the bands at some point";
+    }
     public string Line() => $"{Case}: {(Passed ? "PASS" : $"FAIL ({Failures.Count}: {string.Join(", ", Failures.GroupBy(f => f.Check).Select(g => $"{g.Key} {g.Count()}"))})")} — {Minutes:0} min replayed, {Brought} of LAIA's aircraft brought in{(Skipped > 0 ? $", {Skipped} not ({string.Join("; ", SkippedWhy.Take(3))})" : "")}{(Notes.Count > 0 ? $"; noted: {string.Join("; ", Notes.Take(3))}" : "")}";
 }
 
@@ -55,7 +69,7 @@ public static class FlightReplay
     }
 
     public static FlightResult Run(AirportModel apt, AirportProfile? learned, FlightCase c, string version = "",
-        RouteModel? routes = null, AtcModel? atc = null, TechniqueModel? tech = null, Func<bool>? keepGoing = null, StreamMiner.AirportStreams? streams = null)
+        RouteModel? routes = null, AtcModel? atc = null, TechniqueModel? tech = null, Func<bool>? keepGoing = null, StreamMiner.AirportStreams? streams = null, RealBands? bands = null)
     {
         var res = new FlightResult { Case = c.Name, Version = version, Minutes = c.Minutes };
         if (c.User.Count < 2) { res.Failures.Add(new(0, "", "case", "no track for the pilot")); return res; }
@@ -107,6 +121,8 @@ public static class FlightReplay
             w.WeekMinute = WeekMinute(now);
             w.Step(0.5);
             checks.Step(now);
+            // Against the real bands every 10 s (step 1: measuring only).
+            if (bands is not null && (int)Math.Round(w.Time * 2) % 20 == 0) BandStep(w, bands, res, now);
             // What the pilot was shown, as it changed (for the review).
             foreach (var n in w.Notices)
                 if (!lastShown.TryGetValue(n.Id, out var was) || was != n.Text) { lastShown[n.Id] = n.Text; if (res.NoticesShown.Count < 3000) res.NoticesShown.Add($"{w.Time,6:0} {n.Text}"); }
@@ -114,6 +130,27 @@ public static class FlightReplay
         }
         checks.Finish();
         return res;
+    }
+
+    /// <summary>Each of LAIA's aircraft in the air checked against the band for its runway and kind (step 1 of the air core).</summary>
+    private static void BandStep(TrafficWorld w, RealBands bands, FlightResult res, double now)
+    {
+        res.Bands ??= new();
+        foreach (var f in w.Flights)
+        {
+            if (f.Done || f.OnGround || f.Rwy is null || f.Kind is not ("arrival" or "departure")) continue;
+            if (!res.Bands.TryGetValue(f.Callsign, out var t)) res.Bands[f.Callsign] = t = new RealBands.FlightTally { Callsign = f.Callsign, Kind = f.Kind, Runway = f.Rwy.Ident };
+            t.Points++;
+            var j = bands.Judge(f.Rwy.Ident, f.Kind == "arrival", f.Pos, f.Heading, f.AltFt, f.Gs);
+            if (j is not { } v) { t.NoBand++; continue; }
+            var when = DateTimeOffset.FromUnixTimeSeconds((long)now).UtcDateTime.ToString("HH:mm:ss");
+            var where = $"{f.Pos.Length / Geo2.MPerNm:0} nm {Geo2.Norm(f.Pos.Bearing):000}° from the field, {f.AltFt:0} ft, {f.Gs:0} kt, heading {Geo2.Norm(f.Heading):000}";
+            if (v.lateral) { t.Outside++; if (t.FirstOut.Length == 0) t.FirstOut = $"{when} outside side to side, {where}"; continue; }
+            if (v.belowFt > 0) { t.Low++; t.WorstAltFt = Math.Max(t.WorstAltFt, v.belowFt); if (t.FirstOut.Length == 0) t.FirstOut = $"{when} {v.belowFt:0} ft below the lowest real, {where}"; }
+            if (v.aboveFt > 0) { t.High++; t.WorstAltFt = Math.Max(t.WorstAltFt, v.aboveFt); if (t.FirstOut.Length == 0) t.FirstOut = $"{when} {v.aboveFt:0} ft above the highest real, {where}"; }
+            if (v.slowKt > 0) { t.Slow++; t.WorstKt = Math.Max(t.WorstKt, v.slowKt); if (t.FirstOut.Length == 0) t.FirstOut = $"{when} {v.slowKt:0} kt slower than the real slowest − 15, {where}"; }
+            if (v.fastKt > 0) { t.Fast++; t.WorstKt = Math.Max(t.WorstKt, v.fastKt); if (t.FirstOut.Length == 0) t.FirstOut = $"{when} {v.fastKt:0} kt faster than the real fastest + 15, {where}"; }
+        }
     }
 
     /// <summary>One of LAIA's aircraft into the replay as first recorded: an arrival in the air where it was taken over, a

@@ -4649,6 +4649,55 @@ Console.WriteLine("== Real routes between airport pairs (the LAIA Collector's AD
     PairRoutes.Set(Array.Empty<PairRoutes.Route>());   // not used by the other checks
 }
 
+Console.WriteLine("== Real bands (29 Dec, the hard rule): where real arrivals flew, at what heights and speeds — measured");
+{
+    var apt = new AirportModel(TestAirport.Build(false));
+    var e27 = apt.Ends.First(e => e.Ident == "27");
+    var dir = Path.Combine(Path.GetTempPath(), "laia-bands-" + Guid.NewGuid().ToString("N")[..8]);
+    var day = Path.Combine(dir, "dataset", "TEST");
+    Directory.CreateDirectory(day);
+    // 40 real arrivals straight in down 27's final from 20 nm: 3° slope (± 200 ft), 180–220 kt.
+    var rng = new Random(4);
+    var arrs = new List<string>();
+    for (var k = 0; k < 40; k++)
+    {
+        var pts = new List<string>(); var t0 = 1797700000.0 + k * 300; var off = (rng.NextDouble() - 0.5) * 0.4 * Geo2.MPerNm;
+        var kt = 180 + rng.NextDouble() * 40; var dAlt = (rng.NextDouble() - 0.5) * 400;
+        for (var d = 20.0; d >= 0; d -= 0.5)
+        {
+            var p = e27.Threshold - e27.Dir * (d * Geo2.MPerNm) + V2.FromBearing(e27.Heading + 90) * off;
+            var (lat, lon) = apt.Map.ToLatLon(p);
+            var alt = apt.ElevationFt + d * 318 + dAlt;
+            var t = t0 + (20 - d) / kt * 3600;
+            pts.Add(FormattableString.Invariant($"[{t:0.0},{lat:0.000000},{lon:0.000000},{alt:0},{e27.Heading:0}]"));
+        }
+        arrs.Add(FormattableString.Invariant($"{{\"Cs\":\"TST{k}\",\"Type\":\"B738\",\"Rwy\":\"27\",\"ThrT\":{t0 + 20 / kt * 3600:0.0},\"Pts\":[{string.Join(",", pts)}]}}"));
+    }
+    using (var fs = File.Create(Path.Combine(day, "2026.12.01.json.gz")))
+    using (var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionLevel.Fastest))
+    using (var sw = new StreamWriter(gz)) sw.Write($"{{\"Icao\":\"TEST\",\"Day\":\"2026.12.01\",\"Arrivals\":[{string.Join(",", arrs)}]}}");
+    var b = RealBands.ForAirport("TEST", apt, dir, Path.Combine(dir, "bands"));
+    Check(b is not null && b.For("27", true) is { } band && band.Tracks == 40, $"a band for 27 arrivals from its 40 real tracks ({string.Join(", ", b?.Describe() ?? Array.Empty<string>())})");
+    if (b is not null)
+    {
+        var on10 = e27.Threshold - e27.Dir * (10 * Geo2.MPerNm);
+        var at = RealBands.Look(b.For("27", true)!, on10, e27.Heading);
+        Check(at.Inside && at.Aircraft >= 30, $"10 nm out on the final, going its way: inside ({at.Aircraft} real aircraft there)");
+        Check(Math.Abs(at.AltMed - (apt.ElevationFt + 3180)) < 150 && at.AltLo < at.AltMed && at.AltHi > at.AltMed, $"its heights: {at.AltLo:0}–{at.AltHi:0} ft, median {at.AltMed:0}");
+        Check(at.GsLo is > 170 and < 195 && at.GsHi is > 205 and < 230, $"its speeds: {at.GsLo:0}–{at.GsHi:0} kt (LAIA may fly {at.GsMin:0}–{at.GsMax:0})");
+        Check(b.Judge("27", true, on10, e27.Heading, at.AltMed, at.GsMed) is { lateral: false, belowFt: 0, aboveFt: 0, slowKt: 0, fastKt: 0 }, "the median there is inside on every count");
+        Check(b.Judge("27", true, on10 + V2.FromBearing(e27.Heading + 90) * (5 * Geo2.MPerNm), e27.Heading, at.AltMed, at.GsMed) is { lateral: true }, "5 nm to the side: outside, side to side");
+        Check(b.Judge("27", true, on10, e27.Heading + 180, at.AltMed, at.GsMed) is { lateral: true }, "the right place going the wrong way: outside");
+        Check(b.Judge("27", true, on10, e27.Heading, at.AltLo - 1000, at.GsMed) is { belowFt: > 900 }, "1,000 ft under the lowest: below");
+        Check(b.Judge("27", true, on10, e27.Heading, at.AltMed, at.GsLo - 10) is { slowKt: 0 } && b.Judge("27", true, on10, e27.Heading, at.AltMed, at.GsLo - 30) is { slowKt: > 10 },
+            "10 kt under the slowest is allowed (15 kt margin); 30 kt under is too slow");
+        Check(b.Judge("27", false, on10, e27.Heading, at.AltMed, at.GsMed) is null, "no departure band (no real departures): LAIA's own rules there");
+        var again = RealBands.ForAirport("TEST", apt, dir, Path.Combine(dir, "bands"));
+        Check(again is not null && again.Signature == b.Signature && again.For("27", true)!.Spots.Count == b.For("27", true)!.Spots.Count, "kept and read back from the cache");
+    }
+    try { Directory.Delete(dir, true); } catch { }
+}
+
 Console.WriteLine("== Real streams (29 Dec): a pair with no real route of its own joins the real stream into its destination from its direction");
 {
     // Real routes into KEWR: from CYHZ (from the north-east, dog-legging through 41.5°N 72°W) and from KATL (from the south-west).
