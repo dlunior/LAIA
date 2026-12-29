@@ -391,7 +391,8 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
         File.Move(path + ".tmp", path, true);
     }
 
-    private const int DayFormat = 2;
+    /// <summary>3 (29 Dec): arrivals given to the nearest centreline of close parallels — every day read again.</summary>
+    private const int DayFormat = 3;
 
     /// <summary>
     /// Day files written before the arrivals were read per visit (0.1.330–0.1.331): the arrivals read again from the
@@ -417,7 +418,7 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
                 n++;
             }
         }
-        if (n > 0) log.LogInformation("Learning: {n} airport-days read again (arrivals per visit, types from final-approach speed where there was no flight list)", n);
+        if (n > 0) log.LogInformation("Learning: {n} airport-days read again (arrivals per visit, each to the nearest centreline of close parallels)", n);
     }
 
     private static DayData? ReadDay(string icao, string day)

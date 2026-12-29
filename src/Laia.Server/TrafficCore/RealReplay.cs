@@ -45,7 +45,11 @@ public static class RealReplay
         {
             if (tr.Count < 10) continue;
             var xy = tr.Select(p => apt.Map.ToXY(p.Lat, p.Lon)).ToList();
-            double bestT = double.MaxValue; RunwayEnd? bestE = null; var bestK = -1; var bestF = 0.0;
+            // Each end's first crossing of its threshold line low and going its way; then, of the crossings within a minute of
+            // the first, the one nearest its centreline (29 Dec: at LAX, 24R and 24L are 700 ft apart and their thresholds
+            // staggered — a landing on 24R crossed 24L's threshold line first, inside the 250 m allowed, and every LAX arrival
+            // was learned on the departure runways 24L and 25R).
+            var cands = new List<(double t, RunwayEnd e, int k, double fr, double off)>();
             foreach (var e in ends)
             {
                 for (var k = 0; k + 1 < tr.Count; k++)
@@ -54,14 +58,21 @@ public static class RealReplay
                     if (!(a1 < 0 && a2 >= 0)) continue;
                     var fr = a1 / (a1 - a2);
                     var at = xy[k] + (xy[k + 1] - xy[k]) * fr;
-                    if (Math.Abs(e.Offset(at)) > 250) continue;
+                    var off = Math.Abs(e.Offset(at));
+                    if (off > 250) continue;
                     var alt = Lerp(tr[k].AltFt, tr[k + 1].AltFt, fr);
                     if (alt is null || alt - apt.ElevationFt > 400) continue;
                     if (Math.Abs(Geo2.Diff(tr[k + 1].Track, e.Heading)) > 30) continue;
-                    var t = tr[k].T + (tr[k + 1].T - tr[k].T) * fr;
-                    if (t < bestT) { bestT = t; bestE = e; bestK = k; bestF = fr; }
+                    cands.Add((tr[k].T + (tr[k + 1].T - tr[k].T) * fr, e, k, fr, off));
                     break;
                 }
+            }
+            double bestT = double.MaxValue; RunwayEnd? bestE = null; var bestK = -1; var bestF = 0.0;
+            if (cands.Count > 0)
+            {
+                var first = cands.Min(c => c.t);
+                var pick = cands.Where(c => c.t - first < 60).OrderBy(c => c.off).First();
+                (bestT, bestE, bestK, bestF) = (pick.t, pick.e, pick.k, pick.fr);
             }
             if (bestE is null) continue;
             var entry = tr[0];
