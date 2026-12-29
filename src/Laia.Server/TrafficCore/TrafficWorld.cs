@@ -4341,7 +4341,9 @@ public sealed partial class TrafficWorld
     private int TaxiStartNode(V2 at, double hdg, int given)
     {
         var nose = V2.FromBearing(hdg);
-        if (given >= 0 && V2.Dot(Apt.Nodes[given] - at, nose) > -2) return given;
+        // Ahead within about 60° of the nose (or right under it): one ahead but well off to the side starts the taxi with a
+        // sharp turn from a standstill (KATL DAL2624, 29 Dec: 146° in 10 s after its push).
+        if (given >= 0 && ((Apt.Nodes[given] - at).Length < 6 || V2.Dot((Apt.Nodes[given] - at).Unit, nose) > 0.5)) return given;
         var from = -1; var bestD = double.MaxValue;
         for (var i = 0; i < Apt.TaxiPointCount; i++)
         {
@@ -5334,7 +5336,12 @@ public sealed partial class TrafficWorld
         pts.Add(hold);
         pts.Add(onCl);
         pts.Add(end);
-        f.Path = new PathGeom(pts.Distinct().ToList(), _ => 30, 1.0);
+        // No points on top of each other (29 Dec flight test, CYVR: JZA654 held short right on its hold point turned 109° on
+        // the spot — the path started with a 1-m leg, so the turn onto the runway had no room): each at least 8 m on.
+        var clean = new List<V2> { pts[0] };
+        foreach (var q in pts.Skip(1)) if ((q - clean[^1]).Length >= 8) clean.Add(q);
+        if (clean.Count < 2) clean.Add(end);
+        f.Path = new PathGeom(clean, _ => 30, 1.0);
         f.S = 0;
         f.Stops.Clear();
         f.MaxKt = 15;   // turning onto the runway for a rolling take-off (was 10 kt: ~40 s from the hold line)
