@@ -186,6 +186,18 @@ public sealed partial class TrafficWorld
             list.Add(new Neighbour(o, rel, (o.Pos - u).Length / nm, o.AltFt - UserAltFt, c.joins ? c.minNm : c.straightMinNm, 0, true));
         }
         UserNeighbours = list;
+        // Before it's a loss (29 Dec flight test, KBOS: the pilot flew out to 21 nm and back level at 2,840 ft across the
+        // arrivals at 3,000–3,500 ft; each was only acted on once already 2.9 nm away): a controller gives the altitude
+        // first. One crossing the pilot or joining their way that will pass inside the minimum, within 1,000 ft now and
+        // within 8 nm, is given 1,000 ft (more while following the pilot) or a turn now — the same steps as for a loss.
+        foreach (var n0 in list)
+        {
+            var o = n0.F;
+            if (Math.Abs(n0.VertFt) >= 1000 || n0.ApartNm > 8 || n0.MinNm >= FloorNm(o.Pos, Math.Max(o.AltFt, UserAltFt)) + 0.5) continue;
+            if (n0.Rel is Relation.AheadSameWay or Relation.BehindSameWay && o.InSeq && o.Rwy?.Runway == UserArr.Rwy?.Runway) continue;   // in trail to the same runway: the sequence's
+            if (!double.IsNaN(o.UserSepActAt) && Time - o.UserSepActAt < 240) continue;
+            ActOnUserLoss(o, u, $"{RelWords(n0.Rel)} you, {n0.ApartNm:0.0} nm and {Math.Abs(n0.VertFt):0} ft now, {n0.MinNm:0.0} nm at the closest");
+        }
         if (list.Count == 0 && Logged("picture"))
         {
             var near = Flights.Where(x => !x.Done && !x.OnGround && x.Kind == "arrival" && x != UserArr).Select(x => (x.Pos - u).Length / nm).DefaultIfEmpty(999).Min();

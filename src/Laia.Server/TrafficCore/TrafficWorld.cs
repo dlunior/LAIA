@@ -13615,7 +13615,7 @@ public sealed partial class TrafficWorld
     /// where it is when above them, and — with room before its final — a turn off its way; if separation still isn't back
     /// a minute later, it's broken off and goes behind the user. Each step logged.
     /// </summary>
-    private void ActOnUserLoss(Flight o, V2 up)
+    private void ActOnUserLoss(Flight o, V2 up, string? ahead = null)
     {
         if (o.Kind != "arrival" || o.Path is null || o.Rwy is null || o.Phase is "go-around" || o == UserArr) return;
         var da = (o.ThrS - o.S) / Geo2.MPerNm;
@@ -13635,7 +13635,9 @@ public sealed partial class TrafficWorld
                 what = o.UserSepFloor > o.AltFt + 50 ? $"climb to {o.UserSepFloor:N0} ft, 1,000 ft above you" : $"level at {o.AltFt:N0} ft, 1,000 ft or more above you";
             }
             var turned = da > 12 && Time - o.LastVector > 30 && Vector(o, 60, $"separation with {UserCallsign} (you)", rejoinNm: 15, maxOffDeg: 30, forUser: true);
-            Log($"SEPARATION ACTION (you): {o.Callsign} {apart:0.0} nm and {Math.Abs(o.AltFt - UserAltFt):0} ft from you — {what}{(turned ? ", and turned off its way" : "")}");
+            Log(ahead is null
+                ? $"SEPARATION ACTION (you): {o.Callsign} {apart:0.0} nm and {Math.Abs(o.AltFt - UserAltFt):0} ft from you — {what}{(turned ? ", and turned off its way" : "")}"
+                : $"CONFLICT AHEAD (you): {o.Callsign} {ahead} — {what}{(turned ? ", and turned off its way" : "")}, before it's a loss");
         }
         // The first step checked after 30 s (the shared picture, P5, 28 Dec: SWA1399 was told "1,000 ft below you" and four
         // minutes later was above him — its procedure kept it up): not working, the next step now.
