@@ -36,15 +36,25 @@ public sealed partial class TrafficWorld
     /// <summary>The gap LAIA keeps: the floor, real practice (a logged rule until it's learned: +3 nm), and for a pilot +2 nm.</summary>
     private double TargetNm(V2 p, double altFt, bool pilot) => FloorNm(p, altFt) + 3 + (pilot ? 2 : 0);
 
-    /// <summary>Where the pilot will be in t seconds along their predicted way in (scale: their speed × scale), and the way's direction there.</summary>
-    private (V2 p, double dir, double toGoNm) UserAhead(double t, double scale = 1)
+    // The pilot's predicted way in, worked out once per picture: their real-lane way (from their STAR), else straight in.
+    private List<V2> _pw = new(); private double[] _pwCum = Array.Empty<double>();
+
+    private void BuildUserWay()
     {
         var u = UserPos!.Value;
-        var way = _userWayPts.Count >= 2 && (_userWayPts[0] - u).Length < 3 * Geo2.MPerNm ? _userWayPts
+        var way = _userWayPts.Count >= 2 && (_userWayPts[0] - u).Length < 3 * Geo2.MPerNm ? new List<V2>(_userWayPts)
             : UserArr?.Rwy is { } r ? new List<V2> { u, r.Threshold } : new List<V2> { u, u + V2.FromBearing(UserTrack, 200 * Geo2.MPerNm) };
-        var total = 0.0;
-        for (var i = 1; i < way.Count; i++) total += (way[i] - way[i - 1]).Length;
-        // The speeds they'll fly: as now far out, at most 300 kt inside 60 nm, 260 inside 40 (250 below 10,000 ft), 210 inside 20, 180 inside 12.
+        way[0] = u;
+        _pw = way;
+        _pwCum = new double[way.Count];
+        for (var i = 1; i < way.Count; i++) _pwCum[i] = _pwCum[i - 1] + (way[i] - way[i - 1]).Length;
+    }
+
+    /// <summary>How far along their way (m) the pilot will be in t seconds, at their speed × scale (the speeds they'll fly:
+    /// as now far out, at most 300 kt inside 60 nm, 260 inside 40, 210 inside 20, 180 inside 12).</summary>
+    private double UserS(double t, double scale = 1)
+    {
+        var total = _pwCum[^1];
         double s = 0, tt = 0;
         while (tt < t)
         {
@@ -53,20 +63,24 @@ public sealed partial class TrafficWorld
             if (left < 60) gs = Math.Min(gs, 300); if (left < 40) gs = Math.Min(gs, 260); if (left < 20) gs = Math.Min(gs, 210); if (left < 12) gs = Math.Min(gs, 180);
             var dt = Math.Min(15, t - tt);
             s += Math.Max(60, gs) * Kt * dt; tt += dt;
-            if (s >= total) { s = total; break; }
+            if (s >= total) return total;
         }
-        var run = 0.0;
-        for (var i = 1; i < way.Count; i++)
+        return s;
+    }
+
+    /// <summary>A point projected onto the pilot's way: how far along it (m), how far off it (m), the way's direction there.</summary>
+    private (double s, double off, double dir) OnUserWay(V2 p)
+    {
+        double bs = 0, bo = double.MaxValue, bd = UserTrack;
+        for (var i = 1; i < _pw.Count; i++)
         {
-            var L = (way[i] - way[i - 1]).Length;
-            if (run + L >= s || i == way.Count - 1)
-            {
-                var k = L < 1 ? 0 : Math.Clamp((s - run) / L, 0, 1);
-                return (way[i - 1] + (way[i] - way[i - 1]) * k, (way[i] - way[i - 1]).Bearing, (total - s) / Geo2.MPerNm);
-            }
-            run += L;
+            var a = _pw[i - 1]; var ab = _pw[i] - a; var L = ab.Length;
+            if (L < 1) continue;
+            var t = Math.Clamp(V2.Dot(p - a, ab) / (L * L), 0, 1);
+            var o = (p - (a + ab * t)).Length;
+            if (o < bo) { bo = o; bs = _pwCum[i - 1] + L * t; bd = ab.Bearing; }
         }
-        return (way[^1], UserTrack, 0);
+        return (bs, bo, bd);
     }
 
     /// <summary>An aircraft t seconds on along its planned way (at its speed × scale): where, its direction, flying nm left to its runway.</summary>
@@ -77,19 +91,47 @@ public sealed partial class TrafficWorld
         return (at.p, at.dir, f.Kind == "arrival" ? Math.Max(0, f.ThrS - s) / Geo2.MPerNm : 999);
     }
 
-    /// <summary>The closest the two get in the next 15 minutes while both are more than 12 nm from their runways (their own
-    /// runways' rules take over on the final), and when; with the pilot's and its speeds scaled.</summary>
-    private (double minNm, double atSec, double dirU, double dirF, V2 pu, V2 pf) Closest(Flight f, double uScale = 1, double fScale = 1)
+    /// <summary>
+    /// Spacing in flying miles along the pilot's way (user, 17 Nov: "spacing judged by flying miles, not plane to plane"):
+    /// over the next 15 minutes, while the aircraft is on the pilot's way (within 2 nm of it, going its way) and both are
+    /// more than 12 nm from their runways (the landing sequence's from there), how far ahead of the pilot (+) or behind (−)
+    /// it is along the way. Returns the smallest gap in size (0 if they'd swap places), whether it's on the way now,
+    /// whether it joins it, and the gap when it first does.
+    /// </summary>
+    private (double minNm, bool onNow, bool joins, double joinGapNm, double straightMinNm) Closest(Flight f, double uScale = 1, double fScale = 1)
     {
-        double best = double.MaxValue, at = 0, du = UserTrack, df = f.Heading; V2 bu = UserPos!.Value, bf = f.Pos;
+        double min = double.MaxValue, joinGap = double.NaN, straight = double.MaxValue; bool onNow = false, joins = false; double? lastSign = null;
+        var total = _pwCum[^1];
         for (var t = 0.0; t <= 900; t += 15)
         {
-            var a = UserAhead(t, uScale); var b = FlightAhead(f, t, fScale);
-            if (t > 0 && (a.toGoNm < 12 || b.toGoNm < 12)) break;
-            var d = (a.p - b.p).Length;
-            if (d < best) { best = d; at = t; du = a.dir; df = b.dir; bu = a.p; bf = b.p; }
+            var su = UserS(t, uScale);
+            var b = FlightAhead(f, t, fScale);
+            if (t > 0 && ((total - su) / Geo2.MPerNm < 12 || b.toGoNm < 12)) break;
+            var pu = PointOnUserWay(su);
+            straight = Math.Min(straight, (pu - b.p).Length / Geo2.MPerNm);
+            var (sf, off, dir) = OnUserWay(b.p);
+            var on = off < 2 * Geo2.MPerNm && Math.Abs(Geo2.Diff(dir, b.dir)) < 60 && sf > 0 && sf < total;
+            if (!on) continue;
+            var gap = (sf - su) / Geo2.MPerNm;
+            if (t == 0) onNow = true;
+            if (!joins) { joins = true; joinGap = gap; }
+            if (lastSign is { } ls && Math.Sign(gap) != Math.Sign(ls) && Math.Abs(gap) > 0.01) { min = 0; break; }
+            lastSign = gap;
+            min = Math.Min(min, Math.Abs(gap));
         }
-        return (best / Geo2.MPerNm, at, du, df, bu, bf);
+        return (joins ? min : double.MaxValue, onNow, joins, joinGap, straight);
+    }
+
+    private V2 PointOnUserWay(double s)
+    {
+        for (var i = 1; i < _pw.Count; i++)
+            if (_pwCum[i] >= s || i == _pw.Count - 1)
+            {
+                var L = _pwCum[i] - _pwCum[i - 1];
+                var k = L < 1 ? 0 : Math.Clamp((s - _pwCum[i - 1]) / L, 0, 1);
+                return _pw[i - 1] + (_pw[i] - _pw[i - 1]) * k;
+            }
+        return _pw[^1];
     }
 
     /// <summary>The picture and the spacing it calls for (every 2 s, with the other spacing work).</summary>
@@ -98,24 +140,21 @@ public sealed partial class TrafficWorld
         if (UserPos is not { } u || UserOnGround || UserArr is null ) { UserNeighbours = new(); _spaceAdvice = null; return; }
         var list = new List<Neighbour>();
         var nm = Geo2.MPerNm;
+        BuildUserWay();
         foreach (var o in Flights)
         {
             if (o.Done || o.OnGround || o.Path is null || o == UserArr || o.Kind != "arrival" || o.Phase is "go-around" || o.WentAround) continue;
             if ((o.Pos - u).Length > 120 * nm) continue;
             var c = Closest(o);
-            if (c.minNm > 25) continue;
-            var sameNow = Math.Abs(Geo2.Diff(o.Heading, UserTrack)) < 45;
-            var sameThen = Math.Abs(Geo2.Diff(c.dirF, c.dirU)) < 45;
-            var rel = Relation.None;
-            if (sameThen)
+            Relation rel;
+            if (c.joins)
             {
-                var ahead = V2.Dot(c.pf - c.pu, V2.FromBearing(c.dirU)) > 0;
-                rel = sameNow ? (ahead ? Relation.AheadSameWay : Relation.BehindSameWay) : (ahead ? Relation.MergingAhead : Relation.MergingBehind);
+                var ahead = c.joinGapNm > 0;
+                rel = c.onNow ? (ahead ? Relation.AheadSameWay : Relation.BehindSameWay) : (ahead ? Relation.MergingAhead : Relation.MergingBehind);
             }
-            else if (Math.Abs(Geo2.Diff(c.dirF, c.dirU)) > 135) rel = Relation.Opposite;
-            else if (c.minNm < 5) rel = Relation.Crossing;
-            if (rel == Relation.None) continue;
-            list.Add(new Neighbour(o, rel, (o.Pos - u).Length / nm, o.AltFt - UserAltFt, c.minNm, c.atSec, true));
+            else if (c.straightMinNm < 5 && Math.Abs(o.AltFt - UserAltFt) < 3000) rel = Relation.Crossing;
+            else continue;
+            list.Add(new Neighbour(o, rel, (o.Pos - u).Length / nm, o.AltFt - UserAltFt, c.joins ? c.minNm : c.straightMinNm, 0, true));
         }
         UserNeighbours = list;
         // The aircraft the pilot follows to the same runway inside the landing sequence is the sequence's.

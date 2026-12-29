@@ -171,6 +171,7 @@ public sealed class FlightChecks
     private readonly Dictionary<string, List<(double t, string sig)>> _noticeSigs = new();
     private readonly List<(double t, string text)> _noticeLog = new();
     private readonly Dictionary<string, (double t, double apart)> _closing = new();
+    private readonly HashSet<string> _reroutes = new();
 
     public FlightChecks(TrafficWorld w, FlightCase c, FlightResult r) { _w = w; _c = c; _r = r; }
 
@@ -258,13 +259,18 @@ public sealed class FlightChecks
                 if (turned > 60 && moved < 15) Fail(now, "turning in place", f.Callsign, $"{f.Callsign} ({f.Type}) turned {turned:0}° in 10 s moving {moved:0} m ({f.Phase})");
             }
         }
-        // Needless re-route: "Re-routed — X coming at you" while X was going the pilot's way.
+        // Needless re-route: "Re-routed — X coming at you" (judged once, when it's given) while X was ahead of the pilot on
+        // their route going their way — or not moving toward them at all.
         foreach (var n in _w.Notices)
         {
             if (!n.Text.StartsWith("Re-routed — ", StringComparison.Ordinal)) continue;
+            if (_reroutes.Contains(n.Text)) continue;
+            _reroutes.Add(n.Text);
             var cs = n.Text["Re-routed — ".Length..].Split(' ')[0];
-            if (_w.Flights.FirstOrDefault(x => x.Callsign == cs && !x.Done) is { } o && Math.Abs(Geo2.Diff(o.Heading, _w.UserTrack)) < 90)
-                Fail(now, "needless re-route", cs + "@" + (int)(now / 60), $"your taxi route was changed for {cs} \"coming at you\" — it was heading {o.Heading:000}°, you {_w.UserTrack:000}°");
+            if (_w.Flights.FirstOrDefault(x => x.Callsign == cs && !x.Done) is not { } o) continue;
+            var toward = V2.Dot(u - o.Pos, V2.FromBearing(o.Heading)) > 0 && o.Gs >= 3;
+            if (_w.AheadOnUserRoute(o) || !toward)
+                Fail(now, "needless re-route", cs + "@" + (int)(now / 60), $"your taxi route was changed for {cs} \"coming at you\" — it was {(toward ? "ahead of you on your route, going your way" : "not moving toward you")} (it heading {o.Heading:000}° at {o.Gs:0} kt, you {_w.UserTrack:000}°)");
         }
     }
 
