@@ -4377,6 +4377,27 @@ public sealed partial class TrafficWorld
             if (e.B != f.HoldNode && V2.Dot((Apt.Nodes[e.B] - Apt.Nodes[from]).Unit, nose) < ((Apt.Nodes[from] - start).Length < 60 ? 0.0 : -0.5)) behind.Add(e.B);
         var opp = TaxiCost(f);
         var route = Apt.Route(from, f.HoldNode, ActiveRunways(), behind, opp);
+        // No hairpin in the first 80 m of the path as flown (29 Dec flight tests, with the new detail: DAL2624 and eleven
+        // others turned 60–160° 10–100 m into their taxi — the path itself doubled back at a point just ahead, after the
+        // first one the checks above look at): that point's next leg is left out and the route found again, up to 3 times.
+        for (var tries = 0; route is not null && tries < 3; tries++)
+        {
+            var trimmed = route.SkipWhile(nd => V2.Dot(Apt.Nodes[nd] - start, nose) < 5).ToList();
+            var p0 = new List<V2> { start }; p0.AddRange(trimmed.Select(nd => Apt.Nodes[nd]));
+            var bad = -1; double run = 0;
+            for (var k = 1; k + 1 < p0.Count && run < 80; k++)
+            {
+                run += (p0[k] - p0[k - 1]).Length;
+                var a = p0[k] - p0[k - 1]; var b = p0[k + 1] - p0[k];
+                if (a.Length < 1 || b.Length < 1) continue;
+                if (Math.Abs(Geo2.Diff(a.Bearing, b.Bearing)) > 100 && trimmed[k] != f.HoldNode) { bad = trimmed[k]; break; }
+            }
+            if (bad < 0) break;
+            behind.Add(bad);
+            var again = Apt.Route(from, f.HoldNode, ActiveRunways(), behind, opp);
+            if (again is null) { behind.Remove(bad); break; }
+            route = again;
+        }
         if (route is null)
         {
             route = Apt.Route(from, f.HoldNode, ActiveRunways(), null, opp);
