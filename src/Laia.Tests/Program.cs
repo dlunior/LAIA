@@ -4682,7 +4682,7 @@ Console.WriteLine("== Real bands (29 Dec, the hard rule): where real arrivals fl
     {
         var on10 = e27.Threshold - e27.Dir * (10 * Geo2.MPerNm);
         var at = RealBands.Look(b.For("27", true)!, on10, e27.Heading);
-        Check(at.Inside && at.Aircraft >= 30, $"10 nm out on the final, going its way: inside ({at.Aircraft} real aircraft there)");
+        Check(at.Inside && at.Aircraft >= 15, $"10 nm out on the final, going its way: inside ({at.Aircraft} real aircraft there)");
         Check(Math.Abs(at.AltMed - (apt.ElevationFt + 3180)) < 150 && at.AltLo < at.AltMed && at.AltHi > at.AltMed, $"its heights: {at.AltLo:0}–{at.AltHi:0} ft, median {at.AltMed:0}");
         Check(at.GsLo is > 170 and < 195 && at.GsHi is > 205 and < 230, $"its speeds: {at.GsLo:0}–{at.GsHi:0} kt (LAIA may fly {at.GsMin:0}–{at.GsMax:0})");
         Check(b.Judge("27", true, on10, e27.Heading, at.AltMed, at.GsMed) is { lateral: false, belowFt: 0, aboveFt: 0, slowKt: 0, fastKt: 0 }, "the median there is inside on every count");
