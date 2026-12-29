@@ -4327,7 +4327,9 @@ public sealed partial class TrafficWorld
             if (v.Length < 40 && V2.Dot(v, nose) < -2 && i != from) behind.Add(i);
         }
         foreach (var e in Apt.Adj[from])
-            if (e.B != hold && V2.Dot((Apt.Nodes[e.B] - Apt.Nodes[from]).Unit, nose) < -0.5) behind.Add(e.B);
+            // Close to the aircraft, nothing more than 90° off the nose (29 Dec flight tests: twelve taxi starts swung
+            // 60–160° within 15 m — the route turned back at a point 15–50 m ahead, no room for that turn at walking pace).
+            if (e.B != hold && V2.Dot((Apt.Nodes[e.B] - Apt.Nodes[from]).Unit, nose) < ((Apt.Nodes[from] - end).Length < 60 ? 0.0 : -0.5)) behind.Add(e.B);
         if (from == hold) return (Apt.Nodes[from] - end).Length;
         var route = Apt.Route(from, hold, ActiveRunways(), behind, TaxiCost(f));
         if (route is null) return null;
@@ -4370,7 +4372,9 @@ public sealed partial class TrafficWorld
         }
         // …and from the first taxi point, don't double straight back along the line the aircraft is on.
         foreach (var e in Apt.Adj[from])
-            if (e.B != f.HoldNode && V2.Dot((Apt.Nodes[e.B] - Apt.Nodes[from]).Unit, nose) < -0.5) behind.Add(e.B);
+            // Close to the aircraft, nothing more than 90° off the nose (29 Dec flight tests: twelve taxi starts swung
+            // 60–160° within 15 m — the route turned back at a point 15–50 m ahead, no room for that turn at walking pace).
+            if (e.B != f.HoldNode && V2.Dot((Apt.Nodes[e.B] - Apt.Nodes[from]).Unit, nose) < ((Apt.Nodes[from] - start).Length < 60 ? 0.0 : -0.5)) behind.Add(e.B);
         var opp = TaxiCost(f);
         var route = Apt.Route(from, f.HoldNode, ActiveRunways(), behind, opp);
         if (route is null)
