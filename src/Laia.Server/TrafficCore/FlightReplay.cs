@@ -32,7 +32,9 @@ public sealed class FlightResult
         var judged = pts - nob;
         var bad = all.Count(t => t.Outside + t.Low + t.High + t.Slow + t.Fast > 0);
         string P(int n) => judged == 0 ? "0%" : $"{100.0 * n / judged:0.#}%";
-        return $"{Case}: real bands — {all.Count} of LAIA's aircraft, {judged:N0} points judged every 10 s ({nob:N0} with no band: LAIA's own rules); outside: side to side {outL:N0} ({P(outL)}), below {low:N0} ({P(low)}), above {high:N0} ({P(high)}), slower {slow:N0} ({P(slow)}), faster {fast:N0} ({P(fast)}); {bad} aircraft left the bands at some point";
+        int np = all.Sum(t => t.NearPoints), nO = all.Sum(t => t.NearOutside), nL = all.Sum(t => t.NearLow), nH = all.Sum(t => t.NearHigh), nS = all.Sum(t => t.NearSlow), nF = all.Sum(t => t.NearFast);
+        string Q(int n) => np == 0 ? "0%" : $"{100.0 * n / np:0.#}%";
+        return $"{Case}: real bands — {all.Count} of LAIA's aircraft, {judged:N0} points judged every 10 s ({nob:N0} with no band: LAIA's own rules); outside: side to side {outL:N0} ({P(outL)}), below {low:N0} ({P(low)}), above {high:N0} ({P(high)}), slower {slow:N0} ({P(slow)}), faster {fast:N0} ({P(fast)}); {bad} aircraft left the bands at some point. Within 45 nm ({np:N0} points): side to side {Q(nO)}, below {Q(nL)}, above {Q(nH)}, slower {Q(nS)}, faster {Q(nF)}";
     }
     public string Line() => $"{Case}: {(Passed ? "PASS" : $"FAIL ({Failures.Count}: {string.Join(", ", Failures.GroupBy(f => f.Check).Select(g => $"{g.Key} {g.Count()}"))})")} — {Minutes:0} min replayed, {Brought} of LAIA's aircraft brought in{(Skipped > 0 ? $", {Skipped} not ({string.Join("; ", SkippedWhy.Take(3))})" : "")}{(Notes.Count > 0 ? $"; noted: {string.Join("; ", Notes.Take(3))}" : "")}";
 }
@@ -143,6 +145,8 @@ public static class FlightReplay
             t.Points++;
             var j = bands.Judge(f.Rwy.Ident, f.Kind == "arrival", f.Pos, f.Heading, f.AltFt, f.Gs, winds?.Along(now, f.AltFt, f.Heading) ?? double.NaN);
             if (j is not { } v) { t.NoBand++; continue; }
+            var near = f.Pos.Length < 45 * Geo2.MPerNm;
+            if (near) { t.NearPoints++; if (v.lateral) t.NearOutside++; else { if (v.belowFt > 0) t.NearLow++; if (v.aboveFt > 0) t.NearHigh++; if (v.slowKt > 0) t.NearSlow++; if (v.fastKt > 0) t.NearFast++; } }
             var when = DateTimeOffset.FromUnixTimeSeconds((long)now).UtcDateTime.ToString("HH:mm:ss");
             var where = $"{f.Pos.Length / Geo2.MPerNm:0} nm {Geo2.Norm(f.Pos.Bearing):000}° from the field, {f.AltFt:0} ft, {f.Gs:0} kt, heading {Geo2.Norm(f.Heading):000}";
             if (v.lateral) { t.Outside++; if (t.FirstOut.Length == 0) t.FirstOut = $"{when} outside side to side, {where}"; continue; }

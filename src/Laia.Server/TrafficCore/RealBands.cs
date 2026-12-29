@@ -374,6 +374,8 @@ public sealed class RealBands
     {
         public string Callsign = "", Kind = "", Runway = "";
         public int Points, NoBand, Outside, Low, High, Slow, Fast;
+        /// <summary>The same within 45 nm of the field (the approach) — the rest is the way in from 200 nm.</summary>
+        public int NearPoints, NearOutside, NearLow, NearHigh, NearSlow, NearFast;
         public double WorstLateral, WorstAltFt, WorstKt;
         public string FirstOut = "";
     }
