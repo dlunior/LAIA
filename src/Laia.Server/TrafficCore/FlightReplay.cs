@@ -272,7 +272,12 @@ public sealed class FlightChecks
             {
                 var turned = 0.0; for (var i = 1; i < g.Count; i++) turned += Math.Abs(Geo2.Diff(g[i].hdg, g[i - 1].hdg));
                 var moved = (g[^1].p - g[0].p).Length;
-                if (turned > 60 && moved < 15) Fail(now, "turning in place", f.Callsign, $"{f.Callsign} ({f.Type}) turned {turned:0}° in 10 s moving {moved:0} m ({f.Phase})");
+                if (turned > 60 && moved < 15)
+                {
+                    // Where on its path (for finding the cause): how far along, the path's own turn there, how long in this phase.
+                    var at = f.Path is { } fp ? $"; {f.S:0} of {fp.Length:0} m along its path{(f.Reverse ? " (reversing)" : "")}, path heading {fp.At(f.S).dir:000}° then {fp.At(Math.Min(fp.Length, f.S + 30)).dir:000}° 30 m on, {_w.Time - f.PhaseTime:0} s in {f.Phase}, {f.Gs:0} kt" : "; no path";
+                    Fail(now, "turning in place", f.Callsign, $"{f.Callsign} ({f.Type}) turned {turned:0}° in 10 s moving {moved:0} m ({f.Phase}){at}");
+                }
             }
         }
         // Needless re-route: "Re-routed — X coming at you" (judged once, when it's given) while X was ahead of the pilot on

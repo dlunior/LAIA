@@ -4458,7 +4458,6 @@ public sealed partial class TrafficWorld
     {
         // Taxi turns sized for the aircraft (about 1.1 × wingspan, 30–60 m) and eased in and out, as pilots steer.
         var turnR = Math.Clamp(Math.Max(radius * 0.75, f.P.SpanM * 1.1), 30, 60);
-        if (offset >= 1) { pts = LeadIn(f, pts, turnR); offset += LeadInAdded; }   // pts[0] is where it stands, not a route point
         f.Path = new PathGeom(pts, _ => turnR, 1.0, ease: true);
         f.S = 0;
         f.Stops.Clear();
@@ -5365,7 +5364,6 @@ public sealed partial class TrafficWorld
         var clean = new List<V2> { pts[0] };
         foreach (var q in pts.Skip(1)) if ((q - clean[^1]).Length >= 8) clean.Add(q);
         if (clean.Count < 2) clean.Add(end);
-        clean = LeadIn(f, clean, 30);
         f.Path = new PathGeom(clean, _ => 30, 1.0);
         f.S = 0;
         f.Stops.Clear();
