@@ -1,0 +1,296 @@
+namespace Laia.Server.TrafficCore;
+
+/// <summary>How one of LAIA's aircraft stands to the pilot, from where both really are and where both are going.</summary>
+public enum Relation { None, AheadSameWay, BehindSameWay, MergingAhead, MergingBehind, Crossing, Opposite }
+
+/// <summary>One aircraft in the pilot's picture: its relation, how far apart now and at the closest in the next 15 minutes
+/// (before either is on its final), and the closest it's predicted to get after the ways have met.</summary>
+public sealed record Neighbour(Flight F, Relation Rel, double ApartNm, double VertFt, double MinNm, double MinAtSec, bool Arriving);
+
+/// <summary>
+/// The shared picture of the traffic around the pilot, in the air (continuity review P2, agreed 28 Dec after ATL–LAX:
+/// "LAIA has no single idea of where you are relative to the traffic" — at least eight rules each worked "ahead of you" out
+/// their own way, and SWA1399, merging onto his arrival from SEAVU2 while he flew HLYWD1, fell between all of them).
+/// Every 2 s: the pilot flown forward along their predicted way in (the real lanes from their STAR, at the speeds they'll
+/// fly), each of LAIA's arrivals along its own planned way, 15 minutes ahead; the relation, the gap now and the closest
+/// gap. The spacing policy (P3) acts on it:
+/// - hard floors (7110.65 5-5-4): 5 nm beyond 40 nm of the field or above FL180, 3 nm inside;
+/// - the target: the floor plus real practice (until the real in-trail gaps are learned — step 3 — a logged rule: 3 nm
+///   more), plus extra room for pilots (2 nm);
+/// - the aircraft ahead of the pilot short of it: sped up first when it has room in front of it (its own leader too far
+///   to matter) — this speed wins over a slow-down another rule gave it for traffic it has room behind; then the pilot is
+///   told, with a realistic speed for their height (Mach at cruise) that keeps the gap; the aircraft behind the pilot is
+///   slowed.
+/// Inside the landing sequence the aircraft the pilot follows to the same runway is the sequence's (its speed notices);
+/// the picture still covers everything else (traffic for another runway merging, crossing).
+/// </summary>
+public sealed partial class TrafficWorld
+{
+    public List<Neighbour> UserNeighbours { get; private set; } = new();
+    private readonly Dictionary<string, double> _pictureLogged = new();
+    private (string cs, string key, string text, double since)? _spaceAdvice;
+    private string? _spacePendKey; private double _spacePendSince;
+
+    /// <summary>Floor (nm) where an aircraft is: 5 beyond 40 nm of the field or above FL180, else 3 (7110.65 5-5-4).</summary>
+    private double FloorNm(V2 p, double altFt) => p.Length > 40 * Geo2.MPerNm || altFt > 18000 ? 5 : 3;
+    /// <summary>The gap LAIA keeps: the floor, real practice (a logged rule until it's learned: +3 nm), and for a pilot +2 nm.</summary>
+    private double TargetNm(V2 p, double altFt, bool pilot) => FloorNm(p, altFt) + 3 + (pilot ? 2 : 0);
+
+    /// <summary>Where the pilot will be in t seconds along their predicted way in (scale: their speed × scale), and the way's direction there.</summary>
+    private (V2 p, double dir, double toGoNm) UserAhead(double t, double scale = 1)
+    {
+        var u = UserPos!.Value;
+        var way = _userWayPts.Count >= 2 && (_userWayPts[0] - u).Length < 3 * Geo2.MPerNm ? _userWayPts
+            : UserArr?.Rwy is { } r ? new List<V2> { u, r.Threshold } : new List<V2> { u, u + V2.FromBearing(UserTrack, 200 * Geo2.MPerNm) };
+        var total = 0.0;
+        for (var i = 1; i < way.Count; i++) total += (way[i] - way[i - 1]).Length;
+        // The speeds they'll fly: as now far out, at most 300 kt inside 60 nm, 260 inside 40 (250 below 10,000 ft), 210 inside 20, 180 inside 12.
+        double s = 0, tt = 0;
+        while (tt < t)
+        {
+            var left = (total - s) / Geo2.MPerNm;
+            var gs = UserGs * scale;
+            if (left < 60) gs = Math.Min(gs, 300); if (left < 40) gs = Math.Min(gs, 260); if (left < 20) gs = Math.Min(gs, 210); if (left < 12) gs = Math.Min(gs, 180);
+            var dt = Math.Min(15, t - tt);
+            s += Math.Max(60, gs) * Kt * dt; tt += dt;
+            if (s >= total) { s = total; break; }
+        }
+        var run = 0.0;
+        for (var i = 1; i < way.Count; i++)
+        {
+            var L = (way[i] - way[i - 1]).Length;
+            if (run + L >= s || i == way.Count - 1)
+            {
+                var k = L < 1 ? 0 : Math.Clamp((s - run) / L, 0, 1);
+                return (way[i - 1] + (way[i] - way[i - 1]) * k, (way[i] - way[i - 1]).Bearing, (total - s) / Geo2.MPerNm);
+            }
+            run += L;
+        }
+        return (way[^1], UserTrack, 0);
+    }
+
+    /// <summary>An aircraft t seconds on along its planned way (at its speed × scale): where, its direction, flying nm left to its runway.</summary>
+    private (V2 p, double dir, double toGoNm) FlightAhead(Flight f, double t, double scale = 1)
+    {
+        var s = Math.Min(f.Path!.Length, f.S + Math.Max(60, f.Gs) * scale * Kt * t);
+        var at = f.Path.At(s);
+        return (at.p, at.dir, f.Kind == "arrival" ? Math.Max(0, f.ThrS - s) / Geo2.MPerNm : 999);
+    }
+
+    /// <summary>The closest the two get in the next 15 minutes while both are more than 12 nm from their runways (their own
+    /// runways' rules take over on the final), and when; with the pilot's and its speeds scaled.</summary>
+    private (double minNm, double atSec, double dirU, double dirF, V2 pu, V2 pf) Closest(Flight f, double uScale = 1, double fScale = 1)
+    {
+        double best = double.MaxValue, at = 0, du = UserTrack, df = f.Heading; V2 bu = UserPos!.Value, bf = f.Pos;
+        for (var t = 0.0; t <= 900; t += 15)
+        {
+            var a = UserAhead(t, uScale); var b = FlightAhead(f, t, fScale);
+            if (t > 0 && (a.toGoNm < 12 || b.toGoNm < 12)) break;
+            var d = (a.p - b.p).Length;
+            if (d < best) { best = d; at = t; du = a.dir; df = b.dir; bu = a.p; bf = b.p; }
+        }
+        return (best / Geo2.MPerNm, at, du, df, bu, bf);
+    }
+
+    /// <summary>The picture and the spacing it calls for (every 2 s, with the other spacing work).</summary>
+    private void UserSpacing()
+    {
+        if (UserPos is not { } u || UserOnGround || UserArr is null ) { UserNeighbours = new(); _spaceAdvice = null; return; }
+        var list = new List<Neighbour>();
+        var nm = Geo2.MPerNm;
+        foreach (var o in Flights)
+        {
+            if (o.Done || o.OnGround || o.Path is null || o == UserArr || o.Kind != "arrival" || o.Phase is "go-around" || o.WentAround) continue;
+            if ((o.Pos - u).Length > 120 * nm) continue;
+            var c = Closest(o);
+            if (c.minNm > 25) continue;
+            var sameNow = Math.Abs(Geo2.Diff(o.Heading, UserTrack)) < 45;
+            var sameThen = Math.Abs(Geo2.Diff(c.dirF, c.dirU)) < 45;
+            var rel = Relation.None;
+            if (sameThen)
+            {
+                var ahead = V2.Dot(c.pf - c.pu, V2.FromBearing(c.dirU)) > 0;
+                rel = sameNow ? (ahead ? Relation.AheadSameWay : Relation.BehindSameWay) : (ahead ? Relation.MergingAhead : Relation.MergingBehind);
+            }
+            else if (Math.Abs(Geo2.Diff(c.dirF, c.dirU)) > 135) rel = Relation.Opposite;
+            else if (c.minNm < 5) rel = Relation.Crossing;
+            if (rel == Relation.None) continue;
+            list.Add(new Neighbour(o, rel, (o.Pos - u).Length / nm, o.AltFt - UserAltFt, c.minNm, c.atSec, true));
+        }
+        UserNeighbours = list;
+        // The aircraft the pilot follows to the same runway inside the landing sequence is the sequence's.
+        var seqAhead = _userInSeq ? Flights.FirstOrDefault(x => !x.Done && x.Callsign == Sequence?.AheadCallsign) : null;
+        string? advice = null; string? adviceKey = null; string? adviceFor = null;
+        foreach (var n in list.OrderBy(n => n.ApartNm))
+        {
+            var o = n.F;
+            var target = TargetNm(o.Pos, Math.Max(o.AltFt, UserAltFt), pilot: true);
+            if (n.MinNm >= target) continue;
+            if (n.Rel is Relation.AheadSameWay or Relation.MergingAhead)
+            {
+                if (o == seqAhead && o.Rwy?.Runway == UserArr.Rwy?.Runway) continue;
+                // 1. The one ahead sped up, when it has room in front of it (its own leader well ahead).
+                var max = o.AltFt < 11500 ? 250.0 : IasCap(o, max: true);
+                var faster = Math.Min(o.Ias + 30, max);
+                if (!o.InSeq && faster > o.Ias + 5 && RoomAhead(o, faster / Math.Max(1, o.Ias)))
+                {
+                    var k = faster / Math.Max(1, o.Ias);
+                    var c2 = Closest(o, 1, k);
+                    o.UserBoostKt = faster; o.UserBoostUntil = Time + 30;
+                    if (Logged(o.Callsign + ">boost"))
+                        Log($"{o.Callsign}: increase speed to {faster:0} knots — {RelWords(n.Rel)} {UserCallsign} (you), {n.ApartNm:0.0} nm apart, would close to {n.MinNm:0.0} nm ({target:0} kept for you){(c2.minNm >= target ? "" : $"; still {c2.minNm:0.0} nm at its best — you're told too")}");
+                    if (c2.minNm >= target) continue;
+                }
+                // 2. The pilot told, with a realistic speed that keeps the gap.
+                if (advice is null && SpeedFor(o, target) is { } sp)
+                {
+                    var side = n.Rel == Relation.MergingAhead ? $", joining your way in from the {(Geo2.Diff(UserTrack, (o.Pos - u).Bearing) >= 0 ? "right" : "left")}" : "";
+                    var v = Math.Round(n.VertFt / 100) * 100;
+                    var lvl = Math.Abs(v) < 100 ? "at your level" : $"{Math.Abs(v):N0} ft {(v > 0 ? "above" : "below")}";
+                    advice = sp.enough
+                        ? $"Traffic ahead: {o.Callsign} ({UserAdvisorTypeWords(o.Type)}), {n.ApartNm:0} nm{side}, {lvl}, slower than you — {sp.words} keeps about {target:0} nm behind it"
+                        : $"Traffic ahead: {o.Callsign} ({UserAdvisorTypeWords(o.Type)}), {n.ApartNm:0} nm{side}, {lvl}, slower than you — {sp.words}, the slowest that's realistic here; LAIA can't make more room in front of it";
+                    adviceKey = sp.key; adviceFor = o.Callsign;
+                    if (Logged(o.Callsign + ">advice:" + sp.key))
+                        Log($"{UserCallsign} (you): closing on {o.Callsign} ({RelWords(n.Rel)}, {n.ApartNm:0.0} nm, would be {n.MinNm:0.0} nm, {target:0} kept for you) — advised {sp.words}");
+                }
+            }
+            else if (n.Rel is Relation.BehindSameWay or Relation.MergingBehind)
+            {
+                // 3. The one behind the pilot slowed.
+                var floor = o.P.Family == "turboprop" ? 180 : o.AltFt < 11500 ? 210 : 250;
+                var slower = Math.Max(floor, o.Ias - 20);
+                if (slower < o.Ias - 3)
+                {
+                    o.TrailKt = slower; o.TrailUntil = Time + 30;
+                    if (Logged(o.Callsign + ">slow"))
+                        Log($"{o.Callsign}: reduce speed to {slower:0} knots — {RelWords(n.Rel)} {UserCallsign} (you), {n.ApartNm:0.0} nm apart, would close to {n.MinNm:0.0} nm ({target:0} kept for you)");
+                }
+            }
+        }
+        // One speed at a time, steady: a new one replaces the one given only when it's a different speed held 30 s.
+        if (advice is null) { _spaceAdvice = null; _spacePendKey = null; }
+        else if (_spaceAdvice is not { } sa || sa.cs != adviceFor) { _spaceAdvice = (adviceFor!, adviceKey!, advice, Time); _spacePendKey = null; }
+        else if (sa.key == adviceKey) _spaceAdvice = (sa.cs, sa.key, advice, sa.since);
+        else if (_spacePendKey != adviceKey) { _spacePendKey = adviceKey; _spacePendSince = Time; }
+        else if (Time - _spacePendSince >= 30) { _spaceAdvice = (adviceFor!, adviceKey!, advice, Time); _spacePendKey = null; }
+    }
+
+    private static string RelWords(Relation r) => r switch
+    {
+        Relation.AheadSameWay => "ahead of", Relation.BehindSameWay => "behind", Relation.MergingAhead => "merging ahead of",
+        Relation.MergingBehind => "merging behind", Relation.Crossing => "crossing", Relation.Opposite => "opposite", _ => "near",
+    };
+    private static string UserAdvisorTypeWords(string? t) => (t ?? "").Length > 0 ? t! : "aircraft";
+
+    private bool Logged(string key)
+    {
+        if (_pictureLogged.TryGetValue(key, out var at) && Time - at < 120) return false;
+        _pictureLogged[key] = Time;
+        return true;
+    }
+
+    /// <summary>Room in front of an aircraft to fly faster: nobody ahead of it on its way (another of LAIA's aircraft whose
+    /// predicted place comes within the floor plus 3 nm of it in the next 10 minutes at the faster speed).</summary>
+    private bool RoomAhead(Flight f, double k)
+    {
+        foreach (var x in Flights)
+        {
+            if (x == f || x.Done || x.OnGround || x.Path is null || x.Kind != "arrival" || x == UserArr) continue;
+            if ((x.Pos - f.Pos).Length > 60 * Geo2.MPerNm) continue;
+            if (V2.Dot(x.Pos - f.Pos, V2.FromBearing(f.Heading)) < 0) continue;   // behind it
+            for (var t = 0.0; t <= 600; t += 20)
+            {
+                var a = FlightAhead(f, t, k); var b = FlightAhead(x, t);
+                if (t > 0 && (a.toGoNm < 12 || b.toGoNm < 12)) break;
+                if ((a.p - b.p).Length / Geo2.MPerNm < TargetNm(a.p, f.AltFt, false)) return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>The largest realistic speed for the pilot that keeps the gap behind it — a standard ATC speed, never below
+    /// what the aircraft can fly there (250 above 10,000 ft; Mach .74 at cruise) — or the slowest when none does.</summary>
+    private (string words, string key, bool enough)? SpeedFor(Flight o, double target)
+    {
+        var iasNow = Wind.Cas(Math.Max(120, UserGs + WindAt(UserAltFt).Headwind(UserTrack)), UserAltFt);
+        if (UserAltFt >= 28000)
+        {
+            var mNow = Wind.MachFromCas(iasNow, UserAltFt);
+            for (var m = Math.Round(mNow - 0.02, 2); m >= 0.739; m = Math.Round(m - 0.02, 2))
+            {
+                var k = Wind.CasFromMach(m, UserAltFt) / iasNow;
+                var desc = Math.Max(250, Math.Round(Math.Min(300, 300 * k) / 10) * 10);
+                if (Closest(o, k).minNm >= target) return ($"reduce to Mach {m:.00}, then {desc:0} kt in the descent,", $"m:{m:0.00}", true);
+                if (m - 0.02 < 0.739) return ($"reduce to Mach {m:.00}, then 250 kt in the descent", $"m:{m:0.00}", false);
+            }
+            return null;
+        }
+        var floor = UserAltFt > 10500 ? 250.0 : 210.0;
+        double? last = null;
+        foreach (var kt in new double[] { 300, 280, 250, 230, 210 })
+        {
+            if (kt > iasNow - 8 || kt < floor) continue;
+            last = kt;
+            if (Closest(o, kt / iasNow).minNm >= target) return ($"reduce to {kt:0} kt", $"k:{kt:0}", true);
+        }
+        return last is { } l ? ($"reduce to {l:0} kt", $"k:{l:0}", false) : null;
+    }
+}
+
+/// <summary>
+/// The shared picture on the ground (continuity review P4, agreed 28 Dec after KLAX: AAL274, a 777 600 m ahead of the pilot
+/// on his route and going his way, was stopped "for your aircraft — its way ahead joins yours" because it had started its
+/// turn onto L and its direction no longer matched a straight line off his nose within 60°; both stopped, it then turned in
+/// place to "go round another way", and his own route check saw it facing him and re-routed him). Who is ahead of the
+/// pilot is decided along the pilot's taxi route — not a line off their nose — and an aircraft ahead of them on it, going
+/// their way, is traffic they follow: it never holds for them, never makes them re-route, and isn't called "coming at you".
+/// </summary>
+public sealed partial class TrafficWorld
+{
+    /// <summary>Ahead of the pilot on their taxi route and going their way: on the route (within 40 m) further along than
+    /// them, and moving along it (its heading, or the way its own route goes over the next 150 m, within 90° of the route
+    /// there). Without a route: ahead within 35 m of their line and going within 90° of their way (over the next 100 m of
+    /// its own route, not just its nose right now).</summary>
+    internal bool AheadOnUserRoute(Flight f)
+    {
+        if (UserPos is not { } u || !f.OnGround) return false;
+        var route = _userTaxiRoute;
+        if (route is { Count: >= 2 })
+        {
+            var pts = new List<V2> { u };
+            pts.AddRange(route.Select(n => Apt.Nodes[n]));
+            (double s, double off, double dir) Proj(V2 p)
+            {
+                double bs = double.NaN, bo = double.MaxValue, bd = 0, run = 0;
+                for (var i = 1; i < pts.Count; i++)
+                {
+                    var a = pts[i - 1]; var ab = pts[i] - a; var L = ab.Length;
+                    if (L < 1) continue;
+                    var t = Math.Clamp(V2.Dot(p - a, ab) / (L * L), 0, 1);
+                    var o = (p - (a + ab * t)).Length;
+                    if (o < bo) { bo = o; bs = run + L * t; bd = ab.Bearing; }
+                    run += L;
+                }
+                return (bs, bo, bd);
+            }
+            var (sf, off, dir) = Proj(f.Pos);
+            if (off <= 40 && sf > 10)
+            {
+                if (Math.Abs(Geo2.Diff(f.Heading, dir)) < 90) return true;
+                if (f.Path is { } path)
+                {
+                    var ahead = path.At(Math.Min(path.Length, f.S + 150)).p;
+                    var (sa, oa, _) = Proj(ahead);
+                    if (oa <= 40 && sa > sf + 30) return true;   // its own way runs along the pilot's route, further on
+                }
+            }
+            return false;
+        }
+        var fwd = V2.FromBearing(UserTrack);
+        var rel = f.Pos - u;
+        if (V2.Dot(rel, fwd) <= 0 || Math.Abs(rel.X * fwd.Y - rel.Y * fwd.X) > 35) return false;
+        var goes = f.Path is { } p2 ? (p2.At(Math.Min(p2.Length, f.S + 100)).p - f.Pos).Bearing : f.Heading;
+        return Math.Abs(Geo2.Diff(goes, UserTrack)) < 90 || Math.Abs(Geo2.Diff(f.Heading, UserTrack)) < 90;
+    }
+}

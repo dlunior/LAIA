@@ -235,6 +235,8 @@ public sealed class Flight
     /// <summary>Slowed in trail behind another arrival on the same STAR (kt), until.</summary>
     public double TrailKt = double.NaN, TrailUntil;
     public double BoostKt = double.NaN, BoostUntil;
+    /// <summary>Sped up to stay ahead of a pilot (the shared picture, 28 Dec): wins over an in-trail slow-down for traffic it has room behind.</summary>
+    public double UserBoostKt = double.NaN, UserBoostUntil;
     /// <summary>The published floor ahead and where its fix is (kept through a rebuilt way in until the fix is passed).</summary>
     public (double alt, V2 pos)? HeldFloor;
     /// <summary>Asked to keep its speed up to a 5-mile final (for the one behind).</summary>
@@ -1566,7 +1568,7 @@ public sealed partial class TrafficWorld
         Mark("re-plans onto the real data");
         if (Time - _lastDepPredict >= 5) { _lastDepPredict = Time; try { PredictDepartures(); } catch { } }
         Mark("departure predictions");
-        if (Time - _lastSepWatch >= 2) { _lastSepWatch = Time; try { WatchSeparation(); } catch { } try { SeparateOwnArrivals(); } catch { } try { StreamSpacing(); } catch (Exception ex) { Log("Stream spacing failed: " + ex.Message); } try { DropUsersFlightCopy(); } catch { } try { KeepUserGateClear(); } catch (Exception ex) { Log("Keeping your gate clear failed: " + ex.Message); } }
+        if (Time - _lastSepWatch >= 2) { _lastSepWatch = Time; try { WatchSeparation(); } catch { } try { SeparateOwnArrivals(); } catch { } try { StreamSpacing(); } catch (Exception ex) { Log("Stream spacing failed: " + ex.Message); } try { UserSpacing(); } catch (Exception ex) { Log("Your traffic picture failed: " + ex.Message); } try { DropUsersFlightCopy(); } catch { } try { KeepUserGateClear(); } catch (Exception ex) { Log("Keeping your gate clear failed: " + ex.Message); } }
         // Landing order on each runway, by predicted time, and the arrival manager: each arrival's slot is the later of
         // its own unhindered time and the slot ahead plus the gap needed; the difference is the delay it should lose
         // far out with speed (cruise and descent slower), so it reaches the approach already spaced instead of holding.
@@ -2253,7 +2255,25 @@ public sealed partial class TrafficWorld
             // be late by no more than speed can still take before 20 nm — no delay vectors or loops to fix the start.
             var shortSec = SlotShort(f);
             var clashRwy = TakeSameRunway(f, plan.rwy, need); var clashStream = TakeSameStream(f, plan.rwy, need);
-            if (clashRwy || clashStream || near is not null || shortSec > 0)
+            // Never moved (the shared picture, P3a, agreed 28 Dec: in a persistent world the aircraft already exists — moving
+            // it back along its way is a jump anyone drawing it or watching the map sees; SWA1399 went from 261 to 287 nm
+            // out, and KATL's waking on 27 Dec placed aircraft by jumps): it's taken over where it really is and spaced by
+            // speed and its way in from there. Only one already inside the hard minimum of another (3 or 5 nm and 1,000
+            // ft) is left out — never moved.
+            var moveIt = clashRwy || clashStream || near is not null || shortSec > 0;
+            if (moveIt)
+            {
+                moveIt = false;
+                if (FloorClash(f) is { } fc)
+                {
+                    Flights.Remove(f);
+                    _takeWhy = $"already inside the minimum from {fc} where it is — left out rather than moved";
+                    return null;
+                }
+                var whyNot = clashRwy ? $"close to the traffic for {plan.rwy.Ident}" : clashStream ? "close to the traffic on its way in" : near is not null ? $"close to {near.Callsign} ({near.Airport})" : $"{shortSec:0} s more delay than speed can take for {plan.rwy.Ident}";
+                Log($"{f.Callsign}: taken over where it is ({mine:0} track nm out; {whyNot}) — spaced by speed and its way in from here, not moved");
+            }
+            if (moveIt)
             {
                 Flights.Remove(f);
                 var why = clashRwy || clashStream || near is not null ? "" : $"its landing would be {shortSec:0} s more than speed can take behind the traffic for {plan.rwy.Ident}";
@@ -8968,6 +8988,8 @@ public sealed partial class TrafficWorld
         // In trail on the same STAR, slowed for the one ahead.
         if (!double.IsNaN(f.TrailKt) && Time < f.TrailUntil && d > 8) t = Math.Min(t, f.TrailKt);
         if (!double.IsNaN(f.BoostKt) && Time < f.BoostUntil && d > 8 && (double.IsNaN(f.TrailKt) || Time >= f.TrailUntil)) t = Math.Max(t, Math.Min(f.BoostKt, f.AltFt < 11500 ? 250 : f.BoostKt));
+        // Kept ahead of a pilot (the shared picture): only given when it has room in front of it, so it wins over the in-trail one.
+        if (!double.IsNaN(f.UserBoostKt) && Time < f.UserBoostUntil && d > 8) t = Math.Max(t, Math.Min(f.UserBoostKt, f.AltFt < 11500 ? 250 : f.UserBoostKt));
         // Above the crossover, its Mach (user, 15 Dec: 280–300 kt indicated at FL370 is M.85–.91).
         t = Math.Min(t, IasCap(f));
         return Math.Max(t, f.P.Vapp);
@@ -8983,7 +9005,7 @@ public sealed partial class TrafficWorld
     private double IasCap(Flight f, bool max = false)
     {
         if (f.P.CruiseMach <= 0 || f.OnGround) return 999;
-        var boosted = !double.IsNaN(f.BoostKt) && Time < f.BoostUntil;
+        var boosted = !double.IsNaN(f.BoostKt) && Time < f.BoostUntil || !double.IsNaN(f.UserBoostKt) && Time < f.UserBoostUntil;
         var m = max || boosted ? f.P.MaxMach - 0.01 : f.P.CruiseMach;
         return Wind.CasFromMach(m, Math.Max(0, f.AltFt));
     }
@@ -11745,20 +11767,14 @@ public sealed partial class TrafficWorld
         if (wasHolding && !double.IsNaN(f.HeadOnSince) && Time - f.HeadOnSince > 30 && UserGs < 1)
         {
             f.HeadOnSince = double.NaN; f.UserGoFirstAt = Time; f.HeadOnLogged = false;
-            if (Time - f.RerouteTime > 30) { f.RerouteTime = Time; if (Reroute(f, u, "your aircraft (both waiting)")) { Log($"{f.Callsign}: you and it both waited 30 s — it goes round another way"); return false; } }
+            if (Time - f.RerouteTime > 30 && !AheadOnUserRoute(f)) { f.RerouteTime = Time; if (Reroute(f, u, "your aircraft (both waiting)")) { Log($"{f.Callsign}: you and it both waited 30 s — it goes round another way"); return false; } }
             Log($"{f.Callsign}: you and it both waited 30 s — it goes first");
             return false;
         }
         if ((u - f.Pos).Length > 700) return false;
-        // Already on the user's way ahead, going the same way: it's the traffic the user follows, not one joining in front
-        // (user, 27 Dec, KSJC: "swa4387 was waiting for me when i was behind it" — it stopped 500 m ahead "for your aircraft —
-        // its way ahead joins yours 0 m on" and the two waited for each other).
-        {
-            var uf = V2.FromBearing(UserTrack);
-            var rel = f.Pos - u;
-            var aheadAlong = V2.Dot(rel, uf);
-            if (aheadAlong > 0 && Math.Abs(rel.X * uf.Y - rel.Y * uf.X) < 35 && Math.Abs(Geo2.Diff(path.At(f.S).dir, UserTrack)) < 60) return false;
-        }
+        // Ahead of the pilot on their route, going their way: traffic they follow, never one that holds for them (27 Dec,
+        // KSJC: SWA4387; 28 Dec, KLAX: AAL274 mid-turn onto L — decided along the pilot's route now, the shared picture).
+        if (AheadOnUserRoute(f)) { f.HeadOnSince = double.NaN; return false; }
         // The user parked on a stand is part of the scenery (UserInTheWay covers it).
         if (UserGs < 2 && Apt.Spots.Any(sp => (sp.P - u).Length < sp.RadiusM + 5)) return false;
         var ufwd = V2.FromBearing(UserTrack);
@@ -12489,7 +12505,10 @@ public sealed partial class TrafficWorld
                     back.TrailKt = slower; back.TrailUntil = Time + 60;
                 }
             }
-        // The user and LAIA's arrivals on the user's stream.
+        // The user and LAIA's arrivals on the user's stream: the shared picture's now (UserSpacing, 28 Dec), for every way
+        // in, not just the pilot's own STAR.
+        StreamAdvice = null;
+        if (PictureSpacesUser) return;
         if (UserArr is not { } ua || UserOnGround || UserPos is not { } up || LinedUp(ua) || (ua.Rwy is { } urw && (up - urw.Threshold).Length < 4 * nm)) { StreamAdvice = null; return; }
         var uKey = StreamKey(ua);
         string? advice = null;
@@ -12544,6 +12563,21 @@ public sealed partial class TrafficWorld
         }
         StreamAdvice = advice is null ? (StreamAdvice is { } sa && Time < sa.until ? sa : null) : (advice, Time + 60);
     }
+
+    /// <summary>Already inside the hard minimum (7110.65 5-5-4: 3 nm inside 40 nm of the field below FL180, else 5; and 1,000
+    /// ft) of another aircraft in the air — LAIA's or another airport's: its callsign, else null.</summary>
+    private string? FloorClash(Flight f)
+    {
+        var floor = FloorNm(f.Pos, f.AltFt) * Geo2.MPerNm;
+        foreach (var x in Flights)
+            if (x != f && !x.Done && !x.OnGround && (x.Pos - f.Pos).Length < floor && Math.Abs(x.AltFt - f.AltFt) < 1000) return x.Callsign;
+        foreach (var o in Others)
+            if (o.AltFt > 500 && (o.Pos - f.Pos).Length < floor && Math.Abs(o.AltFt - f.AltFt) < 1000) return $"{o.Callsign} ({o.Airport})";
+        return null;
+    }
+
+    /// <summary>The pilot's spacing is the shared picture's (UserSpacing).</summary>
+    private static bool PictureSpacesUser => true;
 
     private static bool tooCloseNow(double gapNm, double needNm) => gapNm < needNm - 0.5;
 
@@ -13467,7 +13501,9 @@ public sealed partial class TrafficWorld
             var turned = da > 12 && Time - o.LastVector > 30 && Vector(o, 60, $"separation with {UserCallsign} (you)", rejoinNm: 15, maxOffDeg: 30);
             Log($"SEPARATION ACTION (you): {o.Callsign} {apart:0.0} nm and {Math.Abs(o.AltFt - UserAltFt):0} ft from you — {what}{(turned ? ", and turned off its way" : "")}");
         }
-        else if (o.UserSepSteps == 1 && Time - o.UserSepActAt >= 60)
+        // The first step checked after 30 s (the shared picture, P5, 28 Dec: SWA1399 was told "1,000 ft below you" and four
+        // minutes later was above him — its procedure kept it up): not working, the next step now.
+        else if (o.UserSepSteps == 1 && Time - o.UserSepActAt >= 30)
         {
             o.UserSepSteps = 2;
             if (da > 20)

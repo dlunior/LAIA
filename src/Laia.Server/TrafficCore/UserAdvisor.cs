@@ -967,7 +967,7 @@ public sealed partial class TrafficWorld
                 var desc = StdSpeedAtOrBelow(Math.Max(250, 280 * scale));
                 if (mNow - mNew >= 0.015) _userSlowSlack = Math.Clamp(UserEtaSec(toGoNm, scale) - baseT, 0, 120);
                 if (mNow - mNew >= 0.015 && Track(mNew, true, ahead.Callsign) && (advKey = $"m:{mNew:0.00}") is { })
-                    advice = Escalate(ahead, gapNow, $"reduce to Mach {mNew:.00}, then {desc:0} knots in the descent, for spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA spaces the rest"),
+                    advice = Escalate(ahead, gapNow, $"reduce to Mach {mNew:.00}, then {desc:0} knots in the descent, for spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going; LAIA keeps it from slowing early (at least 170 kt to a 5-mile final)"),
                         $"Mach {mNew:.00}");
                 else { advKey = "good"; advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed"; }
             }
@@ -1006,10 +1006,10 @@ public sealed partial class TrafficWorld
                 // while AAL1329 behind was still timed on his faster speed — it closed to 3 nm and was sent round).
                 if (pick is { } kS && iasNow > kS + 5) _userSlowSlack = Math.Clamp(Gain(kS), 0, 120);
                 if (pick is { } k2 && Track(k2, false, ahead.Callsign) && (advKey = $"k:{k2:0}") is { })
-                    advice = Escalate(ahead, gapNow, $"reduce speed to {k2:0} knots{(k2 <= 170 && toGoNm < 15 ? " until a 5-mile final" : "")} for spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going here; LAIA spaces the rest"),
+                    advice = Escalate(ahead, gapNow, $"reduce speed to {k2:0} knots{(k2 <= 170 && toGoNm < 15 ? " until a 5-mile final" : "")} for spacing behind {ahead.Callsign} ({aheadNm:0} nm, {gapNow / 60:0.#} min ahead at the runway, {need / 60:0.#} needed)" + (enough ? "" : " — as slow as it's worth going here; LAIA keeps it from slowing early (at least 170 kt to a 5-mile final)"),
                         $"{k2:0} kt");
                 else if (pick is null && iasNow - floor < 8 && (advKey = $"k:{floor:0}") is { })
-                    advice = Escalate(ahead, gapNow, $"you're as slow as is realistic here — {gapNow / 60:0.#} min behind {ahead.Callsign} at the runway, {need / 60:0.#} needed; LAIA spaces the rest", $"{floor:0} kt");
+                    advice = Escalate(ahead, gapNow, $"you're as slow as is realistic here — {gapNow / 60:0.#} min behind {ahead.Callsign} at the runway, {need / 60:0.#} needed; LAIA keeps it from slowing early (at least 170 kt to a 5-mile final)", $"{floor:0} kt");
                 else { advKey = "good"; advice = $"your spacing behind {ahead.Callsign} is good — about {gapNow / 60:0.#} min ahead of you at the runway ({need / 60:0.#} needed); keep your speed"; }
             }
         }
@@ -1092,12 +1092,17 @@ public sealed partial class TrafficWorld
     private string _escFor = ""; private double _escAt = -1e9, _escGap = double.NaN;
     private string Escalate(Flight ahead, double gapNow, string first, string speed)
     {
-        if (_escFor != ahead.Callsign) { _escFor = ahead.Callsign; _escAt = Time; _escGap = gapNow; return first; }
-        if (Time - _escAt >= 60 && gapNow < _escGap - 5)
-            return $"still closing on {ahead.Callsign} ({gapNow / 60:0.#} min ahead at the runway) — reduce to {speed} now";
-        if (Time - _escAt >= 60) { _escAt = Time; _escGap = gapNow; }
-        return first;
+        if (_escFor != ahead.Callsign) { _escFor = ahead.Callsign; _escAt = Time; _escGap = gapNow; _escSticky = false; return first; }
+        // Once "still closing" is said it stays until the gap stops shrinking for a minute (28 Dec, KLAX: it and "you're as
+        // slow as is realistic" took turns every half minute).
+        if (Time - _escAt >= 60)
+        {
+            _escSticky = gapNow < _escGap - 5;
+            _escAt = Time; _escGap = gapNow;
+        }
+        return _escSticky ? $"still closing on {ahead.Callsign} ({gapNow / 60:0.#} min ahead at the runway) — reduce to {speed} now" : first;
     }
+    private bool _escSticky;
 
     // Speed advice watched (user, 10 Dec, option B: advice worded as a notice, one at a time; LAIA watches whether it's
     // followed and spaces around the user either way — logged, never nagging).
@@ -1278,7 +1283,7 @@ public sealed partial class TrafficWorld
         if (pts.Count < 2) return null;
         foreach (var o in Flights)
         {
-            if (o.Done || !o.OnGround || o.Gs < 3) continue;
+            if (o.Done || !o.OnGround || o.Gs < 3 || AheadOnUserRoute(o)) continue;
             for (var i = 0; i + 1 < pts.Count; i++)
             {
                 var a = pts[i]; var ab = pts[i + 1] - a; var len2 = V2.Dot(ab, ab);
@@ -1472,8 +1477,8 @@ public sealed partial class TrafficWorld
                     (sq.AheadWhere is null ? "" : $" — {sq.AheadCallsign} is at your {sq.AheadWhere}") +
                     (sq.SpeedAdvice is null ? "" : $". {char.ToUpper(sq.SpeedAdvice[0])}{sq.SpeedAdvice[1..]}"), sq.Replanned));
             }
-            // Catching traffic on the same arrival, whatever its runway (user, 14 Dec, TIST–KATL).
-            if (StreamAdvice is { } adv && Time < adv.until) list.Add(new Notice("stream", adv.text, false));
+            // Closing on traffic ahead on the way in, whatever its STAR or runway (the shared picture, 28 Dec).
+            if (_spaceAdvice is { } spa) list.Add(new Notice("space-" + spa.cs, spa.text, true));
             // A departure ahead on the same way out that the user is catching (agreed 27 Dec, KSJC: SWA4387): it's speeding up.
             foreach (var o in Flights.Where(o => !o.Done && !o.OnGround && o.Kind == "departure" && !double.IsNaN(o.UserCatchIas)))
             {
@@ -1485,6 +1490,9 @@ public sealed partial class TrafficWorld
             foreach (var m in _closeMerging)
             {
                 var aheadAtMerge = m.lead > 0;
+                // Ahead or behind changes only when it's clearly the other side (2 nm), not on the estimate's wobble (28 Dec,
+                // SWA756: "1 nm ahead", "1 nm behind" nine times in a minute).
+                if (_mergeCalled.TryGetValue(m.cs, out var mc0) && mc0.ahead != aheadAtMerge && Math.Abs(m.lead) < 2) aheadAtMerge = mc0.ahead;
                 if (!_mergeCalled.TryGetValue(m.cs, out var mc) || mc.ahead != aheadAtMerge)
                 {
                     var side = Geo2.Diff(UserTrack, (m.p - u).Bearing) >= 0 ? "right" : "left";
@@ -1677,11 +1685,12 @@ public sealed partial class TrafficWorld
             var side = Geo2.Diff(v.Bearing, UserTrack) < 0 ? "left" : "right";
             // One decision for both (user, 24 Dec, CYUL: TSC45 was holding for him while he was told to give way to it):
             // when LAIA's aircraft is holding for the user, the user is told so — never to give way to it as well.
-            if (o.HeadOnHold)
+            if (o.HeadOnHold && !AheadOnUserRoute(o))
             {
                 Holding(o, side);
                 continue;
             }
+            if (AheadOnUserRoute(o)) continue;   // traffic the pilot follows (the shared picture, 28 Dec)
             // Coming the other way on the user's taxiway: ahead, nearly on the user's line, heading back at them.
             var ahead = V2.Dot(v, fwd); var lateral = Math.Abs(v.X * fwd.Y - v.Y * fwd.X);
             if (ahead > 0 && ahead < 400 && lateral < 30 && Math.Abs(Geo2.Diff(o.Heading, UserTrack)) > 150 && o.Phase != "pushback")

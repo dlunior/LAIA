@@ -193,6 +193,47 @@ Console.WriteLine("== Flight tests: a recorded flight read back and flown again 
     }
 }
 
+Console.WriteLine("== The shared picture: closing on traffic ahead is acted on early (28 Dec, SWA1399)");
+{
+    // The pilot in from 60 nm east at 280 kt over the ground; one of LAIA's arrivals 14 nm ahead of them on the same way
+    // at 200 kt. Before 40 nm (where the landing sequence starts) LAIA must either speed it up or tell the pilot.
+    var map = new LocalMap(40, -75);
+    var lines = new List<string>();
+    var t0 = 1798495200.0; var nmM = 1852.0;
+    string Row(string cs, string type, string kind, V2 p, double alt, double gs, double hdg, string phase, string rwy)
+    {
+        var (la, lo) = map.ToLatLon(p);
+        return System.Text.Json.JsonSerializer.Serialize(new object[] { cs, type, kind, Math.Round(la, 5), Math.Round(lo, 5), Math.Round(alt), Math.Round(gs), Math.Round(hdg), phase, rwy, 0, "" });
+    }
+    var flyS = (60 * nmM - 1500) / (280 * 0.5144);
+    for (var t = 0.0; t <= flyS + 150; t += 5)
+    {
+        var rows = new List<string>();
+        if (t <= flyS)
+        {
+            var x = 60 * nmM - 280 * 0.5144 * t;
+            var alt = 10 + (16000 - 10) * Math.Max(0, (x - 1500) / (60 * nmM - 1500));
+            rows.Add(Row("DAL1196 (you)", "B739", "user", new V2(x, 0), alt, 280, 270, "air", "27"));
+            if (t == 0) rows.Add(Row("TST200", "B738", "arrival", new V2(x - 14 * nmM, 0), alt - 3000, 200, 270, "arriving", "27"));
+        }
+        else rows.Add(Row("DAL1196 (you)", "B739", "user", new V2(0, -200), 10, 0, 270, "ground", "27"));
+        lines.Add($"{{\"t\":{t0 + t:0},\"w\":\"TEST\",\"f\":[{string.Join(",", rows)}]}}");
+    }
+    var c = FlightCase.FromRecording(lines, _ => new AirportModel(TestAirport.Build(false))).FirstOrDefault();
+    Check(c is not null, "the case is read");
+    if (c is not null)
+    {
+        var r = FlightReplay.Run(new AirportModel(TestAirport.Build(false)), null, c, "test");
+        Console.WriteLine("    " + r.Line());
+        var acted = r.Log.FirstOrDefault(l => l.Contains("TST200: increase speed") || l.Contains("(you): closing on TST200"));
+        var told = r.NoticesShown.FirstOrDefault(l => l.Contains("Traffic ahead: TST200"));
+        Console.WriteLine("    acted: " + (acted ?? "—")); Console.WriteLine("    told: " + (told ?? "—"));
+        Check(acted is not null, "LAIA acts on the closure: speeds the traffic ahead up or works out a speed for the pilot");
+        Check(told is not null || r.Log.Any(l => l.Contains("TST200: increase speed")), "and the pilot is told when the traffic ahead can't simply be sped up");
+        Check(!r.Failures.Any(f => f.Check == "notice flipping"), "no notice flips back and forth");
+    }
+}
+
 Console.WriteLine("== Release D2b: first to park gets the gate");
 {
     var apt = new AirportModel(TestAirport.Build(false));
