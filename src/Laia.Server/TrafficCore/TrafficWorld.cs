@@ -13196,7 +13196,9 @@ public sealed partial class TrafficWorld
             // Traffic below and climbing (the user behind it, climbing faster): stopping this one's climb holds it in that
             // traffic's way — the conflict is the climber's to solve, and climbing on keeps this one clear of it (5 Dec, MDPC:
             // DAL1919 held at 4,878 ft "for ACA1196 (you) (4,081 ft, 4.4 nm)", the user climbing up behind it).
-            if (o.AltFt < d.AltFt - 200 && o.Vs > 300) continue;
+            // Level with it too (29 Dec flight test, KSJC: SWA4387 "climb stopped at 5,002 ft for DAL1196 (you) (4,957 ft)" —
+            // held at the pilot's own height, 2.9 nm): stopping only holds it there; it climbs on out of the way.
+            if (o.AltFt < d.AltFt + 200 && (o.Vs > 300 || o.Phase == "user")) continue;
             // Another airport's traffic is only known where it is now and projected straight on — its turns aren't — so
             // looked at further ahead (3 minutes) and wider (5 nm) than this airport's own (22 Nov, KLGA/KJFK: ten losses,
             // 2.1–3.0 nm and 850–950 ft, most with the climb stopped only once the other was 3 nm away).
