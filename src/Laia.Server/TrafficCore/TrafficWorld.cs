@@ -2356,7 +2356,7 @@ public sealed partial class TrafficWorld
             }
         }
         if (f is null && _takeWhy.Length == 0) _takeWhy = "its way in couldn't be built";
-        if (f is not null) Log($"{f.Callsign}: taken over from the whole sky {Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon):0} nm out at {np.AltFt:0} ft ({np.Phase}), from {l.Dep} ({RouteSource(l)}), {f.Route} for runway {f.Rwy?.Ident}");
+        if (f is not null) Log($"{f.Callsign}: taken over from the whole sky {Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon):0} nm out at {np.AltFt:0} ft ({np.Phase}), from {l.Dep} ({RouteSource(np.Leg)}), {f.Route} for runway {f.Rwy?.Ident}");
         if (f is not null) RoomToDescend(f);
         return f;
     }
