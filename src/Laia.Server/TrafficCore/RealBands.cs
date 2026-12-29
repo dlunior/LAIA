@@ -131,7 +131,7 @@ public sealed class RealBands
         var dir = useLong ? longDir : nearDir;
         if (!Directory.Exists(dir)) return null;
         var files = Directory.GetFiles(dir, "*.json.gz");
-        var sig = $"b2:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}";
+        var sig = $"b3:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}";
         var cache = cacheDir is null ? null : Path.Combine(cacheDir, icao + ".json.gz");
         if (cache is not null && File.Exists(cache))
             try
@@ -210,46 +210,39 @@ public sealed class RealBands
         }
     }
 
-    /// <summary>The runway an arrival landed on: its last points on an end's final (within 0.6 nm of the centreline, going its
-    /// way within 25°, from 4 nm out to the threshold). Null when none.</summary>
-    public static RunwayEnd? ArrivalRunway(AirportModel apt, IReadOnlyList<(double t, V2 p, double alt)> xy)
-    {
-        RunwayEnd? best = null; var bestN = 0;
-        foreach (var e in apt.Ends)
-        {
-            var n = 0;
-            for (var i = Math.Max(1, xy.Count - 20); i < xy.Count; i++)
-            {
-                var p = xy[i].p; var dir = (xy[i].p - xy[i - 1].p).Bearing;
-                var along = e.Along(p);
-                if (along < -4 * Geo2.MPerNm || along > e.LengthM || Math.Abs(e.Offset(p)) > 0.6 * Geo2.MPerNm) continue;
-                if ((xy[i].p - xy[i - 1].p).Length > 20 && Math.Abs(Geo2.Diff(dir, e.Heading)) > 25) continue;
-                n++;
-            }
-            if (n > bestN) { bestN = n; best = e; }
-        }
-        return bestN >= 2 ? best : null;
-    }
+    /// <summary>The runway an arrival landed on: each of its last 20 points votes for the end whose final it is on (going its way
+    /// within 25°, from 4 nm out to the runway's end, within 0.6 nm of the centreline) — the nearest centreline when close
+    /// parallels both fit (29 Dec: EWR 22L and 22R are 800 ft apart; the first one checked took every landing). Null when
+    /// fewer than 2 points vote.</summary>
+    public static RunwayEnd? ArrivalRunway(AirportModel apt, IReadOnlyList<(double t, V2 p, double alt)> xy) =>
+        Vote(apt, xy, Math.Max(1, xy.Count - 20), xy.Count, e => (-4 * Geo2.MPerNm, e.LengthM));
 
-    /// <summary>The runway a departure took off from: its first airborne points along an end's centreline past the threshold
-    /// (within 0.6 nm, going its way within 25°, up to 4 nm beyond the far end). Null when none.</summary>
-    public static RunwayEnd? DepartureRunway(AirportModel apt, IReadOnlyList<(double t, V2 p, double alt)> xy)
+    /// <summary>The runway a departure took off from: each of its first 20 points votes for the end it's climbing out along (going
+    /// its way within 25°, from the threshold to 4 nm beyond the far end, within 0.6 nm of the centreline), the nearest
+    /// centreline when close parallels both fit. Null when fewer than 2 points vote.</summary>
+    public static RunwayEnd? DepartureRunway(AirportModel apt, IReadOnlyList<(double t, V2 p, double alt)> xy) =>
+        Vote(apt, xy, 1, Math.Min(xy.Count, 20), e => (0, e.LengthM + 4 * Geo2.MPerNm));
+
+    private static RunwayEnd? Vote(AirportModel apt, IReadOnlyList<(double t, V2 p, double alt)> xy, int from, int to, Func<RunwayEnd, (double lo, double hi)> span)
     {
-        RunwayEnd? best = null; var bestN = 0;
-        foreach (var e in apt.Ends)
+        var votes = new Dictionary<RunwayEnd, int>();
+        for (var i = from; i < to; i++)
         {
-            var n = 0;
-            for (var i = 1; i < Math.Min(xy.Count, 20); i++)
+            var p = xy[i].p; var seg = xy[i].p - xy[i - 1].p;
+            RunwayEnd? best = null; var bestOff = 0.6 * Geo2.MPerNm;
+            foreach (var e in apt.Ends)
             {
-                var p = xy[i].p; var dir = (xy[i].p - xy[i - 1].p).Bearing;
+                var (lo, hi) = span(e);
                 var along = e.Along(p);
-                if (along < 0 || along > e.LengthM + 4 * Geo2.MPerNm || Math.Abs(e.Offset(p)) > 0.6 * Geo2.MPerNm) continue;
-                if ((xy[i].p - xy[i - 1].p).Length > 20 && Math.Abs(Geo2.Diff(dir, e.Heading)) > 25) continue;
-                n++;
+                if (along < lo || along > hi) continue;
+                if (seg.Length > 20 && Math.Abs(Geo2.Diff(seg.Bearing, e.Heading)) > 25) continue;
+                var off = Math.Abs(e.Offset(p));
+                if (off < bestOff) { bestOff = off; best = e; }
             }
-            if (n > bestN) { bestN = n; best = e; }
+            if (best is not null) votes[best] = votes.GetValueOrDefault(best) + 1;
         }
-        return bestN >= 2 ? best : null;
+        var top = votes.OrderByDescending(v => v.Value).FirstOrDefault();
+        return top.Value >= 2 ? top.Key : null;
     }
 
     /// <summary>One band from its real tracks: each track resampled every 0.25 nm (with its altitude and ground speed), one sample
