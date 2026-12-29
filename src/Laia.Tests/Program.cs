@@ -4012,7 +4012,7 @@ Console.WriteLine("== The user's runway: never changed below 10,000 ft, at most 
     Check(third == "09" && w.ArrRwy?.Ident == "27", "no second change for the user: they keep their runway");
 }
 
-Console.WriteLine("== Start-up by landing slot: arrivals taken over on top of each other close in land in order with no vectors or loops");
+Console.WriteLine("== Taken over close in where they are (28 Dec, P3a): a line of arrivals a few miles apart lands in order, never moved, no loops");
 {
     var nm = Geo2.MPerNm;
     var data = TestAirport.Build(false);
@@ -4025,25 +4025,31 @@ Console.WriteLine("== Start-up by landing slot: arrivals taken over on top of ea
     var log = new List<string>(); world.Log = s2 => log.Add(s2);
     world.SelectRunways(true);
     Laia.Common.Airports.ScheduleLeg Leg(int dep, string fl, string reg) => new() { Airline = "DAL", Operator = "DAL", Type = "A321", Reg = reg, Flight = fl, Dep = "KFAR", Arr = "TEST", DepMin = dep, ArrMin = dep + 120 };
-    NetPos? np = null;
+    // Four on the same way, each a minute and a half behind the one before (about 7 nm), the first about 50 nm out.
+    var firstDep = -1;
     for (var dep = 2000 - 130; dep <= 2000; dep++)
     {
         var p = world.NetworkPosition(Leg(dep, "1", "N1"));
-        if (p is not null && Geo2.DistanceNm(data.Lat, data.Lon, p.Lat, p.Lon) is > 45 and < 60) { np = p; break; }
+        if (p is not null && Geo2.DistanceNm(data.Lat, data.Lon, p.Lat, p.Lon) is > 45 and < 60) { firstDep = dep; break; }
     }
-    Check(np is not null, "the whole sky has an arrival about 50 nm out");
+    Check(firstDep > 0, "the whole sky has an arrival about 50 nm out");
     var fl = new List<Laia.Server.TrafficCore.Flight>();
-    for (var k = 0; k < 4 && np is not null; k++) if (world.SpawnFromNetwork(Leg(1, (k + 1).ToString(), "N" + (k + 1)), np) is { } g) fl.Add(g);
+    var moved = 0.0;
+    for (var k = 0; k < 4 && firstDep > 0; k++)
+    {
+        var leg = Leg(firstDep + 2 * k, (k + 1).ToString(), "N" + (k + 1));
+        if (world.NetworkPosition(leg) is not { } p) continue;
+        var where = map.ToXY(p.Lat, p.Lon);
+        if (world.SpawnFromNetwork(leg, p) is { } g) { fl.Add(g); moved = Math.Max(moved, (g.Pos - where).Length / nm); }
+    }
     foreach (var x in log.Where(x => x.Contains("taken over"))) Console.WriteLine("  " + x);
-    Check(fl.Count == 4, "all four are taken over");
-    var dists = fl.Select(f => (f.ThrS - f.S) / nm).OrderBy(x => x).ToList();
-    var apart = dists.Zip(dists.Skip(1), (x, y) => y - x).DefaultIfEmpty(99).Min();
-    Check(apart >= 6.9, $"they start at least 7 track nm apart ({apart:0.0})");
+    Check(fl.Count == 4, $"all four are taken over ({fl.Count})");
+    Check(moved < 0.5, $"none is moved from where the whole sky had it (at most {moved:0.0} nm)");
     for (var t = 0.0; t < 2700 && fl.Any(f => !f.OnGround); t += 0.5) world.Step(0.5);
-    var vec = log.Count(x => x.Contains("vectors for spacing") || x.Contains("breaking off") || x.Contains("going around") || x.Contains("a loop to look into"));
-    foreach (var x in log.Where(x => x.Contains("vectors for spacing") || x.Contains("breaking off") || x.Contains("loop"))) Console.WriteLine("  " + x);
+    var bad = log.Count(x => x.Contains("breaking off") || x.Contains("going around") || x.Contains("a loop to look into") || x.Contains("making a 360") || x.Contains("holding for spacing"));
+    foreach (var x in log.Where(x => x.Contains("breaking off") || x.Contains("loop") || x.Contains("going around"))) Console.WriteLine("  " + x);
     Check(fl.All(f => f.OnGround), "all four land");
-    Check(vec == 0, $"no vectors, break-offs, go-arounds or loops to fix the start ({vec})");
+    Check(bad == 0, $"no break-offs, go-arounds, holds or loops to fix the start ({bad})");
 }
 
 Console.WriteLine("== The user abreast of a LAIA arrival: the AI one goes behind and takes the delay, and stays there");
