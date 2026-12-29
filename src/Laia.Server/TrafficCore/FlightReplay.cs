@@ -17,8 +17,10 @@ public sealed class FlightResult
     public double Minutes { get; set; }
     public List<string> Log { get; } = new();
     public List<string> NoticesShown { get; } = new();
+    /// <summary>What was noted but not failed (e.g. too close at the start as the recording had it).</summary>
+    public List<string> Notes { get; } = new();
     public bool Passed => Failures.Count == 0;
-    public string Line() => $"{Case}: {(Passed ? "PASS" : $"FAIL ({Failures.Count}: {string.Join(", ", Failures.GroupBy(f => f.Check).Select(g => $"{g.Key} {g.Count()}"))})")} — {Minutes:0} min replayed, {Brought} of LAIA's aircraft brought in{(Skipped > 0 ? $", {Skipped} not ({string.Join("; ", SkippedWhy.Take(3))})" : "")}";
+    public string Line() => $"{Case}: {(Passed ? "PASS" : $"FAIL ({Failures.Count}: {string.Join(", ", Failures.GroupBy(f => f.Check).Select(g => $"{g.Key} {g.Count()}"))})")} — {Minutes:0} min replayed, {Brought} of LAIA's aircraft brought in{(Skipped > 0 ? $", {Skipped} not ({string.Join("; ", SkippedWhy.Take(3))})" : "")}{(Notes.Count > 0 ? $"; noted: {string.Join("; ", Notes.Take(3))}" : "")}";
 }
 
 /// <summary>
@@ -215,7 +217,7 @@ public sealed class FlightChecks
                 var inherited = _w.Time < 120 && _atStart.Contains(f.Callsign);
                 if (apart < 3 && vert < 1000 && !parallel && inherited)
                 {
-                    if (_inheritedSaid.Add(f.Callsign)) _r.SkippedWhy.Add($"{f.Callsign} started {apart:0.0} nm / {vert:0} ft from you as recorded (not this version's doing)");
+                    if (_inheritedSaid.Add(f.Callsign)) _r.Notes.Add($"{f.Callsign} started {apart:0.0} nm / {vert:0} ft from you as recorded (not this version's doing)");
                 }
                 else if (apart < 3 && vert < 1000 && !parallel)
                 {
