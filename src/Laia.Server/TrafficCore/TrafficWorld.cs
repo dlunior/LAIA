@@ -5021,18 +5021,22 @@ public sealed partial class TrafficWorld
         }
         // The pilot in the air (29 Dec flight tests: KATL DAL3193 off 27R and KLAX SKW3846 off 25R released into the pilot's
         // climb-out, 2.6–2.9 nm and 509–829 ft): flown straight on at their speed and vertical speed — the take-off waits.
-        if (UserPos is { } up && !UserOnGround && up.Length < 30 * nm && !LegalDepartingBeside(f, up))
+        // …and the pilot rolling for take-off (KATL: DAL3193 was released with the pilot still rolling on 26L — not in the
+        // air yet, so not looked at; both lifted off within a minute): flown as a departure from where they are.
+        var userRolling = UserOnGround && UserGs > 40 && string.Equals(UserOrigin, Apt.Icao, StringComparison.OrdinalIgnoreCase) && UserPos is { } ur0 && Apt.Ends.Any(e => Math.Abs(e.Offset(ur0)) < e.WidthM && e.Along(ur0) > -50 && e.Along(ur0) < e.LengthM && Math.Abs(Geo2.Diff(e.Heading, UserTrack)) < 20);
+        if (UserPos is { } up && (!UserOnGround || userRolling) && up.Length < 30 * nm && !LegalDepartingBeside(f, up))
         {
             var uv = V2.FromBearing(UserTrack) * (Math.Max(UserGs, 120) * Kt);
+            var uClimb = userRolling ? Perf.For(string.IsNullOrEmpty(UserType) ? "B738" : UserType).ClimbFpm : Math.Clamp(UserVs, -3000, 4000);
             for (var t = 40.0; t <= 300; t += 15)
             {
                 var pf = At(1800 + (t - 35) * 190 * Kt);
                 var zf = rwy.ElevationFt + (t - 35) * f.P.ClimbFpm * 0.8 / 60;
-                var zu = UserAltFt + Math.Clamp(UserVs, -3000, 4000) * Math.Min(t, 120) / 60;
+                var zu = userRolling ? Apt.ElevationFt + Math.Max(0, t - 20) * uClimb / 60 : UserAltFt + uClimb * Math.Min(t, 120) / 60;
                 // A climbing pilot levels where departures here level (the same initial altitude LAIA's own get), not
                 // straight up at their vertical speed (KATL: the pilot climbing 3,000 ft/min looked 6,000 ft clear; he
                 // levelled near 4,000 and DAL3193 met him there).
-                if (UserVs > 0 && !double.IsNaN(f.TopAltFt) && f.TopAltFt > 0) zu = Math.Min(zu, Math.Max(UserAltFt, f.TopAltFt));
+                if ((UserVs > 0 || userRolling) && !double.IsNaN(f.TopAltFt) && f.TopAltFt > 0) zu = Math.Min(zu, Math.Max(UserAltFt, f.TopAltFt));
                 if (zf > (double.IsNaN(f.TopAltFt) || f.TopAltFt <= 0 ? double.MaxValue : f.TopAltFt)) zf = f.TopAltFt;
                 if ((pf - (up + uv * t)).Length < 3 * nm && Math.Abs(zf - zu) < 1000) return $"{UserCallsign} (you)";
             }
