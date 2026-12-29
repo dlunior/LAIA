@@ -13720,7 +13720,7 @@ public sealed partial class TrafficWorld
     /// in <see cref="LegalBesideUser"/>), judged for a departure about to take off.</summary>
     private bool LegalDepartingBeside(Flight d, V2 up) =>
         d.Rwy is { } dr && UserDepartedFrom(up) is { } ur && ur.Runway != dr.Runway && Math.Abs(Geo2.Diff(ur.Heading, dr.Heading)) < 10
-        && Math.Abs(ur.Offset(dr.Threshold)) >= 762 && up.Length < 5 * Geo2.MPerNm
+        && Math.Abs(ur.Offset(dr.Threshold)) >= 762 && up.Length < 8 * Geo2.MPerNm
         // Diverging all through its first 8 nm, not just its first leg (29 Dec flight test, KATL: DAL3193's HAALO3 off 27R
         // turned north across the pilot climbing off 26L — its first points still looked parallel).
         && (d.DepPlan is not { Count: >= 2 } pl || pl.Where(q => (q.P - dr.FarEnd).Length < 8 * Geo2.MPerNm)
@@ -13772,7 +13772,10 @@ public sealed partial class TrafficWorld
                 // 26L/27R departures, 324 pairs came within 3 nm and 1,000 ft, half within 1.2 nm of the field): each off its
                 // own runway, parallel and 2,500 ft or more apart, within about 5 nm of the field and not converging — as
                 // LAIA's own departures already are (6 nm). Beyond that, or closing in on each other, the normal minimum.
-                if (o.Kind == "departure" && o.Rwy is { } odr && up0.Length < 5 * Geo2.MPerNm && o.Pos.Length < 5 * Geo2.MPerNm
+                // Out to 8 nm (29 Dec flight test, KATL: the pilot off 26L turning right to 288°, DAL3193 off 27R heading west
+                // before its turn south — 2.9 nm apart and opening at 4.8 nm from the field, a normal ATL dual departure that the
+                // 5 nm limit called a loss).
+                if (o.Kind == "departure" && o.Rwy is { } odr && up0.Length < 8 * Geo2.MPerNm && o.Pos.Length < 8 * Geo2.MPerNm
                     && UserDepartedFrom(up0) is { } udr && udr.Runway != odr.Runway && Math.Abs(Geo2.Diff(udr.Heading, odr.Heading)) < 10
                     && Math.Abs(udr.Offset(odr.Threshold)) >= 762)
                 {
