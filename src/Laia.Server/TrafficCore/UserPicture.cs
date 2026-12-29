@@ -294,6 +294,38 @@ public sealed partial class TrafficWorld
         else if (Time - _spacePendSince >= 30) { _spaceAdvice = (adviceFor!, adviceKey!, advice, Time); _spacePendKey = null; }
     }
 
+    /// <summary>
+    /// The pilot climbing out (no arrival of theirs, so no picture of their way in): LAIA's arrivals near their climb are
+    /// looked at two minutes ahead, both flown straight on at their speeds and vertical speeds (29 Dec flight tests: KATL
+    /// DAL3193 2.9 nm / 829 ft and KLAX SKW3846 2.6 nm / 509 ft from the pilot climbing through 3,400–3,800 ft — nothing
+    /// looked ahead for a departing pilot). One that would come inside 3 nm and 1,000 ft is given its altitude or a turn
+    /// now (the same steps as for a loss), before it's a loss.
+    /// </summary>
+    private void DepartingUserLookAhead()
+    {
+        if (UserPos is not { } u || UserOnGround || UserArr is not null || UserAltFt - Apt.ElevationFt < 300 || UserAltFt > 18000) return;
+        var nm = Geo2.MPerNm;
+        var uv = V2.FromBearing(UserTrack) * (Math.Max(UserGs, 120) * Kt);
+        foreach (var o in Flights)
+        {
+            if (o.Done || o.OnGround || o.Kind != "arrival" || o.Path is null || o.Test) continue;
+            if ((o.Pos - u).Length > 12 * nm || Math.Abs(o.AltFt - UserAltFt) > 4000) continue;
+            if (!double.IsNaN(o.UserSepActAt) && Time - o.UserSepActAt < 240) continue;
+            if (LegalBesideUser(o, u)) continue;
+            double best = double.MaxValue, bestT = 0, bestV = 0;
+            for (var t = 0.0; t <= 120; t += 10)
+            {
+                var op = o.Path.At(Math.Min(o.Path.Length, o.S + Math.Max(o.Gs, 120) * Kt * t)).p;
+                var up = u + uv * t;
+                var d = (op - up).Length / nm;
+                var v = Math.Abs(o.AltFt + o.Vs * t / 60 - (UserAltFt + Math.Clamp(UserVs, -3000, 4000) * t / 60));
+                if (v < 1000 && d < best) { best = d; bestT = t; bestV = v; }
+            }
+            if (best >= 3.5) continue;
+            ActOnUserLoss(o, u, $"near your climb-out, {(o.Pos - u).Length / nm:0.0} nm and {Math.Abs(o.AltFt - UserAltFt):0} ft now, {best:0.0} nm and {bestV:0} ft in {bestT:0} s");
+        }
+    }
+
     private static string RelWords(Relation r) => r switch
     {
         Relation.AheadSameWay => "ahead of", Relation.BehindSameWay => "behind", Relation.MergingAhead => "merging ahead of",
