@@ -46,6 +46,7 @@ object Status() => new
     countries = options.Countries,
     pairRoutes = db.Pairs() is { } pr ? $"{pr.routes:N0} built {pr.built[..16]} from {pr.days.Split(',').Length} days" : "not built yet",
     pathDays = db.PathDays().Count,
+    longDays = db.LongDays().OrderByDescending(d => d, StringComparer.Ordinal).ToList(),
 };
 
 app.MapGet("/api/status", () => Results.Json(Status()));
@@ -69,7 +70,15 @@ app.MapGet("/api/tracks/{icao}/{day}", (string icao, string day, HttpContext ctx
 // The real flights kept (for LAIA's timetable): the days, then one day's as gzipped JSON
 // [[callsign, type, registration, from, to, take-off, landing], …] (Unix seconds; an end not seen is "" / null).
 // Its version, so LAIA Server can say when the NAS needs the newer collector.
-app.MapGet("/api/version", () => Results.Json(new { version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "?", features = new[] { "legs", "pairs", "deps" } }));
+app.MapGet("/api/version", () => Results.Json(new { version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "?", features = new[] { "legs", "pairs", "deps", "long" } }));
+// One day's arrivals' last 200 nm and departures' first 200 nm for an airport (gzipped JSON, see TrackStore.WriteLong).
+app.MapGet("/api/long/{icao}/{day}", (string icao, string day, HttpContext ctx) =>
+{
+    var blob = db.Long(icao.ToUpperInvariant(), day);
+    if (blob is null) return Results.NotFound();
+    ctx.Response.Headers.CacheControl = "public, max-age=3600";
+    return Results.Bytes(blob, "application/octet-stream");
+});
 // One day's departures to 100 nm for an airport, each with where it went (gzipped JSON, see TrackStore.WriteDeparture).
 app.MapGet("/api/deps/{icao}/{day}", (string icao, string day, HttpContext ctx) =>
 {

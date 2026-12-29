@@ -36,6 +36,8 @@ public sealed class TrackDb
             CREATE TABLE IF NOT EXISTS geom_days(day TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS deps(day TEXT NOT NULL, icao TEXT NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(day, icao));
             CREATE TABLE IF NOT EXISTS dep_days(day TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS longs(day TEXT NOT NULL, icao TEXT NOT NULL, n INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(day, icao));
+            CREATE TABLE IF NOT EXISTS long_days(day TEXT PRIMARY KEY);
             """);
     }
 
@@ -60,6 +62,62 @@ public sealed class TrackDb
             }
             using (var dd = c.CreateCommand()) { dd.Transaction = tx; dd.CommandText = "INSERT OR REPLACE INTO dep_days(day) VALUES($d)"; dd.Parameters.AddWithValue("$d", day); dd.ExecuteNonQuery(); }
             tx.Commit();
+        }
+    }
+
+    /// <summary>Saves a day's arrivals' last 200 nm and departures' first 200 nm for each airport, replacing the day's.</summary>
+    public void SaveLongDay(string day, List<Row> rows)
+    {
+        lock (_write)
+        {
+            using var c = Open();
+            using var tx = c.BeginTransaction();
+            using (var del = c.CreateCommand()) { del.Transaction = tx; del.CommandText = "DELETE FROM longs WHERE day = $d"; del.Parameters.AddWithValue("$d", day); del.ExecuteNonQuery(); }
+            foreach (var r in rows)
+            {
+                using var ins = c.CreateCommand();
+                ins.Transaction = tx;
+                ins.CommandText = "INSERT INTO longs(day, icao, n, data) VALUES($d, $i, $n, $x)";
+                ins.Parameters.AddWithValue("$d", day); ins.Parameters.AddWithValue("$i", r.Icao); ins.Parameters.AddWithValue("$n", r.Tracks); ins.Parameters.AddWithValue("$x", r.Data);
+                ins.ExecuteNonQuery();
+            }
+            using (var dd = c.CreateCommand()) { dd.Transaction = tx; dd.CommandText = "INSERT OR REPLACE INTO long_days(day) VALUES($d)"; dd.Parameters.AddWithValue("$d", day); dd.ExecuteNonQuery(); }
+            tx.Commit();
+        }
+    }
+
+    /// <summary>One day's long tracks for an airport (gzipped JSON), or null.</summary>
+    public byte[]? Long(string icao, string day)
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT data FROM longs WHERE icao = $i AND day = $d";
+        cmd.Parameters.AddWithValue("$i", icao); cmd.Parameters.AddWithValue("$d", day);
+        return cmd.ExecuteScalar() as byte[];
+    }
+
+    /// <summary>The days whose long tracks are kept.</summary>
+    public HashSet<string> LongDays()
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT day FROM long_days";
+        using var r = cmd.ExecuteReader();
+        var res = new HashSet<string>();
+        while (r.Read()) res.Add(r.GetString(0));
+        return res;
+    }
+
+    /// <summary>Keeps the newest <paramref name="keep"/> days of long tracks.</summary>
+    public void PruneLong(int keep)
+    {
+        lock (_write)
+        {
+            using var c = Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "DELETE FROM longs WHERE day NOT IN (SELECT day FROM long_days ORDER BY day DESC LIMIT $k); DELETE FROM long_days WHERE day NOT IN (SELECT day FROM long_days ORDER BY day DESC LIMIT $k)";
+            cmd.Parameters.AddWithValue("$k", keep);
+            cmd.ExecuteNonQuery();
         }
     }
 

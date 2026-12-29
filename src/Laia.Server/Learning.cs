@@ -34,6 +34,8 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
 
     private static string Root => Path.Combine(Paths.DataDir, "data", "learning");
     private static string DataDir => Path.Combine(Root, "dataset");
+    /// <summary>Arrivals' last 200 nm and departures' first 200 nm, a gzipped JSON file per hub and day (TrackStore.WriteLong).</summary>
+    internal static string LongDir => Path.Combine(Root, "dataset-long");
     private static string ScoreDir => Path.Combine(Root, "scores");
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = false, NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowNamedFloatingPointLiterals };
 
@@ -163,9 +165,12 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
         using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
         http.DefaultRequestHeaders.UserAgent.ParseAdd("LAIA-Server");
         var src = Source;
-        List<string> days;
+        List<string> days, longDays;
         using (var doc = JsonDocument.Parse(await http.GetStringAsync($"{src}/api/status", ct)))
+        {
             days = doc.RootElement.TryGetProperty("daysStored", out var ds) ? ds.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x.Length > 0).ToList() : new();
+            longDays = doc.RootElement.TryGetProperty("longDays", out var ld) ? ld.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x.Length > 0).ToList() : new();
+        }
         if (days.Count == 0) { Status = "the Collector has no days yet"; return; }
         var have = Hubs.Where(h => airports.Data(h) is not null).ToList();
         MissingLayouts = Hubs.Except(have).ToList();
@@ -206,6 +211,34 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
             }
         }
         if (built > 0) log.LogInformation("Learning: training data — {n} airport-days added ({dir})", built, DataDir);
+
+        // 1b. Arrivals' last 200 nm and departures' first 200 nm (28 Dec: how controllers space streams far out), kept as
+        // the Collector sends them, a day per hub.
+        var longGot = 0;
+        foreach (var day in longDays.OrderBy(d => d, StringComparer.Ordinal))
+            foreach (var icao in have)
+            {
+                var lf = Path.Combine(LongDir, icao, day + ".json.gz");
+                if (File.Exists(lf)) continue;
+                ct.ThrowIfCancellationRequested();
+                await WaitIdle(ct);
+                Status = $"training data: {icao} {day} to 200 nm";
+                try
+                {
+                    var b = await http.GetByteArrayAsync($"{src}/api/long/{icao}/{day}", ct);
+                    Directory.CreateDirectory(Path.GetDirectoryName(lf)!);
+                    await File.WriteAllBytesAsync(lf + ".tmp", b, ct);
+                    File.Move(lf + ".tmp", lf, true);
+                    longGot++;
+                }
+                catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(lf)!);
+                    await File.WriteAllBytesAsync(lf, Gzip("[]"u8.ToArray()), ct);
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogInformation("Learning: {icao} {day} to 200 nm not kept ({msg})", icao, day, ex.Message); }
+            }
+        if (longGot > 0) log.LogInformation("Learning: arrivals and departures to 200 nm — {n} airport-days added ({dir})", longGot, LongDir);
 
         try { await UpgradeDays(have, ct); }
         catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogInformation("Learning: days not read again ({msg})", ex.Message); }
@@ -291,6 +324,13 @@ public sealed partial class LearningService(ILogger<LearningService> log, Airpor
     }
 
     private static string DayFile(string icao, string day) => Path.Combine(DataDir, icao, day + ".json.gz");
+
+    private static byte[] Gzip(byte[] b)
+    {
+        using var o = new MemoryStream();
+        using (var gz = new GZipStream(o, CompressionLevel.Optimal, leaveOpen: true)) gz.Write(b);
+        return o.ToArray();
+    }
 
     private static byte[] Gunzip(byte[] b)
     {

@@ -66,6 +66,16 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
                 if (backG.Count > 0) log.LogInformation("{n} day(s) to read again for their GPS heights and departures to 100 nm: {days}", backG.Count, string.Join(", ", backG.Select(t => t.Day)));
                 for (var i = 0; i < backG.Count && !ct.IsCancellationRequested; i++)
                     await CollectDay(http, backG[i], i + 1, backG.Count, ct);
+                // Arrivals' last 200 nm and departures' first 200 nm (user, 28 Dec: how controllers space streams far out —
+                // "200nm is fine", re-read the stored days too): every stored day without them is read again for them
+                // only (newest first), a few hours a day, once.
+                var withLong = db.LongDays();
+                var backL = (await Releases(http, opt.FirstDays, ct)).Where(r => db.Days().Contains(r.Day) && !withLong.Contains(r.Day))
+                    .OrderByDescending(r => r.Day, StringComparer.Ordinal).ToList();
+                if (backL.Count > 0) log.LogInformation("{n} day(s) to read again for arrivals and departures to 200 nm: {days}", backL.Count, string.Join(", ", backL.Select(t => t.Day)));
+                for (var i = 0; i < backL.Count && !ct.IsCancellationRequested; i++)
+                    await CollectDay(http, backL[i], i + 1, backL.Count, ct, longOnly: true);
+                db.PruneLong(opt.KeepDays);
                 db.PrunePaths(PathDays + 2);
                 db.PruneDepartures(16);
                 if (!ct.IsCancellationRequested) BuildPairs();
@@ -250,7 +260,7 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
         public void Dispose() { W.Dispose(); Gz.Dispose(); Ms.Dispose(); }
     }
 
-    private async Task CollectDay(HttpClient http, Release rl, int n, int of, CancellationToken ct, bool legsOnly = false, List<Airport>? only = null, bool pathsOnly = false)
+    private async Task CollectDay(HttpClient http, Release rl, int n, int of, CancellationToken ct, bool legsOnly = false, List<Airport>? only = null, bool pathsOnly = false, bool longOnly = false)
     {
         var paths = new List<PairRoutes.FlightPath>();
         var started = DateTime.UtcNow;
@@ -273,6 +283,7 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
         var maxAlt = (apts.Count == 0 ? 0 : apts.Max(a => a.ElevFt)) + TrackStore.AboveFt;
         var outs = new Dictionary<string, Out>();
         var depOuts = new Dictionary<string, Out>();
+        var longOuts = new Dictionary<string, Out>();
         long aircraft = 0, kept = 0;
         // The day's real flights: each aircraft's take-offs and landings at the airports watched (TraceLegs).
         var legMs = new MemoryStream();
@@ -307,10 +318,54 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
                 try { pts = AdsbTrace.Parse(bytes, passengerJetsOnly: true); } catch { continue; }
                 if (pts is null || pts.Count < 5) continue;
                 var legsHere = new List<TraceLegs.Leg>();
-                if (only is null) try { foreach (var lg in TraceLegs.Extract(bytes, Near, legsOnly ? null : paths)) { TraceLegs.Write(legW, lg); legCount++; legsHere.Add(lg); } } catch { }
+                if (only is null) try { foreach (var lg in TraceLegs.Extract(bytes, Near, legsOnly || longOnly ? null : paths)) { TraceLegs.Write(legW, lg); legCount++; legsHere.Add(lg); } } catch { }
+                // Each arrival's last 200 nm and departure's first 200 nm, at any height (28 Dec).
+                if (!legsOnly && !pathsOnly)
+                    foreach (var lg in legsHere)
+                    {
+                        if (lg.Arr.Length > 0 && _byIcao.TryGetValue(lg.Arr, out var aa) && !double.IsNaN(lg.ArrT) && lg.ArrT > 0)
+                        {
+                            var ap = new List<TrackPoint>();
+                            for (var q = pts.Count - 1; q >= 0; q--)
+                            {
+                                var p = pts[q];
+                                if (p.T > lg.ArrT + 60) continue;
+                                if (!double.IsNaN(lg.DepT) && lg.DepT > 0 && p.T < lg.DepT) break;
+                                if (Geo2.DistanceNm(aa.Lat, aa.Lon, p.Lat, p.Lon) > TrackStore.LongNm) break;
+                                ap.Add(p);
+                            }
+                            ap.Reverse();
+                            if (ap.Count >= 10)
+                            {
+                                if (!longOuts.TryGetValue(aa.Icao, out var lo)) longOuts[aa.Icao] = lo = new Out();
+                                TrackStore.WriteLong(lo.W, "A", lg.Dep, lg.ArrT, ap);
+                                if (lo.W.BytesPending > 1 << 16) lo.W.Flush();
+                                lo.Tracks++;
+                            }
+                        }
+                        if (lg.Dep.Length > 0 && _byIcao.TryGetValue(lg.Dep, out var dd) && !double.IsNaN(lg.DepT) && lg.DepT > 0)
+                        {
+                            var dp = new List<TrackPoint>();
+                            foreach (var p in pts)
+                            {
+                                if (p.T < lg.DepT - 60) continue;
+                                if (!double.IsNaN(lg.ArrT) && lg.ArrT > 0 && p.T > lg.ArrT) break;
+                                if (Geo2.DistanceNm(dd.Lat, dd.Lon, p.Lat, p.Lon) > TrackStore.LongNm) break;
+                                dp.Add(p);
+                            }
+                            if (dp.Count >= 10)
+                            {
+                                if (!longOuts.TryGetValue(dd.Icao, out var lo)) longOuts[dd.Icao] = lo = new Out();
+                                TrackStore.WriteLong(lo.W, "D", lg.Arr, lg.DepT, dp);
+                                if (lo.W.BytesPending > 1 << 16) lo.W.Flush();
+                                lo.Tracks++;
+                            }
+                        }
+                    }
+                if (longOnly) { Now = $"reading {rl.Day} again for arrivals and departures to 200 nm (day {n} of {of}): {longOuts.Values.Sum(o => o.Tracks):N0} kept"; continue; }
                 // Each departure's first 100 nm with where it went (user, 12 Dec: "look at the airport pair … it only needs
                 // the first 100 miles or so"): from its take-off until it's first 100 nm out, at any height.
-                if (!legsOnly && !pathsOnly)
+                if (!legsOnly && !pathsOnly && !longOnly)
                     foreach (var lg in legsHere)
                     {
                         if (lg.Dep.Length == 0 || !_byIcao.TryGetValue(lg.Dep, out var da) || double.IsNaN(lg.DepT)) continue;
@@ -357,6 +412,12 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
             }
             Now = $"saving {rl.Day}";
             legW.WriteEndArray(); legW.Flush(); legW.Dispose(); legGz.Dispose();
+            if (longOnly || (!legsOnly && !pathsOnly && only is null))
+            {
+                db.SaveLongDay(rl.Day, longOuts.Select(kv => new TrackDb.Row(kv.Key, kv.Value.Tracks, new Dictionary<int, int>(), kv.Value.Finish())).ToList());
+                log.LogInformation("Arrivals and departures on {day}: {n:N0} kept to 200 nm, at {a} airports", rl.Day, longOuts.Values.Sum(o => o.Tracks), longOuts.Count);
+                if (longOnly) { Last = $"{rl.Day}: {longOuts.Values.Sum(o => o.Tracks):N0} arrivals and departures to 200 nm read again, took {(DateTime.UtcNow - started).TotalMinutes:0} min"; return; }
+            }
             if (only is not null)
             {
                 // Newly watched airports, added to a day already stored: the others' tracks and the day's flights untouched.
@@ -388,6 +449,7 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
         {
             foreach (var o in outs.Values) { try { o.Dispose(); } catch { } }
             foreach (var o in depOuts.Values) { try { o.Dispose(); } catch { } }
+            foreach (var o in longOuts.Values) { try { o.Dispose(); } catch { } }
         }
     }
 

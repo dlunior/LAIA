@@ -80,6 +80,52 @@ public static class TrackStore
         w.WriteEndObject();
     }
 
+    /// <summary>How far out arrivals and departures are kept whole for learning how controllers space streams far out
+    /// (user, 28 Dec: "200nm is fine … Are departures included?" — both).</summary>
+    public const double LongNm = 200;
+
+    /// <summary>
+    /// A real arrival's last 200 nm (kind "A", other = where it came from) or departure's first 200 nm (kind "D", other =
+    /// where it went), every point at any height, with the landing or take-off time: {"k", "o", "t", "p": [points as in
+    /// <see cref="Write"/>]}.
+    /// </summary>
+    public static void WriteLong(Utf8JsonWriter w, string kind, string other, double t, IReadOnlyList<TrackPoint> pts)
+    {
+        w.WriteStartObject();
+        w.WriteString("k", kind);
+        w.WriteString("o", other);
+        w.WriteNumber("t", Math.Round(t, 1));
+        w.WritePropertyName("p");
+        Write(w, pts);
+        w.WriteEndObject();
+    }
+
+    /// <summary>A day's long tracks as written by <see cref="WriteLong"/> (an array of them).</summary>
+    public static List<(string kind, string other, double t, IReadOnlyList<TrackPoint> pts)> ReadLong(byte[] json)
+    {
+        var res = new List<(string, string, double, IReadOnlyList<TrackPoint>)>();
+        using var doc = JsonDocument.Parse(json);
+        foreach (var d in doc.RootElement.EnumerateArray())
+        {
+            var k = d.TryGetProperty("k", out var kk) && kk.ValueKind == JsonValueKind.String ? kk.GetString() ?? "" : "";
+            var o = d.TryGetProperty("o", out var oo) && oo.ValueKind == JsonValueKind.String ? oo.GetString() ?? "" : "";
+            var t = d.TryGetProperty("t", out var tt) && tt.ValueKind == JsonValueKind.Number ? tt.GetDouble() : double.NaN;
+            if (!d.TryGetProperty("p", out var p) || p.ValueKind != JsonValueKind.Array) continue;
+            var pts = new List<TrackPoint>();
+            string? cs = null;
+            foreach (var q in p.EnumerateArray())
+            {
+                if (q.GetArrayLength() < 5) continue;
+                double? alt = q[3].ValueKind == JsonValueKind.Number ? q[3].GetDouble() : null;
+                double? geom = q.GetArrayLength() >= 6 && q[5].ValueKind == JsonValueKind.Number ? q[5].GetDouble() : null;
+                if (q.GetArrayLength() >= 7 && q[6].ValueKind == JsonValueKind.String) cs = q[6].GetString();
+                pts.Add(new TrackPoint(q[0].GetDouble(), q[1].GetDouble(), q[2].GetDouble(), alt, q[4].GetDouble(), geom, cs));
+            }
+            if (pts.Count >= 5) res.Add((k, o, t, pts));
+        }
+        return res;
+    }
+
     /// <summary>A day's departures as written by <see cref="WriteDeparture"/> (an array of them).</summary>
     public static List<(string to, IReadOnlyList<TrackPoint> pts)> ReadDepartures(byte[] json)
     {
