@@ -286,6 +286,10 @@ public sealed class AaupReader(ILogger log)
     }
 
     /// <summary>The rules for an airport, from its AAUP text and its own SIDs and STARs.</summary>
-    public static AirportRules Rules(string text, string charts, AirportData data) =>
-        AirportRules.Parse(text, data.Departures.Select(d => d.Name), data.Arrivals.Select(a => a.Name), charts.Length > 0 ? charts : "AAUP");
+    public static AirportRules Rules(string text, string charts, AirportData data)
+    {
+        var r = AirportRules.Parse(text, data.Departures.Select(d => d.Name), data.Arrivals.Select(a => a.Name), charts.Length > 0 ? charts : "AAUP");
+        AirportRules.AddDirectionRules(r, text, data, charts.Length > 0 ? charts : "AAUP");
+        return r;
+    }
 }

@@ -114,4 +114,52 @@ public sealed class AirportRules
         }
         return rules;
     }
+
+    /// <summary>
+    /// Runways by departure direction (user, 29 Dec: "Is ATL failing because the AAUP is not being followed?" — ATL's RNAV
+    /// DEPARTURE AAUP is a table, "expect 27R or 9L Departures South and East / expect 26L or 8R Departures North and
+    /// West", over columns of SID names, and LAIA read no rules from it): each "expect &lt;runways&gt; … Departures
+    /// &lt;directions&gt;" line, and every SID given the runways for the direction it leaves in — worked out from where the SID
+    /// goes (the bearing from the field to its fixes 10 nm or more out), not from the PDF's columns, whose order the text
+    /// loses. Only SIDs that don't already have a rule of their own, and only where both runways of a pair are named.
+    /// </summary>
+    public static void AddDirectionRules(AirportRules rules, string text, Laia.Common.Airports.AirportData data, string charts)
+    {
+        var lines = (text ?? "").ToUpperInvariant().Split('\n').Select(raw => Regex.Replace(raw, @"\s+", " ").Trim()).Where(l => l.Length > 0).ToList();
+        var dirRules = new List<(string[] rwys, HashSet<string> dirs, string src)>();
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var m = Regex.Match(lines[i], @"^EXPECT (?:RUNWAYS? )?((?:\d{1,2}[LRC]?)(?:\s*(?:OR|,|/|AND)\s*\d{1,2}[LRC]?)*)$");
+            if (!m.Success) continue;
+            var rwys = Runways(m.Groups[1].Value).ToArray();
+            // The directions follow within the next three lines ("Departures", "South and East").
+            var dirs = new HashSet<string>();
+            for (var k = i + 1; k < Math.Min(lines.Count, i + 4); k++)
+            {
+                if (lines[k].StartsWith("EXPECT")) break;
+                foreach (Match d in Regex.Matches(lines[k], @"\b(NORTH|SOUTH|EAST|WEST)\b")) dirs.Add(d.Value);
+                if (dirs.Count > 0 && !lines[k].Contains("DEPARTURES") && Regex.IsMatch(lines[k], @"\b(NORTH|SOUTH|EAST|WEST)\b")) break;
+            }
+            // A table header ("NORTH WEST SOUTH EAST") is not a rule's directions.
+            if (dirs.Count is 0 or 4 || rwys.Length == 0) continue;
+            dirRules.Add((rwys, dirs, $"{charts}: expect {string.Join("/", rwys)} for {string.Join(" and ", dirs.Select(x => x.ToLowerInvariant()))} departures"));
+        }
+        if (dirRules.Count < 2) return;   // one line alone isn't a table of directions
+        var have = rules.Rules.Where(x => x.Departure).SelectMany(x => x.Procs).ToHashSet();
+        foreach (var sid in data.Departures)
+        {
+            var name = Base(sid.Name);
+            if (name.Length < 3 || have.Contains(name)) continue;
+            var pts = sid.Legs.Concat(sid.EnrouteTransitions.SelectMany(t => t.Legs)).Where(l => l.Lat != 0 || l.Lon != 0)
+                .Select(l => (l.Lat, l.Lon, d: Geo2.DistanceNm(data.Lat, data.Lon, l.Lat, l.Lon))).Where(x => x.d >= 10).ToList();
+            if (pts.Count == 0) continue;
+            double sx = 0, sy = 0;
+            foreach (var q in pts) { var b = Geo2.BearingDeg(data.Lat, data.Lon, q.Lat, q.Lon) * Math.PI / 180; sx += Math.Sin(b); sy += Math.Cos(b); }
+            var brg = Geo2.Norm(Math.Atan2(sx, sy) * 180 / Math.PI);
+            var dir = brg >= 315 || brg < 45 ? "NORTH" : brg < 135 ? "EAST" : brg < 225 ? "SOUTH" : "WEST";
+            var hit = dirRules.Where(x => x.dirs.Contains(dir)).ToList();
+            if (hit.Count != 1) continue;
+            rules.Rules.Add(new ProcRunways(true, new[] { name }, hit[0].rwys, $"{hit[0].src} ({name} leaves {dir.ToLowerInvariant()}, {brg:000}°)"));
+        }
+    }
 }
