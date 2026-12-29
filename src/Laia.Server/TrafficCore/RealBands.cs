@@ -14,8 +14,8 @@ namespace Laia.Server.TrafficCore;
 /// <item>A spot is in the band when at least <see cref="MinAircraft"/> different real aircraft flew through it going the same
 /// way (30° directions, the neighbouring one counted too); spots grow with the distance from the runway, as real traffic
 /// spreads out: 0.5 nm squares within 10 nm, 1 nm to 30 nm, 2 nm to 80 nm, 4 nm out to 200 nm.</item>
-/// <item>Lowest and highest (slowest and fastest) only count values that <see cref="MinAircraft"/> different real aircraft
-/// reached there: the 5th from each end, so one bad ADS-B point never widens a band.</item>
+/// <item>Lowest and highest (slowest and fastest): the most extreme 2% at each end left out (at most 5 aircraft; none where
+/// fewer than 50 passed), so one bad ADS-B point never widens a band.</item>
 /// <item>LAIA may fly anywhere inside, between the lowest and highest, and within <see cref="SpeedMarginKt"/> of the real
 /// slowest and fastest ("if the fastest and slowest speed over a certain waypoint is 250–290 kt, then it can do
 /// 235–305"). Normally it flies the median.</item>
@@ -39,6 +39,8 @@ public sealed class RealBands
     public int Days { get; set; }
     /// <summary>Real tracks per runway end and kind ("22L A", "04R D"), including those too few to make a band.</summary>
     public Dictionary<string, int> Tracks { get; set; } = new();
+    /// <summary>Real flights against bands built without them, per runway end and kind (see <see cref="Calibrate"/>).</summary>
+    public Dictionary<string, string> Calibration { get; set; } = new();
     /// <summary>The bands, per runway end and kind (only those with at least <see cref="MinTracks"/> real tracks).</summary>
     public Dictionary<string, Band> Bands { get; set; } = new();
 
@@ -131,7 +133,7 @@ public sealed class RealBands
         var dir = useLong ? longDir : nearDir;
         if (!Directory.Exists(dir)) return null;
         var files = Directory.GetFiles(dir, "*.json.gz");
-        var sig = $"b3:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}";
+        var sig = $"b4:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}";
         var cache = cacheDir is null ? null : Path.Combine(cacheDir, icao + ".json.gz");
         if (cache is not null && File.Exists(cache))
             try
@@ -142,8 +144,9 @@ public sealed class RealBands
             }
             catch { }
         var tracks = new Dictionary<string, List<List<(double t, V2 p, double alt)>>>();
+        var dayOf = new Dictionary<List<(double t, V2 p, double alt)>, int>(ReferenceEqualityComparer.Instance);
         var days = 0;
-        foreach (var f in files)
+        foreach (var f in files.OrderBy(x => x, StringComparer.Ordinal))
         {
             try
             {
@@ -158,7 +161,7 @@ public sealed class RealBands
                         var arr = kind == "A";
                         var end = arr ? ArrivalRunway(apt, xy) : DepartureRunway(apt, xy);
                         if (end is null) continue;
-                        Add(tracks, $"{end.Ident} {(arr ? 'A' : 'D')}", xy);
+                        Add(tracks, $"{end.Ident} {(arr ? 'A' : 'D')}", xy); dayOf[xy] = days;
                     }
                 }
                 else
@@ -177,7 +180,7 @@ public sealed class RealBands
                             if (alt < -1000) continue;
                             xy.Add((q[0].GetDouble(), apt.Map.ToXY(q[1].GetDouble(), q[2].GetDouble()), alt));
                         }
-                        if (xy.Count >= 8) Add(tracks, $"{rwy} A", xy);
+                        if (xy.Count >= 8) { Add(tracks, $"{rwy} A", xy); dayOf[xy] = days; }
                     }
                 }
                 days++;
@@ -190,6 +193,11 @@ public sealed class RealBands
             res.Tracks[key] = list.Count;
             if (list.Count < MinTracks) continue;
             res.Bands[key] = Build(list);
+            // Checked against real flights it wasn't built from (29 Dec): built from three days in four, the fourth day's real
+            // flights judged against it — how often a real airliner would itself be "outside".
+            var test = list.Where(t => dayOf.GetValueOrDefault(t) % 4 == 3).ToList();
+            var train = list.Where(t => dayOf.GetValueOrDefault(t) % 4 != 3).ToList();
+            if (test.Count >= 10 && train.Count >= MinTracks) res.Calibration[key] = Calibrate(Build(train), test, key.EndsWith('A'));
         }
         if (cache is not null)
             try
@@ -295,9 +303,10 @@ public sealed class RealBands
             var c = new V2((key.x + 0.5) * cs * Geo2.MPerNm, (key.y + 0.5) * cs * Geo2.MPerNm);
             var alts = byTrack.Values.Select(m => (double)m.Alt).OrderBy(v => v).ToList();
             var gss = byTrack.Values.Where(m => !float.IsNaN(m.Gs) && m.Gs is > 60 and < 700).Select(m => (double)m.Gs).OrderBy(v => v).ToList();
-            var k = MinAircraft - 1;
-            double Lo(List<double> v) => v.Count >= MinAircraft ? v[k] : double.NaN;
-            double Hi(List<double> v) => v.Count >= MinAircraft ? v[^(k + 1)] : double.NaN;
+            // One bad ADS-B point never widens a band: the most extreme 2% at each end left out (at most 5 aircraft, none with
+            // fewer than 50 there) — 29 Dec: "the 5th from each end" turned the band inside out where only 5–9 aircraft passed.
+            double Lo(List<double> v) => v.Count == 0 ? double.NaN : v[Trim(v.Count)];
+            double Hi(List<double> v) => v.Count == 0 ? double.NaN : v[^(Trim(v.Count) + 1)];
             double Med(List<double> v) => v.Count == 0 ? double.NaN : v[v.Count / 2];
             static int R(double v) => double.IsNaN(v) ? int.MinValue : (int)Math.Round(v);
             band.Spots.Add(new[] { (int)Math.Round(c.X / Geo2.MPerNm * 10), (int)Math.Round(c.Y / Geo2.MPerNm * 10), key.b, byTrack.Count,
@@ -305,6 +314,9 @@ public sealed class RealBands
         }
         return band;
     }
+
+    /// <summary>How many values to leave out at each end: 2% of them, at most 5 (none under 50).</summary>
+    public static int Trim(int n) => Math.Min(5, n / 50);
 
     private static byte[] Gunzip(byte[] b)
     {
@@ -342,13 +354,41 @@ public sealed class RealBands
         return (false, below, above, slow, fast);
     }
 
+    /// <summary>Real tracks judged every 0.5 nm against a band built without them: the share of their points outside side to
+    /// side, below, above, slower and faster — the bar LAIA's own share is measured against.</summary>
+    private static string Calibrate(Band b, List<List<(double t, V2 p, double alt)>> test, bool arrival)
+    {
+        int pts = 0, lat = 0, low = 0, high = 0, slow = 0, fast = 0;
+        foreach (var tr in test)
+        {
+            var cum = new double[tr.Count];
+            for (var i = 1; i < tr.Count; i++) cum[i] = cum[i - 1] + (tr[i].p - tr[i - 1].p).Length;
+            for (var i = 2; i + 2 < tr.Count; i++)
+            {
+                var seg = tr[i + 1].p - tr[i - 1].p;
+                if (seg.Length < 50 || tr[i].p.Length / Geo2.MPerNm > MaxNm || tr[i].p.Length / Geo2.MPerNm < 1) continue;
+                var dt = tr[i + 2].t - tr[i - 2].t;
+                var gs = dt > 5 ? (cum[i + 2] - cum[i - 2]) / Geo2.MPerNm / dt * 3600 : double.NaN;
+                var at = Look(b, tr[i].p, seg.Bearing);
+                pts++;
+                if (!at.Inside) { lat++; continue; }
+                if (!double.IsNaN(at.AltLo) && tr[i].alt < at.AltLo) low++;
+                if (!double.IsNaN(at.AltHi) && tr[i].alt > at.AltHi) high++;
+                if (!double.IsNaN(gs) && !double.IsNaN(at.GsLo) && gs < at.GsMin) slow++;
+                if (!double.IsNaN(gs) && !double.IsNaN(at.GsHi) && gs > at.GsMax) fast++;
+            }
+        }
+        string P(int n) => pts == 0 ? "0%" : $"{100.0 * n / pts:0.#}%";
+        return $"{test.Count} real flights it wasn't built from, {pts:N0} points: outside side to side {P(lat)}, below {P(low)}, above {P(high)}, slower {P(slow)}, faster {P(fast)}";
+    }
+
     /// <summary>Plain-English lines for the log: each band's size.</summary>
     public IEnumerable<string> Describe()
     {
         yield return $"{Icao}: real bands from {Days} days of real tracks (a band needs {MinTracks} real tracks; a spot {MinAircraft} different aircraft)";
         foreach (var (k, n) in Tracks.OrderBy(x => x.Key))
             yield return Bands.TryGetValue(k, out var b)
-                ? $"  {k.Replace(" A", " arrivals").Replace(" D", " departures")}: {n:N0} real tracks, {b.Spots.Count:N0} spots in the band"
+                ? $"  {k.Replace(" A", " arrivals").Replace(" D", " departures")}: {n:N0} real tracks, {b.Spots.Count:N0} spots in the band{(Calibration.TryGetValue(k, out var cal) ? $"; real check — {cal}" : "")}"
                 : $"  {k.Replace(" A", " arrivals").Replace(" D", " departures")}: {n:N0} real tracks — too few for a band; LAIA's own rules there";
     }
 }
