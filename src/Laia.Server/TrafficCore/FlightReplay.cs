@@ -234,6 +234,8 @@ public sealed class FlightChecks
                 // Unwarned closure: ahead of the pilot, going their way, the gap shrinking.
                 var rel = f.Pos - u; var along = V2.Dot(rel, fwd) / nm; var side = Math.Abs(rel.X * fwd.Y - rel.Y * fwd.X) / nm;
                 var sameWay = Math.Abs(Geo2.Diff(f.Heading, _w.UserTrack)) < 45;
+                // Not traffic "ahead" on a parallel runway's own final (KLAX, 29 Dec: UAL2333 for 24R, the pilot for 25L).
+                if (f.Rwy is { } frw && _w.UserArr?.Rwy is { } urw && frw.Runway != urw.Runway && Math.Abs(Geo2.Diff(frw.Heading, urw.Heading)) < 10 && _w.LinedUp(f)) sameWay = false;
                 if (along > 0 && side < 5 && sameWay && vert < 2000)
                 {
                     if (_closing.TryGetValue(f.Callsign, out var was) && now - was.t >= 30)

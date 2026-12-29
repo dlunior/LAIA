@@ -950,7 +950,9 @@ public sealed partial class TrafficWorld
             if (mit > 0) bits.Add($"{mit:0} nm in trail asked into {Apt.Icao}");
             advice = bits.Count == 0 ? null : string.Join("; ", bits);
         }
-        else if (ahead is not null && !double.IsNaN(ahead.EtaSec) && !double.IsNaN(me.EtaSec) && me.EtaSec - ahead.EtaSec < 0)
+        // Clearly predicted first (30 s or more; CYVR, 29 Dec: at "0 min ahead" the estimate crossed zero every 10 s and the
+        // notice took turns between this and the speed).
+        else if (ahead is not null && !double.IsNaN(ahead.EtaSec) && !double.IsNaN(me.EtaSec) && me.EtaSec - ahead.EtaSec < -30)
         {
             // Predicted to land before the one it's sequenced behind: the notice still follows the sequence the traffic is
             // flying (user, 10 Dec: told twice "you'll reach the runway before …" while sequenced behind RPA3662, which then
