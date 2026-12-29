@@ -10684,8 +10684,19 @@ public sealed partial class TrafficWorld
     /// time it must lose — the controller's tool before a hold. Turned away from the airport side, never more than
     /// 70° off, rejoining at least 9.5 nm from the runway. False when there's not enough route left to do it.
     /// </summary>
-    private bool Vector(Flight f, double addSec, string why, double rejoinNm = 25, double maxOffDeg = 60, int smaller = 0)
+    /// <param name="forUser">For separation from the pilot — a hard rule (the ADS-B principle: hard rules frame everything,
+    /// real data decides inside them; 28 Dec flight test, KLAX: DAL508 sat 0.8–2 nm behind the pilot for ten minutes,
+    /// its vectors refused as "would leave the real cone" and "would meet you" on the one side tried): the dogleg goes to
+    /// the side away from the pilot, else the other side, and the real cone and turning budget don't stop it (logged).</param>
+    private bool Vector(Flight f, double addSec, string why, double rejoinNm = 25, double maxOffDeg = 60, int smaller = 0, bool forUser = false, int side = 0)
     {
+        if (forUser && side == 0 && UserPos is { } up && f.Path is { } fp)
+        {
+            var at0 = fp.At(f.S);
+            var awayRight = V2.Cross(V2.FromBearing(at0.dir), up - at0.p) > 0;   // the pilot on its left (cross > 0): away is right
+            var first = awayRight ? 1 : -1;
+            return Vector(f, addSec, why, rejoinNm, maxOffDeg, smaller, true, first) || Vector(f, addSec, why, rejoinNm, maxOffDeg, smaller, true, -first);
+        }
         var path = f.Path!;
         var (p, dir, _) = path.At(f.S);
         var gs = Math.Max(120, f.Gs) * Kt;
@@ -10706,7 +10717,8 @@ public sealed partial class TrafficWorld
         // along the heading it has now: an arrival heading in toward the final had its dogleg thrown across the final's
         // line (13 Dec test, DAL514: out to 0.8 nm the far side at 16.7 nm, then back across to 3.3 nm this side and a
         // 90° turn in at 8.5 nm — turning off the final once established).
-        var right = V2.Cross(axis, f.Rwy!.Threshold - p) > 0;
+        // side 1: to the right of its way to the rejoin point, -1 the left (axis.Perp is the right-hand side).
+        var right = side != 0 ? side > 0 : V2.Cross(axis, f.Rwy!.Threshold - p) > 0;
         var pSide = Math.Sign(f.Rwy.Offset(p));
         // A real vector: no more than 60° off the way it's flying now (user, 19 Nov: DAL1084 on WYNDE3 given headings
         // 175, 189, 232 and 010 in turn) — when the time wanted needs more than that, the most a 60° turn gives.
@@ -10746,7 +10758,7 @@ public sealed partial class TrafficWorld
         var oldLimits = f.SpeedLimits.Where(l => l.S > oldS).Select(l => (off: l.S - oldS, l.Kt)).ToList();
         var thrIndex = pts.Count - 2;
         // Delay vectors only where real traffic is vectored (user, 6 Dec: inside the real-data cone).
-        if (f != UserArr && ConeFor(f.Rwy!) is { } vcone)
+        if (f != UserArr && !forUser && ConeFor(f.Rwy!) is { } vcone)
         {
             var cur = new List<V2> { p };
             for (var qi = 0; qi < path.Points.Count; qi++) if (path.KeptS[qi] > f.S) cur.Add(path.Points[qi]);
@@ -10754,7 +10766,7 @@ public sealed partial class TrafficWorld
             {
                 // A smaller dogleg may stay inside (user, 8 Dec: close in — slow down, extend the downwind, a dogleg
                 // inside the cone, and only then break off): down to 40% of the time wanted, in steps.
-                if (smaller < 2 && addSec > 40) return Vector(f, addSec * 0.65, why, rejoinNm, maxOffDeg, smaller + 1);
+                if (smaller < 2 && addSec > 40) return Vector(f, addSec * 0.65, why, rejoinNm, maxOffDeg, smaller + 1, forUser, side);
                 if (f.RefusedNote != "cone") { f.RefusedNote = "cone"; Log($"{f.Callsign}: no vectors for spacing — the dogleg would leave the real cone; speed and the way in take the delay"); }
                 f.LastVector = Time;
                 return false;
@@ -10764,7 +10776,7 @@ public sealed partial class TrafficWorld
         // pattern — about 230° of turning — and then got spacing doglegs on top, 360–400° in all against 258° at most
         // for real arrivals): not past what real arrivals to this runway turn within 30 nm (98 in 100); speed and a
         // longer downwind take the delay instead, and the order the rest.
-        if (f != UserArr && ShapeReference("arrival", f.Rwy!) is { N: >= 30 } tref)
+        if (f != UserArr && !forUser && ShapeReference("arrival", f.Rwy!) is { N: >= 30 } tref)
         {
             var flown = f.Flown.Where(q => (q.p - f.Rwy!.Threshold).Length < TrackShape.RadiusNm * Geo2.MPerNm).Select(q => q.p).ToList();
             var whole = flown.Concat(pts.Take(thrIndex + 1)).ToList();
@@ -13553,7 +13565,7 @@ public sealed partial class TrafficWorld
             string what;
             if (o.AltFt <= UserAltFt) { o.UserSepCeil = Math.Max(Apt.ElevationFt + 1500, UserAltFt - 1000); o.UserSepFloor = double.NaN; what = $"descend to {o.UserSepCeil:N0} ft, 1,000 ft below you"; }
             else { o.UserSepFloor = o.AltFt; o.UserSepCeil = double.NaN; what = $"level at {o.AltFt:N0} ft above you"; }
-            var turned = da > 12 && Time - o.LastVector > 30 && Vector(o, 60, $"separation with {UserCallsign} (you)", rejoinNm: 15, maxOffDeg: 30);
+            var turned = da > 12 && Time - o.LastVector > 30 && Vector(o, 60, $"separation with {UserCallsign} (you)", rejoinNm: 15, maxOffDeg: 30, forUser: true);
             Log($"SEPARATION ACTION (you): {o.Callsign} {apart:0.0} nm and {Math.Abs(o.AltFt - UserAltFt):0} ft from you — {what}{(turned ? ", and turned off its way" : "")}");
         }
         // The first step checked after 30 s (the shared picture, P5, 28 Dec: SWA1399 was told "1,000 ft below you" and four
@@ -13563,7 +13575,7 @@ public sealed partial class TrafficWorld
             o.UserSepSteps = 2;
             if (da > 20)
             {
-                var turned2 = Time - o.LastVector > 30 && Vector(o, 90, $"separation with {UserCallsign} (you)", rejoinNm: 15, maxOffDeg: 40);
+                var turned2 = Time - o.LastVector > 30 && Vector(o, 90, $"separation with {UserCallsign} (you)", rejoinNm: 15, maxOffDeg: 40, forUser: true);
                 Log($"SEPARATION ACTION (you): {o.Callsign} still {apart:0.0} nm from you a minute on — {da:0} nm to fly, {(turned2 ? "turned further off its way" : "held below/level")} (vectors far out, not a break-off)");
             }
             else if (da > 4 && o.BreakOffs < 2 && Time - o.LastOrbit > 120 && UserArr is { } me)
@@ -13934,6 +13946,9 @@ public sealed partial class TrafficWorld
                 if (!double.IsNaN(f.SepCeiling)) want = Math.Min(want, double.IsNaN(floorAhead) ? f.SepCeiling : Math.Max(f.SepCeiling, floorAhead));
                 if (Time < f.UserSepUntil)
                 {
+                    // Kept 1,000 ft below the pilot as the pilot descends (28 Dec flight test, KLAX: DAL508 told "1,000 ft below
+                    // you" at 10,931 ft, the pilot then came down through it to 6,023 ft with it at 6,561).
+                    if (!double.IsNaN(f.UserSepCeil)) f.UserSepCeil = Math.Max(Apt.ElevationFt + 1500, Math.Min(f.UserSepCeil, UserAltFt - 1000));
                     if (!double.IsNaN(f.UserSepCeil)) want = Math.Min(want, double.IsNaN(floorAhead) ? f.UserSepCeil : Math.Max(f.UserSepCeil, floorAhead));
                     if (!double.IsNaN(f.UserSepFloor)) want = Math.Max(want, f.UserSepFloor);
                 }

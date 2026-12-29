@@ -225,6 +225,21 @@ public sealed partial class TrafficWorld
                     if (Logged(o.Callsign + ">slow"))
                         Log($"{o.Callsign}: reduce speed to {slower:0} knots — {RelWords(n.Rel)} {UserCallsign} (you), {n.ApartNm:0.0} nm apart, would close to {n.MinNm:0.0} nm ({target:0} kept for you)");
                 }
+                else
+                {
+                    // 4. Already as slow as it goes and still heading under the minimum behind the pilot (28 Dec flight test,
+                    // KLAX: DAL508 at its slowest, 2 nm behind for ten minutes, then 0.8 nm): turned off its way for spacing,
+                    // as a controller would ("turn 30 right for spacing"), to the side away from the pilot.
+                    var minNm = FloorNm(o.Pos, Math.Max(o.AltFt, UserAltFt));
+                    var toGo = (o.ThrS - o.S) / nm;
+                    o.TrailKt = floor; o.TrailUntil = Time + 30;
+                    if (o.Rwy is not null && n.MinNm < minNm + 1 && toGo > 12 && Time - o.LastVector > 60 && o.Phase is not ("final" or "approach" or "go-around"))
+                    {
+                        var turned = Vector(o, 60, $"spacing behind {UserCallsign} (you), at its slowest", rejoinNm: 15, maxOffDeg: 40, forUser: true);
+                        if (!turned && Logged(o.Callsign + ">novec"))
+                            Log($"{o.Callsign}: at its slowest {RelWords(n.Rel)} {UserCallsign} (you), {n.ApartNm:0.0} nm apart, would close to {n.MinNm:0.0} nm — no vector fits ({toGo:0} nm to fly); the separation watch acts if it gets closer");
+                    }
+                }
             }
         }
         // The one ahead in the landing order, short of the gap at the runway already: moved up when it has room in front of it
