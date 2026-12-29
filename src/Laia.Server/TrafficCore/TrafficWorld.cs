@@ -5009,6 +5009,19 @@ public sealed partial class TrafficWorld
                 if ((pf - po).Length < 3 * nm && Math.Abs(zf - zo) < 1000) return o.Callsign;
             }
         }
+        // The pilot in the air (29 Dec flight tests: KATL DAL3193 off 27R and KLAX SKW3846 off 25R released into the pilot's
+        // climb-out, 2.6–2.9 nm and 509–829 ft): flown straight on at their speed and vertical speed — the take-off waits.
+        if (UserPos is { } up && !UserOnGround && up.Length < 30 * nm && !LegalDepartingBeside(f, up))
+        {
+            var uv = V2.FromBearing(UserTrack) * (Math.Max(UserGs, 120) * Kt);
+            for (var t = 40.0; t <= 300; t += 15)
+            {
+                var pf = At(1800 + (t - 35) * 190 * Kt);
+                var zf = rwy.ElevationFt + (t - 35) * f.P.ClimbFpm * 0.8 / 60;
+                var zu = UserAltFt + Math.Clamp(UserVs, -3000, 4000) * Math.Min(t, 120) / 60;
+                if ((pf - (up + uv * t)).Length < 3 * nm && Math.Abs(zf - zu) < 1000) return $"{UserCallsign} (you)";
+            }
+        }
         // The planned cross-check (user, 10 Dec): this airport's arrivals and missed approaches, the neighbouring fields'
         // traffic and the whole sky, over the same first 5 minutes. Traffic above it is passed under — the departure
         // levels off 1,000 ft below (its climb is stopped under arrivals in flight; the real crossing height) — unless
@@ -13682,6 +13695,13 @@ public sealed partial class TrafficWorld
     /// the live watch and the flight tests both use it (29 Dec: the flight tests had their own, shorter list and counted
     /// parallel-runway pairs at 140–700 ft above the field as losses).
     /// </summary>
+    /// <summary>Departing side by side with the pilot off parallel runways 2,500 ft or more apart, diverging (the KK1 rule
+    /// in <see cref="LegalBesideUser"/>), judged for a departure about to take off.</summary>
+    private bool LegalDepartingBeside(Flight d, V2 up) =>
+        d.Rwy is { } dr && UserDepartedFrom(up) is { } ur && ur.Runway != dr.Runway && Math.Abs(Geo2.Diff(ur.Heading, dr.Heading)) < 10
+        && Math.Abs(ur.Offset(dr.Threshold)) >= 762 && up.Length < 5 * Geo2.MPerNm
+        && (d.DepPlan is not { Count: >= 2 } pl || Math.Abs(ur.Offset(pl[Math.Min(2, pl.Count - 1)].P)) >= Math.Abs(ur.Offset(dr.Threshold)) - 100);
+
     internal bool LegalBesideUser(Flight o, V2 up0)
     {
                 if (o.Rwy is { } orw && orw.Runway == UserArr?.Rwy?.Runway && (o.ThrS - o.S) / Geo2.MPerNm < 1) return true;
