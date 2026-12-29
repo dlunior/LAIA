@@ -37,8 +37,10 @@ public sealed class RealTimetableService(SettingsStore settings, NetworkStore ne
 
     protected override async Task ExecuteAsync(CancellationToken ct)
     {
-        await Task.Delay(TimeSpan.FromSeconds(45), ct).ContinueWith(_ => { });
+        // The real routes kept from before are read at once, before the traffic starts taking flights over (user, 29 Dec, KMSP:
+        // read 45 s after start, 12 take-overs in the first minute had already been given the great circle).
         LoadPairsFromDisk();
+        await Task.Delay(TimeSpan.FromSeconds(45), ct).ContinueWith(_ => { });
         var lastPairs = DateTime.MinValue;
         var last = DateTime.MinValue;
         var lastLook = DateTime.MinValue;
@@ -97,7 +99,7 @@ public sealed class RealTimetableService(SettingsStore settings, NetworkStore ne
             if (r.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
                 PairsStatus = PairRoutes.Count > 0 ? PairsStatus
-                    : "real routes between airports: not built yet — the LAIA Collector on the NAS reads its newest 14 days again for them (it updates itself overnight)";
+                    : "real routes between airports: not built yet — the LAIA Collector on the NAS reads its stored days again for them (it updates itself overnight)";
                 return;
             }
             if (!r.IsSuccessStatusCode) return;

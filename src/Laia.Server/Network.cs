@@ -265,7 +265,7 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
         }
         {
             var cache = new Dictionary<(string, string, bool), List<(double lat, double lon)>?>();
-            int routed = 0, pairs = 0, real = 0, realPairs = 0;
+            int routed = 0, pairs = 0, real = 0, realPairs = 0, streams = 0, streamPairs = 0;
             foreach (var l in legsNow)
             {
                 if (!l.Located || l.DistNm < 80) continue;
@@ -285,6 +285,21 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
                         if (!cache.ContainsKey((l.Dep, l.Arr, true))) { cache[(l.Dep, l.Arr, true)] = rp; realPairs++; }
                         l.SetRoute(rp, $"real flights ({pr0.Flights})");
                         real++; routed++;
+                        continue;
+                    }
+                }
+                // No real route of its own: the real streams out of its origin and into its destination in its direction
+                // (PairRoutes.Streams — checked against real flights), the great circle across the middle (user, 29 Dec).
+                if (jet && TrafficCore.PairRoutes.Streams(l.Dep, l.Arr, l.DepLat, l.DepLon, l.ArrLat, l.ArrLon) is { Count: > 2 } sp)
+                {
+                    var rs = new List<(double lat, double lon)> { (l.DepLat, l.DepLon) };
+                    rs.AddRange(sp.Where(q => Geo2.DistanceNm(q.lat, q.lon, l.DepLat, l.DepLon) > 15 && Geo2.DistanceNm(q.lat, q.lon, l.ArrLat, l.ArrLon) > 15));
+                    rs.Add((l.ArrLat, l.ArrLon));
+                    if (rs.Count > 2)
+                    {
+                        if (!cache.ContainsKey((l.Dep, l.Arr, true))) { cache[(l.Dep, l.Arr, true)] = rs; streamPairs++; }
+                        l.SetRoute(rs, "real streams");
+                        streams++; routed++;
                         continue;
                     }
                 }
@@ -311,7 +326,7 @@ public sealed class NetworkStore(WorldAirports world, ILogger<NetworkStore> log)
                 }
                 if (pts is not null) { l.SetRoute(pts, "preferred"); routed++; }
             }
-            RouteStatus = $"{real:N0} flights a week fly the real route between their airports ({realPairs:N0} pairs, from ADS-B); {routed - real:N0} their FAA preferred route ({pairs:N0} pairs)";
+            RouteStatus = $"{real:N0} flights a week fly the real route between their airports ({realPairs:N0} pairs, from ADS-B); {streams:N0} the real streams out of and into their airports ({streamPairs:N0} pairs with no real route of their own); {routed - real - streams:N0} their FAA preferred route ({pairs:N0} pairs)";
             log.LogInformation("Whole sky: {s}", RouteStatus);
         }
     }

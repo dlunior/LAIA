@@ -4649,6 +4649,37 @@ Console.WriteLine("== Real routes between airport pairs (the LAIA Collector's AD
     PairRoutes.Set(Array.Empty<PairRoutes.Route>());   // not used by the other checks
 }
 
+Console.WriteLine("== Real streams (29 Dec): a pair with no real route of its own joins the real stream into its destination from its direction");
+{
+    // Real routes into KEWR: from CYHZ (from the north-east, dog-legging through 41.5°N 72°W) and from KATL (from the south-west).
+    PairRoutes.Route Line(string dep, string arr, (double lat, double lon)[] way, int n = 20)
+    {
+        var lat = new List<float>(); var lon = new List<float>();
+        for (var k = 0; k + 1 < way.Length; k++)
+            for (var i = 0; i < 20; i++) { var f = i / 20.0; lat.Add((float)(way[k].lat + (way[k + 1].lat - way[k].lat) * f)); lon.Add((float)(way[k].lon + (way[k + 1].lon - way[k].lon) * f)); }
+        lat.Add((float)way[^1].lat); lon.Add((float)way[^1].lon);
+        var z = new float[lat.Count];
+        return new PairRoutes.Route(dep, arr, n, 35000, 100, 100, lat.ToArray(), lon.ToArray(), z, z);
+    }
+    var ewr = (40.69, -74.17);
+    var bos = Line("CYHZ", "KEWR", new[] { (44.88, -63.51), (41.5, -72.0), (41.2, -73.4), ewr });
+    var atl = Line("KATL", "KEWR", new[] { (33.64, -84.43), (37.0, -79.5), ewr });
+    PairRoutes.Set(new[] { bos, atl });
+    // EGLL to KEWR: no real route of its own; it comes from the north-east, so it joins the CYHZ stream.
+    var st = PairRoutes.Streams("EGLL", "KEWR", 51.47, -0.45, ewr.Item1, ewr.Item2);
+    Check(st is { Count: > 3 } && st.Any(p => Math.Abs(p.lat - 41.5) < 0.1 && Math.Abs(p.lon + 72.0) < 0.1),
+        $"EGLL–KEWR joins the real stream from the north-east (through the dogleg at 41.5°N 72°W): {st?.Count} points");
+    Check(st is not null && Geo2.DistanceNm(st[0].lat, st[0].lon, 51.47, -0.45) < 1 && Geo2.DistanceNm(st[^1].lat, st[^1].lon, ewr.Item1, ewr.Item2) < 1, "from the origin to the destination");
+    Check(PairRoutes.StreamEnds("EGLL", "KEWR", 51.47, -0.45, ewr.Item1, ewr.Item2) == "into", "only the destination's end has a real stream here");
+    // From the west (KDEN) nothing lies within the tolerance: no stream, the FAA preferred route or the great circle instead.
+    Check(PairRoutes.Streams("KDEN", "KEWR", 39.86, -104.67, ewr.Item1, ewr.Item2) is null, "no real stream from a direction real flights don't come from");
+    // A pair's own route is never its own stream.
+    PairRoutes.Set(new[] { bos });
+    Check(PairRoutes.Streams("CYHZ", "KEWR", 44.88, -63.51, ewr.Item1, ewr.Item2) is null, "a pair's own route isn't taken as its stream");
+    Check(PairRoutes.Into("KEWR").Count == 1 && PairRoutes.From("CYHZ").Count == 1, "the routes into and out of each airport are indexed");
+    PairRoutes.Set(Array.Empty<PairRoutes.Route>());
+}
+
 Console.WriteLine("== KORD–KSEA (13 Dec): taken-over arrivals get real height floors; the user's miles and minutes from real flights near them");
 {
     var data = TestAirport.Build(false);

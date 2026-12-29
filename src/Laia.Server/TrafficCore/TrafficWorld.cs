@@ -1936,6 +1936,8 @@ public sealed partial class TrafficWorld
     {
         /// <summary>Index of the first STAR point (arrivals): the filed route's en-route points are before it.</summary>
         public int StarIdx { get; init; } = -1;
+        /// <summary>The real routes' version it was made with.</summary>
+        public int PairsVersion { get; init; } = PairRoutes.Version;
     }
     private readonly Dictionary<string, NetRoute> _netRoutes = new();
 
@@ -2001,7 +2003,9 @@ public sealed partial class TrafficWorld
     private NetRoute? RouteFor(NetLeg l, bool arr, string type, string key)
     {
         var rw = string.Join(",", (arr ? ArrRwys : DepRwys).Select(e => e.Ident));
-        if (_netRoutes.TryGetValue(key, out var have) && have.Runways == rw && Time - have.MadeAt < 1800) return have;
+        // Made again when the real routes change (user, 29 Dec, KMSP: 12 take-overs in the first minute after a restart were
+        // made before the real routes were read and kept the great circle).
+        if (_netRoutes.TryGetValue(key, out var have) && have.Runways == rw && Time - have.MadeAt < 1800 && have.PairsVersion == PairRoutes.Version) return have;
         if (_netRoutes.Count > 3000) _netRoutes.Clear();
         var other = arr ? (l.DepLat, l.DepLon) : (l.ArrLat, l.ArrLon);
         var otherXY = Apt.Map.ToXY(other.Item1, other.Item2);
@@ -2130,9 +2134,13 @@ public sealed partial class TrafficWorld
         try
         {
             var rt = arr ? PairRoutes.Get(l.Dep, Apt.Icao) : PairRoutes.Get(Apt.Icao, l.Arr);
-            if (rt is null || rt.Lat.Length < 3) return null;
             var pts = new List<(double lat, double lon)>();
-            for (var i = 0; i < rt.Lat.Length; i++) pts.Add((rt.Lat[i], rt.Lon[i]));
+            if (rt is not null && rt.Lat.Length >= 3) for (var i = 0; i < rt.Lat.Length; i++) pts.Add((rt.Lat[i], rt.Lon[i]));
+            // No real route of its own: the real streams out of the origin and into the destination in its direction (user,
+            // 29 Dec — the whole sky flies the same, PairRoutes.Streams).
+            else if ((arr ? PairRoutes.Streams(l.Dep, Apt.Icao, l.DepLat, l.DepLon, Apt.Data.Lat, Apt.Data.Lon)
+                          : PairRoutes.Streams(Apt.Icao, l.Arr, Apt.Data.Lat, Apt.Data.Lon, l.ArrLat, l.ArrLon)) is { Count: > 2 } st) pts.AddRange(st);
+            else return null;
             if (proc.Count > 0)
             {
                 var join = Apt.Map.ToLatLon(arr ? proc[0] : proc[^1]);
@@ -2148,6 +2156,16 @@ public sealed partial class TrafficWorld
             return pts;
         }
         catch { return null; }
+    }
+
+    /// <summary>Where a take-over arrival's way here comes from, for the log.</summary>
+    private string RouteSource(NetLeg l)
+    {
+        if (PairRoutes.Get(l.Dep, Apt.Icao) is not null) return "on the real route between the two airports";
+        var ends = PairRoutes.StreamEnds(l.Dep, Apt.Icao, l.DepLat, l.DepLon, Apt.Data.Lat, Apt.Data.Lon);
+        if (ends.Length > 0) return $"no real route between the two airports — on the real streams {ends} them in its direction";
+        return PairRoutes.Count == 0 ? "the real routes aren't loaded yet — the FAA preferred route if there is one, else the great circle"
+            : "no real route between the two airports, nor a real stream in its direction — the FAA preferred route if there is one, else the great circle";
     }
 
     /// <summary>The arrival plan (runway, STAR) a whole-sky flight's route was made with, so the hand-over keeps it.</summary>
@@ -2338,7 +2356,7 @@ public sealed partial class TrafficWorld
             }
         }
         if (f is null && _takeWhy.Length == 0) _takeWhy = "its way in couldn't be built";
-        if (f is not null) Log($"{f.Callsign}: taken over from the whole sky {Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon):0} nm out at {np.AltFt:0} ft ({np.Phase}), from {l.Dep} ({(PairRoutes.Get(l.Dep, Apt.Icao) is not null ? "on the real route between the two airports" : "no real route between the two airports — the FAA preferred route if there is one, else the great circle")}), {f.Route} for runway {f.Rwy?.Ident}");
+        if (f is not null) Log($"{f.Callsign}: taken over from the whole sky {Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon):0} nm out at {np.AltFt:0} ft ({np.Phase}), from {l.Dep} ({RouteSource(l)}), {f.Route} for runway {f.Rwy?.Ident}");
         if (f is not null) RoomToDescend(f);
         return f;
     }

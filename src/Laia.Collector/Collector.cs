@@ -49,7 +49,7 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
                 if (back.Count > 0) log.LogInformation("{n} day(s) to read again for their flights: {days}", back.Count, string.Join(", ", back.Select(t => t.Day)));
                 for (var i = 0; i < back.Count && !ct.IsCancellationRequested; i++)
                     await CollectDay(http, back[i], i + 1, back.Count, ct, legsOnly: true);
-                // Real flight paths between airport pairs (user, 9 Dec): the newest 14 days stored without them are read
+                // Real flight paths between airport pairs (user, 9 Dec): the newest PathDays (60) days stored without them are read
                 // again for their paths only (newest first), then the pairs' routes are built from them.
                 var withPaths = db.PathDays().ToHashSet();
                 var backP = (await Releases(http, opt.FirstDays, ct)).Where(r => db.Days().Contains(r.Day) && !withPaths.Contains(r.Day))
@@ -92,12 +92,16 @@ public sealed class Collector(TrackDb db, CollectorOptions opt, ILogger<Collecto
         }
     }
 
-    /// <summary>How many of the newest days' flight paths the pairs' routes are built from.</summary>
-    private const int PathDays = 14;
+    /// <summary>
+    /// How many of the newest days' flight paths the pairs' routes are built from (user, 29 Dec, real routes for all traffic:
+    /// 60 days instead of 14, so pairs flown a few times a month get a real route of their own too; still up to 30 flights
+    /// a pair, newest first, so busy pairs follow the newest days).
+    /// </summary>
+    private const int PathDays = 60;
     private string _pairsFrom = "";
 
     /// <summary>
-    /// The airport pairs' real routes from the newest 14 days' flight paths (up to 30 flights a pair, newest first),
+    /// The airport pairs' real routes from the newest 60 days' flight paths (up to 30 flights a pair, newest first),
     /// rebuilt whenever those days change.
     /// </summary>
     private void BuildPairs()

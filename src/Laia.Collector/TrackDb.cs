@@ -386,7 +386,7 @@ public sealed class TrackDb
         return cmd.ExecuteScalar() as byte[];
     }
 
-    /// <summary>Only the newest flight paths are needed (the routes are built from 14 days): older ones are removed.</summary>
+    /// <summary>Only the newest flight paths are needed (the routes are built from the newest PathDays days): older ones are removed.</summary>
     public void PrunePaths(int keep)
     {
         var days = PathDays();

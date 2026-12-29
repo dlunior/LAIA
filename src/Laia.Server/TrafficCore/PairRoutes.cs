@@ -7,7 +7,7 @@ namespace Laia.Server.TrafficCore;
 /// Real routes between airport pairs, from the LAIA Collector's ADS-B (user, 9 Dec: "in the absence of a flight plan, a
 /// majority of the time dont we have the ADSB data between two city pairs" — "What arent we just implementing the ADSB
 /// data as the fix, it should also have altitude data"). The collector keeps each real flight's path (41 points evenly
-/// along it, with altitude and ground speed) day by day, and from the newest 14 days builds one route per pair: the
+/// along it, with altitude and ground speed) day by day, and from the newest 60 days builds one route per pair: the
 /// most typical real path flown (the one closest to all the others), the altitude and ground speed real flights had at
 /// each point along it, the typical cruise level and where the climb and the descent really end and start. The whole
 /// sky flies these; held departures level at the real cruise.
@@ -197,6 +197,8 @@ public static class PairRoutes
     // ---------------------------------------------------------------- in use (LAIA Server)
 
     private static Dictionary<(string, string), Route> _routes = new();
+    private static Dictionary<string, List<Route>> _into = new(StringComparer.OrdinalIgnoreCase), _from = new(StringComparer.OrdinalIgnoreCase);
+    private static System.Collections.Concurrent.ConcurrentDictionary<(string, string, int), List<(double lat, double lon)>?> _streams = new();
     /// <summary>Changes each time a new set of routes is put in use.</summary>
     public static int Version { get; private set; }
     public static int Count => _routes.Count;
@@ -205,20 +207,108 @@ public static class PairRoutes
     {
         var d = new Dictionary<(string, string), Route>();
         foreach (var r in routes) d[(r.Dep.ToUpperInvariant(), r.Arr.ToUpperInvariant())] = r;
-        _routes = d;
+        var into = new Dictionary<string, List<Route>>(StringComparer.OrdinalIgnoreCase);
+        var from = new Dictionary<string, List<Route>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in d.Values)
+        {
+            if (!into.TryGetValue(r.Arr, out var a)) into[r.Arr] = a = new();
+            a.Add(r);
+            if (!from.TryGetValue(r.Dep, out var b)) from[r.Dep] = b = new();
+            b.Add(r);
+        }
+        _routes = d; _into = into; _from = from;
+        _streams = new();
         Version++;
     }
 
     /// <summary>Every real route into this airport (from any origin).</summary>
-    public static List<Route> Into(string arr)
-    {
-        var a = arr.ToUpperInvariant();
-        return _routes.Values.Where(r => r.Arr.Equals(a, StringComparison.OrdinalIgnoreCase)).ToList();
-    }
+    public static List<Route> Into(string arr) => _into.TryGetValue(arr, out var l) ? l : new List<Route>();
+
+    /// <summary>Every real route out of this airport (to any destination).</summary>
+    public static List<Route> From(string dep) => _from.TryGetValue(dep, out var l) ? l : new List<Route>();
 
     /// <summary>The real route between two airports, or null.</summary>
     public static Route? Get(string dep, string arr) =>
         dep.Length == 0 || arr.Length == 0 ? null : _routes.GetValueOrDefault((dep.ToUpperInvariant(), arr.ToUpperInvariant()));
+
+    /// <summary>
+    /// Bearing tolerance for picking a real stream (degrees): the stream's point at the join distance must lie within this
+    /// of the direction to the other airport. Checked against the real data (29 Dec, 3,737 US pairs of 300 nm or more, each
+    /// pair's own route left out): 25° finds a stream for 95% of them, and in the last 40–200 nm before the airport the
+    /// route made from the stream lies a median 5.3 nm from where that pair's real flights fly, against 21 nm for the great
+    /// circle (8°: 71% found, 4.8 nm; 40°: 97%, 5.4 nm).
+    /// </summary>
+    public const double StreamToleranceDeg = 25;
+
+    /// <summary>
+    /// The real streams into and out of the two airports, for a pair with no real route of its own (user, 29 Dec: "Can we
+    /// get to more realistic whole route for all traffic, but if that too much, just to destination airfields?"). Real
+    /// flights between other airports in the same direction show the way traffic really leaves the origin and joins the
+    /// destination's arrivals: out of the origin on the real route to the destination nearest this flight's direction (to
+    /// 40% of the way, at most 200 nm), the great circle across the middle, and into the destination on the real route
+    /// from the origin nearest this flight's direction. Checked against real flights (see StreamToleranceDeg); an airway
+    /// route (NASR airways, shortest way) was checked the same way and was no closer than the great circle — 26 nm off
+    /// against 25 nm on 70 real pairs — because real airliners fly mostly direct between points, so it isn't used.
+    /// Points from the origin to the destination, both included; null when neither end has a stream. Kept per pair.
+    /// </summary>
+    public static List<(double lat, double lon)>? Streams(string dep, string arr, double depLat, double depLon, double arrLat, double arrLon)
+    {
+        var key = (dep.ToUpperInvariant(), arr.ToUpperInvariant(), Version);
+        return _streams.GetOrAdd(key, _ =>
+        {
+            var gc = Geo2.DistanceNm(depLat, depLon, arrLat, arrLon);
+            if (gc < 150) return null;
+            var reach = Math.Min(200, gc * 0.4);
+            var inC = Stream(Into(arr), arrLat, arrLon, depLat, depLon, dep, arr, true, reach);
+            var outC = Stream(From(dep), depLat, depLon, arrLat, arrLon, dep, arr, false, reach);
+            if (inC is null && outC is null) return null;
+            var res = new List<(double lat, double lon)> { (depLat, depLon) };
+            if (outC is not null) res.AddRange(outC.Skip(1));
+            if (inC is not null) res.AddRange(inC.Take(inC.Count - 1));
+            res.Add((arrLat, arrLon));
+            return res;
+        });
+    }
+
+    /// <summary>Which ends of a pair's route come from real streams ("into", "out of", "into and out of"), or "".</summary>
+    public static string StreamEnds(string dep, string arr, double depLat, double depLon, double arrLat, double arrLon)
+    {
+        var gc = Geo2.DistanceNm(depLat, depLon, arrLat, arrLon);
+        if (gc < 150) return "";
+        var reach = Math.Min(200, gc * 0.4);
+        var i = Stream(Into(arr), arrLat, arrLon, depLat, depLon, dep, arr, true, reach) is not null;
+        var o = Stream(From(dep), depLat, depLon, arrLat, arrLon, dep, arr, false, reach) is not null;
+        return i && o ? "into and out of" : i ? "into" : o ? "out of" : "";
+    }
+
+    /// <summary>
+    /// The real stream at an airport toward (or from) another point: of the airport's real routes, the one whose point at
+    /// `reach` nm from the airport lies nearest the direction to the other point (within StreamToleranceDeg; more flights on
+    /// a tie), from that point to the airport. Inbound: ordered far → airport; outbound: airport → far.
+    /// </summary>
+    private static List<(double lat, double lon)>? Stream(List<Route> list, double aLat, double aLon, double oLat, double oLon, string dep, string arr, bool inbound, double reach)
+    {
+        var want = Geo2.BearingDeg(aLat, aLon, oLat, oLon);
+        Route? best = null; int bk = -1; double bd = double.MaxValue; int bn = 0;
+        foreach (var c in list)
+        {
+            if (c.Flights < 3 || c.Lat.Length < 3) continue;
+            if (c.Dep.Equals(dep, StringComparison.OrdinalIgnoreCase) && c.Arr.Equals(arr, StringComparison.OrdinalIgnoreCase)) continue;
+            var n = c.Lat.Length;
+            // The point at `reach` nm from the airport (walking out from the airport's end).
+            int k = -1;
+            if (inbound) { for (var i = n - 1; i >= 0; i--) if (Geo2.DistanceNm(c.Lat[i], c.Lon[i], aLat, aLon) >= reach) { k = i; break; } }
+            else { for (var i = 0; i < n; i++) if (Geo2.DistanceNm(c.Lat[i], c.Lon[i], aLat, aLon) >= reach) { k = i; break; } }
+            if (k < 0) continue;
+            var d = Math.Abs(Geo2.Diff(Geo2.BearingDeg(aLat, aLon, c.Lat[k], c.Lon[k]), want));
+            if (d < bd - 1e-9 || (Math.Abs(d - bd) < 1e-9 && c.Flights > bn)) { bd = d; best = c; bk = k; bn = c.Flights; }
+        }
+        if (best is null || bd > StreamToleranceDeg) return null;
+        var res = new List<(double lat, double lon)>();
+        if (inbound) for (var i = bk; i < best.Lat.Length; i++) res.Add((best.Lat[i], best.Lon[i]));
+        else for (var i = 0; i <= bk; i++) res.Add((best.Lat[i], best.Lon[i]));
+        return res;
+    }
 
     /// <summary>A cruise level on the right semicircle (odd thousands eastbound, even westbound), never above FL410.</summary>
     public static double DirectionLevel(double wantFt, double courseDeg)

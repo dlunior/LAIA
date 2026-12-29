@@ -87,7 +87,7 @@ app.MapGet("/api/deps/{icao}/{day}", (string icao, string day, HttpContext ctx) 
     ctx.Response.Headers.CacheControl = "public, max-age=3600";
     return Results.Bytes(blob, "application/octet-stream");
 });
-// The airport pairs' real routes (PairRoutes, gzipped JSON), built from the newest 14 days' flight paths.
+// The airport pairs' real routes (PairRoutes, gzipped JSON), built from the newest 60 days' flight paths.
 app.MapGet("/api/pairs", (HttpContext ctx) =>
 {
     if (db.Pairs() is not { } p) return Results.NotFound();
