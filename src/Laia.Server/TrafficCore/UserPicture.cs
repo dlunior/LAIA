@@ -170,7 +170,12 @@ public sealed partial class TrafficWorld
             list.Add(new Neighbour(o, rel, (o.Pos - u).Length / nm, o.AltFt - UserAltFt, c.joins ? c.minNm : c.straightMinNm, 0, true));
         }
         UserNeighbours = list;
-        if (list.Count > 0 && Logged("picture"))
+        if (list.Count == 0 && Logged("picture"))
+        {
+            var near = Flights.Where(x => !x.Done && !x.OnGround && x.Kind == "arrival" && x != UserArr).Select(x => (x.Pos - u).Length / nm).DefaultIfEmpty(999).Min();
+            Log($"{UserCallsign} (you): traffic picture — nobody on or joining your way in, nobody crossing it (your way {_pw.Count} points, {_pwCum[^1] / nm:0} nm; nearest arrival {near:0.0} nm)");
+        }
+        else if (list.Count > 0 && Logged("picture"))
             Log($"{UserCallsign} (you): traffic picture — " + string.Join("; ", list.OrderBy(x => x.ApartNm).Take(6).Select(x => $"{x.F.Callsign} {RelWords(x.Rel)} you, {x.ApartNm:0.0} nm now, {(x.MinNm > 900 ? "—" : x.MinNm.ToString("0.0"))} nm at the closest")));
         // The aircraft the pilot follows to the same runway inside the landing sequence is the sequence's.
         var seqAhead = _userInSeq ? Flights.FirstOrDefault(x => !x.Done && x.Callsign == Sequence?.AheadCallsign) : null;
