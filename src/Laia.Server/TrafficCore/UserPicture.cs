@@ -38,6 +38,16 @@ public sealed partial class TrafficWorld
 
     // The pilot's predicted way in, worked out once per picture: their real-lane way (from their STAR), else straight in.
     private List<V2> _pw = new(); private double[] _pwCum = Array.Empty<double>();
+    /// <summary>The pilot's place along their way every 15 s for 15 minutes, per speed scale (worked out once per picture).</summary>
+    private readonly Dictionary<double, double[]> _usCache = new();
+    private double[] UserSteps(double scale)
+    {
+        if (_usCache.TryGetValue(scale, out var a)) return a;
+        a = new double[61];
+        for (var i = 0; i <= 60; i++) a[i] = UserS(i * 15, scale);
+        _usCache[scale] = a;
+        return a;
+    }
 
     private void BuildUserWay()
     {
@@ -46,6 +56,7 @@ public sealed partial class TrafficWorld
             : UserArr?.Rwy is { } r ? new List<V2> { u, r.Threshold } : new List<V2> { u, u + V2.FromBearing(UserTrack, 200 * Geo2.MPerNm) };
         way[0] = u;
         _pw = way;
+        _usCache.Clear();
         _pwCum = new double[way.Count];
         for (var i = 1; i < way.Count; i++) _pwCum[i] = _pwCum[i - 1] + (way[i] - way[i - 1]).Length;
     }
@@ -102,9 +113,11 @@ public sealed partial class TrafficWorld
     {
         double min = double.MaxValue, joinGap = double.NaN, straight = double.MaxValue; bool onNow = false, joins = false; double? lastSign = null;
         var total = _pwCum[^1];
-        for (var t = 0.0; t <= 900; t += 15)
+        var steps = UserSteps(uScale);
+        for (var i = 0; i <= 60; i++)
         {
-            var su = UserS(t, uScale);
+            var t = i * 15.0;
+            var su = steps[i];
             var b = FlightAhead(f, t, fScale);
             if (t > 0 && ((total - su) / Geo2.MPerNm < 12 || b.toGoNm < 12)) break;
             var pu = PointOnUserWay(su);
