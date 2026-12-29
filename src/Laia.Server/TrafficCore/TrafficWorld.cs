@@ -4430,11 +4430,35 @@ public sealed partial class TrafficWorld
         return set;
     }
 
+    /// <summary>
+    /// A ground path from a standing start begins the way the nose points (29 Dec flight tests: 18 "turned 60–175° in 10 s
+    /// moving under 15 m" — after a push, at a line-up after holding short, at the start of a taxi-in: the path's first leg
+    /// pointed elsewhere, so the aircraft swung round almost on the spot before rolling): when the first leg is more than
+    /// 30° off the nose, a short straight along the nose comes first (about half the turn radius), so the turn is flown
+    /// as a curve. Not for one pushed tail-first. LeadInAdded says how many points were put in front.
+    /// </summary>
+    private List<V2> LeadIn(Flight f, List<V2> pts, double turnR)
+    {
+        LeadInAdded = 0;
+        if (pts.Count < 2 || f.Reverse) return pts;
+        var first = pts[1] - pts[0];
+        if (first.Length < 1) return pts;
+        var off = Math.Abs(Geo2.Diff(first.Bearing, f.Heading));
+        if (off <= 30 || off > 150) return pts;
+        var lead = pts[0] + V2.FromBearing(f.Heading) * Math.Clamp(turnR * 0.5, 12, 25);
+        LeadInAdded = 1;
+        var res = new List<V2> { pts[0], lead };
+        res.AddRange(pts.Skip(1));
+        return res;
+    }
+    private int LeadInAdded;
+
     /// <summary>Builds a taxi path and its runway-crossing stops. route[i] is the node at pts[i + offset].</summary>
     private void SetGroundPath(Flight f, List<V2> pts, List<int>? route, int offset, double radius = 40)
     {
         // Taxi turns sized for the aircraft (about 1.1 × wingspan, 30–60 m) and eased in and out, as pilots steer.
         var turnR = Math.Clamp(Math.Max(radius * 0.75, f.P.SpanM * 1.1), 30, 60);
+        if (offset >= 1) { pts = LeadIn(f, pts, turnR); offset += LeadInAdded; }   // pts[0] is where it stands, not a route point
         f.Path = new PathGeom(pts, _ => turnR, 1.0, ease: true);
         f.S = 0;
         f.Stops.Clear();
@@ -5341,6 +5365,7 @@ public sealed partial class TrafficWorld
         var clean = new List<V2> { pts[0] };
         foreach (var q in pts.Skip(1)) if ((q - clean[^1]).Length >= 8) clean.Add(q);
         if (clean.Count < 2) clean.Add(end);
+        clean = LeadIn(f, clean, 30);
         f.Path = new PathGeom(clean, _ => 30, 1.0);
         f.S = 0;
         f.Stops.Clear();
