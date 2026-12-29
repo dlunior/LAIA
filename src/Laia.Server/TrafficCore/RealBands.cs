@@ -133,7 +133,7 @@ public sealed class RealBands
         var dir = useLong ? longDir : nearDir;
         if (!Directory.Exists(dir)) return null;
         var files = Directory.GetFiles(dir, "*.json.gz");
-        var sig = $"b4:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}";
+        var sig = $"b5:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}";
         var cache = cacheDir is null ? null : Path.Combine(cacheDir, icao + ".json.gz");
         if (cache is not null && File.Exists(cache))
             try
@@ -156,7 +156,11 @@ public sealed class RealBands
                     foreach (var (kind, _, _, pts) in TrackStore.ReadLong(bytes))
                     {
                         if (kind is not ("A" or "D")) continue;
-                        var xy = pts.Where(q => q.AltFt is { } a && a > -1000).Select(q => (q.T, apt.Map.ToXY(q.Lat, q.Lon), q.AltFt!.Value)).ToList();
+                        // Heights as LAIA flies them (29 Dec: the real check had 8–18% of real arrivals "below" their own band at ATL and BOS —
+                        // pressure altitude moves with each day's pressure): the GPS height below 18,000 ft where the aircraft sends it,
+                        // pressure altitude above (flight levels).
+                        var xy = pts.Where(q => q.AltFt is { } a && a > -1000)
+                            .Select(q => (q.T, apt.Map.ToXY(q.Lat, q.Lon), q.AltFt!.Value < 18000 && q.GeomFt is { } g && g > -1000 ? g : q.AltFt!.Value)).ToList();
                         if (xy.Count < 8) continue;
                         var arr = kind == "A";
                         var end = arr ? ArrivalRunway(apt, xy) : DepartureRunway(apt, xy);
