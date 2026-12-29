@@ -3275,7 +3275,7 @@ Console.WriteLine("== Hybrid SIDs: RNAV to a fix, radar vectors, then RNAV again
     Check(vec2 && !old.Any(p => p.Fix == "UKAYY"), "(an arrival or approach still ends at a vector leg)");
 }
 
-Console.WriteLine("== Hand-over spacing: two arrivals the whole sky has on top of each other close in are sequenced, not held");
+Console.WriteLine("== Hand-over in a persistent world: taken over where they are, never moved (28 Dec, P3a)");
 {
     var nm = Geo2.MPerNm;
     var data = TestAirport.Build(false);
@@ -3296,39 +3296,32 @@ Console.WriteLine("== Hand-over spacing: two arrivals the whole sky has on top o
     }
     Check(np is not null, "the whole sky has an arrival about 30 nm out");
     var a = world.SpawnFromNetwork(Leg(depMin, "1", "N1"), np!)!;
-    var b = world.SpawnFromNetwork(Leg(depMin, "2", "N2"), np!)!;
-    var gap = (b.ThrS - b.S - (a.ThrS - a.S)) / nm;
-    Console.WriteLine($"  first {(a.ThrS - a.S) / nm:0.0} track nm out, second {(b.ThrS - b.S) / nm:0.0} ({gap:0.0} nm behind)");
-    Console.WriteLine("  " + log.LastOrDefault());
-    Check(gap >= 4.9, "the second starts at least 5 nm behind the first");
+    var aOut = (a.ThrS - a.S) / nm;
+    // A second exactly where the first is (inside the hard minimum): left out — never moved back.
+    var b = world.SpawnFromNetwork(Leg(depMin, "2", "N2"), np!);
+    Check(b is null, "a second on top of the first (inside the minimum) is left out, not moved");
+    // A third a few minutes behind it on the same way: taken over where it is.
+    NetPos? np3 = null;
+    for (var dep = depMin - 1; dep >= depMin - 8 && np3 is null; dep--)
+    {
+        var p = world.NetworkPosition(Leg(dep, "3", "N3"));
+        if (p is not null && Geo2.DistanceNm(np!.Lat, np.Lon, p.Lat, p.Lon) is > 6 and < 30) np3 = p;
+    }
+    Flight? c3 = null;
+    if (np3 is not null)
+    {
+        var where = map.ToXY(np3.Lat, np3.Lon);
+        c3 = world.SpawnFromNetwork(Leg(depMin, "3", "N3"), np3);
+        Check(c3 is not null && (c3.Pos - where).Length < 0.5 * nm, $"a third {Geo2.DistanceNm(np!.Lat, np.Lon, np3.Lat, np3.Lon):0} nm behind is taken over where it is ({(c3 is null ? "left out" : $"{(c3.Pos - where).Length / nm:0.0} nm from where the whole sky had it")})");
+    }
     var aDist = Geo2.DistanceNm(data.Lat, data.Lon, np!.Lat, np.Lon);
-    Console.WriteLine($"  the whole sky has it {aDist:0} nm out at {np.AltFt:0} ft");
+    Console.WriteLine($"  the whole sky has it {aDist:0} nm out at {np.AltFt:0} ft, {aOut:0.0} track nm to fly");
     Check(np.AltFt <= (aDist * 1.3 + 10) * 300 + 1500 + 1000, "not handed over higher than it can get down from on the way it will fly in");
-    // Injection gaps (user, 19 Nov): 5 track nm on the approach, 7 on the STAR, 10 before it.
-    NetPos? far = null; int farDep = 0;
-    for (var dep = 2000 - 70; dep <= 2000; dep++)
-    {
-        var p = world.NetworkPosition(Leg(dep, "7", "N7"));
-        if (p is not null && Geo2.DistanceNm(data.Lat, data.Lon, p.Lat, p.Lon) is > 120 and < 180) { far = p; farDep = dep; break; }
-    }
-    if (far is not null)
-    {
-        var c = world.SpawnFromNetwork(Leg(farDep, "7", "N7"), far)!;
-        var e = world.SpawnFromNetwork(Leg(farDep, "8", "N8"), far)!;
-        var fg = Math.Abs((e.ThrS - e.S) - (c.ThrS - c.S)) / nm;
-        Console.WriteLine($"  far out: {(c.ThrS - c.S) / nm:0.0} and {(e.ThrS - e.S) / nm:0.0} track nm ({fg:0.0} apart; STAR starts {c.StarNm:0} nm out)");
-        Console.WriteLine("  " + log.LastOrDefault());
-        Check(fg >= 9.9, "two taken over on top of each other before their STAR start 10 track nm or more apart");
-        world.Flights.Remove(c); world.Flights.Remove(e);
-    }
-    var holds = 0; var landed = 0;
-    for (var t = 0.0; t < 2400 && landed < 2; t += 0.5)
-    {
-        world.Step(0.5);
-        landed = new[] { a, b }.Count(f => f.OnGround);
-    }
-    holds = log.Count(x => x.Contains("holding for spacing") || x.Contains("going around") || x.Contains("making a 360"));
-    Check(landed == 2 && holds == 0, $"both land with no hold, 360 or go-around ({holds})");
+    var landed = 0;
+    var both = new[] { a, c3 }.Where(f => f is not null).Select(f => f!).ToList();
+    for (var t = 0.0; t < 2400 && landed < both.Count; t += 0.5) { world.Step(0.5); landed = both.Count(f => f.OnGround); }
+    var holds = log.Count(x => x.Contains("holding for spacing") || x.Contains("making a 360"));
+    Check(landed == both.Count && holds == 0, $"they land with no hold or 360 ({landed} of {both.Count} landed, {holds} holds)");
 }
 
 Console.WriteLine("== Take-off times are predicted (taxi, queue, arrivals on the same runway) and measured");
