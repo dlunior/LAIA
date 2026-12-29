@@ -13660,6 +13660,70 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>
+    /// A LAIA aircraft within 3 nm and 1,000 ft of the pilot that isn't a loss under the FAA's runway rules (each the user
+    /// agreed and the real data shows: the last mile to the pilot's own runway, parallel runways near the field, side by side
+    /// on parallel finals, departures and arrivals on parallels, crossing runways, departing side by side). One definition —
+    /// the live watch and the flight tests both use it (29 Dec: the flight tests had their own, shorter list and counted
+    /// parallel-runway pairs at 140–700 ft above the field as losses).
+    /// </summary>
+    internal bool LegalBesideUser(Flight o, V2 up0)
+    {
+                if (o.Rwy is { } orw && orw.Runway == UserArr?.Rwy?.Runway && (o.ThrS - o.S) / Geo2.MPerNm < 1) return true;
+                // Parallel-runway operations (user, 13 Dec, KSEA: taking off from 16L while UAL1062 landed 16R, 2.3 nm and
+                // 110 ft apart — normal and legal, each over its own runway): the same rule as for LAIA's own aircraft —
+                // within about 3 nm of the field and below 1,500 ft above it, an aircraft using a parallel runway (its
+                // centreline 300 m or more to the side of the user) isn't counted.
+                if (o.Rwy is { } prw && o.Pos.Length < 3.5 * Geo2.MPerNm && up0.Length < 3.5 * Geo2.MPerNm
+                    && o.AltFt - Apt.ElevationFt < 1500 && UserAltFt - Apt.ElevationFt < 1500
+                    && Math.Abs(Geo2.Diff(prw.Heading, UserTrack)) is < 25 or > 155 && Math.Abs(prw.Offset(up0)) > 300) return true;
+                // Side by side on their own finals (user, 14 Dec, TIST–KATL: DAL3195 on 26R, DAL2026 and SWA4717 on 27L broken
+                // off 9–5 nm out beside him on 28; of ~1,900 pairs of real ATL arrivals lined up side by side, a third came
+                // within 3 nm, almost all under 1,000 ft apart, up to 21 nm out): not a loss when both are lined up on their
+                // own finals to parallel runways 2,500 ft or more apart — or closer where real arrivals are seen side by
+                // side there (an approved procedure, e.g. SFO's paired approaches; LAIA can't read waivers).
+                if (o.Kind == "arrival" && o.Rwy is { } pr2 && LinedUp(o) && UserLinedUpOn() is { } ur2 && ur2.Runway != pr2.Runway
+                    && Math.Abs(Geo2.Diff(ur2.Heading, pr2.Heading)) < 10 && ParallelFinalsAllowed(ur2, pr2)) return true;
+                if (JoiningBesideUser(o)) return true;
+                // A departure off a close parallel while the user lands (or the user departing while an arrival lands on the
+                // parallel): where real traffic does exactly that, and the departure's way turns away from the other
+                // runway, it isn't a loss.
+                {
+                    var userLand = UserArr?.Rwy ?? UserLinedUpOn();
+                    var userDep = UserDepartedFrom(up0);
+                    if (o.Kind == "departure" && o.Rwy is { } dr1 && userLand is { } ul && ul.Runway != dr1.Runway && Math.Abs(Geo2.Diff(ul.Heading, dr1.Heading)) < 10
+                        && o.Pos.Length < 4 * Geo2.MPerNm && up0.Length < 4 * Geo2.MPerNm && DepArrTogether(dr1, ul) && TurnsAwayFrom(o, ul)) return true;
+                    if (o.Kind == "arrival" && o.Rwy is { } ar1 && userDep is { } ud && ud.Runway != ar1.Runway && Math.Abs(Geo2.Diff(ud.Heading, ar1.Heading)) < 10
+                        && o.Pos.Length < 4 * Geo2.MPerNm && up0.Length < 4 * Geo2.MPerNm && DepArrTogether(ud, ar1)
+                        && Math.Abs(ar1.Offset(up0 + V2.FromBearing(UserTrack, 2 * Geo2.MPerNm))) >= Math.Abs(ar1.Offset(up0)) - 50) return true;
+                }
+                // Crossing runways (user, 24 Dec, KLGA: RPA4433 lifted off 13 with the user at 646 ft, 2.3 nm out on 22 —
+                // "SEPARATION (you)"; real LGA does exactly this, half of its 13 departures lifting off with the 22 arrival
+                // within 2 nm): a departure off a runway crossing the user's landing runway (or the user departing across an
+                // arrival's), near the field, where real traffic is seen doing it that close (10 times or more), isn't a loss.
+                {
+                    var userLand2 = UserArr?.Rwy ?? UserLinedUpOn();
+                    var userDep2 = UserDepartedFrom(up0);
+                    if (o.Kind == "departure" && o.Rwy is { } cd && userLand2 is { } cl && Crossing(cd, cl) is not null && o.Pos.Length < 4 * Geo2.MPerNm
+                        && CrossPairsSeen(cd, cl, (up0 - cl.Threshold).Length / Geo2.MPerNm + 0.5) >= 10) return true;
+                    if (o.Kind == "arrival" && o.Rwy is { } ca && userDep2 is { } cu && Crossing(cu, ca) is not null && up0.Length < 4 * Geo2.MPerNm
+                        && CrossPairsSeen(cu, ca, (o.Pos - ca.Threshold).Length / Geo2.MPerNm + 0.5) >= 10) return true;
+                }
+                // Departing side by side (KK1, user, 14 Dec, KATL: DAL1348 off 27R and the user off 26L 2.8 nm apart; of real
+                // 26L/27R departures, 324 pairs came within 3 nm and 1,000 ft, half within 1.2 nm of the field): each off its
+                // own runway, parallel and 2,500 ft or more apart, within about 5 nm of the field and not converging — as
+                // LAIA's own departures already are (6 nm). Beyond that, or closing in on each other, the normal minimum.
+                if (o.Kind == "departure" && o.Rwy is { } odr && up0.Length < 5 * Geo2.MPerNm && o.Pos.Length < 5 * Geo2.MPerNm
+                    && UserDepartedFrom(up0) is { } udr && udr.Runway != odr.Runway && Math.Abs(Geo2.Diff(udr.Heading, odr.Heading)) < 10
+                    && Math.Abs(udr.Offset(odr.Threshold)) >= 762)
+                {
+                    var now = (o.Pos - up0).Length;
+                    var later = (o.Pos + V2.FromBearing(o.Heading, Math.Max(100, o.Gs) * Kt * 30) - (up0 + V2.FromBearing(UserTrack, Math.Max(100, UserGs) * Kt * 30))).Length;
+                    if (later >= now - 0.15 * Geo2.MPerNm) return true;
+                }
+        return false;
+    }
+
+    /// <summary>
     /// Watches separation in the air between departures and everything else (3 nm / 1,000 ft, the terminal radar
     /// minimum), logging each loss once — to show whether the rules above work. Arrivals following each other to the
     /// same or parallel runways are the arrival manager's (and parallel approaches are legal), so not counted here.
@@ -13676,58 +13740,7 @@ public sealed partial class TrafficWorld
                 // 5 nm en route (above 18,000 ft or more than 40 nm from the field), 3 nm in the terminal area.
                 var latNm = UserAltFt > 18000 || o.AltFt > 18000 || up0.Length > 40 * Geo2.MPerNm ? 5 : 3;
                 if ((o.Pos - up0).Length >= latNm * Geo2.MPerNm || Math.Abs(o.AltFt - UserAltFt) >= 1000) continue;
-                if (o.Rwy is { } orw && orw.Runway == UserArr?.Rwy?.Runway && (o.ThrS - o.S) / Geo2.MPerNm < 1) continue;
-                // Parallel-runway operations (user, 13 Dec, KSEA: taking off from 16L while UAL1062 landed 16R, 2.3 nm and
-                // 110 ft apart — normal and legal, each over its own runway): the same rule as for LAIA's own aircraft —
-                // within about 3 nm of the field and below 1,500 ft above it, an aircraft using a parallel runway (its
-                // centreline 300 m or more to the side of the user) isn't counted.
-                if (o.Rwy is { } prw && o.Pos.Length < 3.5 * Geo2.MPerNm && up0.Length < 3.5 * Geo2.MPerNm
-                    && o.AltFt - Apt.ElevationFt < 1500 && UserAltFt - Apt.ElevationFt < 1500
-                    && Math.Abs(Geo2.Diff(prw.Heading, UserTrack)) is < 25 or > 155 && Math.Abs(prw.Offset(up0)) > 300) continue;
-                // Side by side on their own finals (user, 14 Dec, TIST–KATL: DAL3195 on 26R, DAL2026 and SWA4717 on 27L broken
-                // off 9–5 nm out beside him on 28; of ~1,900 pairs of real ATL arrivals lined up side by side, a third came
-                // within 3 nm, almost all under 1,000 ft apart, up to 21 nm out): not a loss when both are lined up on their
-                // own finals to parallel runways 2,500 ft or more apart — or closer where real arrivals are seen side by
-                // side there (an approved procedure, e.g. SFO's paired approaches; LAIA can't read waivers).
-                if (o.Kind == "arrival" && o.Rwy is { } pr2 && LinedUp(o) && UserLinedUpOn() is { } ur2 && ur2.Runway != pr2.Runway
-                    && Math.Abs(Geo2.Diff(ur2.Heading, pr2.Heading)) < 10 && ParallelFinalsAllowed(ur2, pr2)) continue;
-                if (JoiningBesideUser(o)) continue;
-                // A departure off a close parallel while the user lands (or the user departing while an arrival lands on the
-                // parallel): where real traffic does exactly that, and the departure's way turns away from the other
-                // runway, it isn't a loss.
-                {
-                    var userLand = UserArr?.Rwy ?? UserLinedUpOn();
-                    var userDep = UserDepartedFrom(up0);
-                    if (o.Kind == "departure" && o.Rwy is { } dr1 && userLand is { } ul && ul.Runway != dr1.Runway && Math.Abs(Geo2.Diff(ul.Heading, dr1.Heading)) < 10
-                        && o.Pos.Length < 4 * Geo2.MPerNm && up0.Length < 4 * Geo2.MPerNm && DepArrTogether(dr1, ul) && TurnsAwayFrom(o, ul)) continue;
-                    if (o.Kind == "arrival" && o.Rwy is { } ar1 && userDep is { } ud && ud.Runway != ar1.Runway && Math.Abs(Geo2.Diff(ud.Heading, ar1.Heading)) < 10
-                        && o.Pos.Length < 4 * Geo2.MPerNm && up0.Length < 4 * Geo2.MPerNm && DepArrTogether(ud, ar1)
-                        && Math.Abs(ar1.Offset(up0 + V2.FromBearing(UserTrack, 2 * Geo2.MPerNm))) >= Math.Abs(ar1.Offset(up0)) - 50) continue;
-                }
-                // Crossing runways (user, 24 Dec, KLGA: RPA4433 lifted off 13 with the user at 646 ft, 2.3 nm out on 22 —
-                // "SEPARATION (you)"; real LGA does exactly this, half of its 13 departures lifting off with the 22 arrival
-                // within 2 nm): a departure off a runway crossing the user's landing runway (or the user departing across an
-                // arrival's), near the field, where real traffic is seen doing it that close (10 times or more), isn't a loss.
-                {
-                    var userLand2 = UserArr?.Rwy ?? UserLinedUpOn();
-                    var userDep2 = UserDepartedFrom(up0);
-                    if (o.Kind == "departure" && o.Rwy is { } cd && userLand2 is { } cl && Crossing(cd, cl) is not null && o.Pos.Length < 4 * Geo2.MPerNm
-                        && CrossPairsSeen(cd, cl, (up0 - cl.Threshold).Length / Geo2.MPerNm + 0.5) >= 10) continue;
-                    if (o.Kind == "arrival" && o.Rwy is { } ca && userDep2 is { } cu && Crossing(cu, ca) is not null && up0.Length < 4 * Geo2.MPerNm
-                        && CrossPairsSeen(cu, ca, (o.Pos - ca.Threshold).Length / Geo2.MPerNm + 0.5) >= 10) continue;
-                }
-                // Departing side by side (KK1, user, 14 Dec, KATL: DAL1348 off 27R and the user off 26L 2.8 nm apart; of real
-                // 26L/27R departures, 324 pairs came within 3 nm and 1,000 ft, half within 1.2 nm of the field): each off its
-                // own runway, parallel and 2,500 ft or more apart, within about 5 nm of the field and not converging — as
-                // LAIA's own departures already are (6 nm). Beyond that, or closing in on each other, the normal minimum.
-                if (o.Kind == "departure" && o.Rwy is { } odr && up0.Length < 5 * Geo2.MPerNm && o.Pos.Length < 5 * Geo2.MPerNm
-                    && UserDepartedFrom(up0) is { } udr && udr.Runway != odr.Runway && Math.Abs(Geo2.Diff(udr.Heading, odr.Heading)) < 10
-                    && Math.Abs(udr.Offset(odr.Threshold)) >= 762)
-                {
-                    var now = (o.Pos - up0).Length;
-                    var later = (o.Pos + V2.FromBearing(o.Heading, Math.Max(100, o.Gs) * Kt * 30) - (up0 + V2.FromBearing(UserTrack, Math.Max(100, UserGs) * Kt * 30))).Length;
-                    if (later >= now - 0.15 * Geo2.MPerNm) continue;
-                }
+                if (LegalBesideUser(o, up0)) continue;
                 ActOnUserLoss(o, up0);
                 var key = (o.Callsign, "you");
                 if (_losSeen.TryGetValue(key, out var at0) && Time - at0 < 120) continue;
