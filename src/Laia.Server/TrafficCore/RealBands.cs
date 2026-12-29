@@ -159,7 +159,7 @@ public sealed class RealBands
         var dir = useLong ? longDir : nearDir;
         if (!Directory.Exists(dir)) return null;
         var files = Directory.GetFiles(dir, "*.json.gz");
-        var sig = $"b6:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{winds?.Hours ?? 0}";
+        var sig = $"b7:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{winds?.Hours ?? 0}";
         var cache = cacheDir is null ? null : Path.Combine(cacheDir, icao + ".json.gz");
         if (cache is not null && File.Exists(cache))
             try
@@ -182,11 +182,12 @@ public sealed class RealBands
                     foreach (var (kind, _, _, pts) in TrackStore.ReadLong(bytes))
                     {
                         if (kind is not ("A" or "D")) continue;
-                        // Heights as LAIA flies them (29 Dec: the real check had 8–18% of real arrivals "below" their own band at ATL and BOS —
-                        // pressure altitude moves with each day's pressure): the GPS height below 18,000 ft where the aircraft sends it,
-                        // pressure altitude above (flight levels).
+                        // Heights as LAIA flies them (29 Dec: the real check had 8–18% of real arrivals "below" their own band at ATL
+                        // and BOS — pressure altitude moves with each day's pressure; GPS heights, tried next, mix ellipsoid heights
+                        // from some aircraft with pressure altitude from those that send none): below 18,000 ft each pressure altitude
+                        // corrected by that hour's sea-level pressure, flight levels above as they are.
                         var xy = pts.Where(q => q.AltFt is { } a && a > -1000)
-                            .Select(q => (q.T, apt.Map.ToXY(q.Lat, q.Lon), q.AltFt!.Value < 18000 && q.GeomFt is { } g && g > -1000 ? g : q.AltFt!.Value)).ToList();
+                            .Select(q => (q.T, apt.Map.ToXY(q.Lat, q.Lon), winds is null ? q.AltFt!.Value : winds.TrueAlt(q.T, q.AltFt!.Value))).ToList();
                         if (xy.Count < 8) continue;
                         var arr = kind == "A";
                         var end = arr ? ArrivalRunway(apt, xy) : DepartureRunway(apt, xy);
@@ -429,7 +430,7 @@ public sealed class RealBands
     /// <summary>Plain-English lines for the log: each band's size.</summary>
     public IEnumerable<string> Describe()
     {
-        yield return $"{Icao}: real bands from {Days} days of real tracks (a band needs {MinTracks} real tracks; a spot {MinAircraft} different aircraft); {(WindHours > 0 ? $"speeds from real flights with about the same wind ({WindHours:N0} hours of past winds aloft)" : "speeds from all days (no past winds aloft)")}";
+        yield return $"{Icao}: real bands from {Days} days of real tracks (a band needs {MinTracks} real tracks; a spot {MinAircraft} different aircraft); {(WindHours > 0 ? $"speeds from real flights with about the same wind, heights corrected by each hour's pressure ({WindHours:N0} hours of past weather)" : "speeds from all days and pressure altitudes uncorrected (no past winds aloft)")}";
         foreach (var (k, n) in Tracks.OrderBy(x => x.Key))
             yield return Bands.TryGetValue(k, out var b)
                 ? $"  {k.Replace(" A", " arrivals").Replace(" D", " departures")}: {n:N0} real tracks, {b.Spots.Count:N0} spots in the band{(Calibration.TryGetValue(k, out var cal) ? $"; real check — {cal}" : "")}"

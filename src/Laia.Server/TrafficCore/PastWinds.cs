@@ -34,6 +34,19 @@ public sealed class PastWinds
         return (U(i) + (U(j) - U(i)) * f, V(i) + (V(j) - V(i)) * f);
     }
 
+    /// <summary>The sea-level pressure (hPa) at a time; NaN when not known.</summary>
+    public double Qnh(double unix) =>
+        _hours.TryGetValue((long)Math.Round(unix / 3600), out var w) && w.Length > WindsAloft.PressureLevels.Length * 2 ? w[^1] : double.NaN;
+
+    /// <summary>A pressure altitude (ft, as ADS-B sends it) as the true height that day: below 18,000 ft corrected by that hour's
+    /// sea-level pressure (about 27 ft a hectopascal); flight levels above stay as they are.</summary>
+    public double TrueAlt(double unix, double pressureAltFt)
+    {
+        if (pressureAltFt >= 18000) return pressureAltFt;
+        var q = Qnh(unix);
+        return double.IsNaN(q) ? pressureAltFt : pressureAltFt + (q - 1013.25) * 27.3;
+    }
+
     /// <summary>The wind along a direction (kt, + tailwind) at a time and height; NaN when not known.</summary>
     public double Along(double unix, double altFt, double dirDeg)
     {
@@ -49,7 +62,7 @@ public sealed class PastWinds
     public static PastWinds Load(string icao, double lat, double lon, IEnumerable<string> days, string cacheDir, HttpClient? http)
     {
         var pw = new PastWinds();
-        var file = Path.Combine(cacheDir, icao + ".json");
+        var file = Path.Combine(cacheDir, icao + "-2.json");   // -2: with the sea-level pressure each hour
         var kept = new Dictionary<string, Dictionary<long, double[]>>();
         try { if (File.Exists(file)) kept = JsonSerializer.Deserialize<Dictionary<string, Dictionary<long, double[]>>>(File.ReadAllText(file), Opts) ?? new(); } catch { }
         var want = days.Select(d => d.Replace('.', '-')).Where(d => d.Length == 10).Distinct().OrderBy(d => d, StringComparer.Ordinal).ToList();
@@ -60,17 +73,19 @@ public sealed class PastWinds
             {
                 var inv = System.Globalization.CultureInfo.InvariantCulture;
                 var url = $"https://historical-forecast-api.open-meteo.com/v1/forecast?latitude={lat.ToString("0.###", inv)}&longitude={lon.ToString("0.###", inv)}" +
-                          $"&start_date={missing[0]}&end_date={missing[^1]}&hourly={WindsAloft.OpenMeteoHourly()}&wind_speed_unit=kn&timezone=GMT&timeformat=unixtime";
+                          $"&start_date={missing[0]}&end_date={missing[^1]}&hourly={WindsAloft.OpenMeteoHourly()},pressure_msl&wind_speed_unit=kn&timezone=GMT&timeformat=unixtime";
                 using var doc = JsonDocument.Parse(http.GetStringAsync(url).GetAwaiter().GetResult());
                 var hr = doc.RootElement.GetProperty("hourly");
                 var t = hr.GetProperty("time").EnumerateArray().Select(x => x.GetDouble()).ToList();
                 var lv = WindsAloft.PressureLevels;
                 var cols = lv.Select(p => (sp: Arr(hr, $"wind_speed_{p.hPa}hPa"), dir: Arr(hr, $"wind_direction_{p.hPa}hPa"))).ToList();
+                var qnh = Arr(hr, "pressure_msl");
                 for (var i = 0; i < t.Count; i++)
                 {
                     var d = DateTimeOffset.FromUnixTimeSeconds((long)t[i]).UtcDateTime.ToString("yyyy-MM-dd");
                     if (!missing.Contains(d)) continue;
-                    var w = new double[lv.Length * 2];
+                    var w = new double[lv.Length * 2 + 1];
+                    w[^1] = i < qnh.Count ? qnh[i] : double.NaN;
                     for (var k = 0; k < lv.Length; k++)
                     {
                         var sp = i < cols[k].sp.Count ? cols[k].sp[i] : double.NaN; var dir = i < cols[k].dir.Count ? cols[k].dir[i] : double.NaN;
