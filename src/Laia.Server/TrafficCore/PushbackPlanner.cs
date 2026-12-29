@@ -20,8 +20,12 @@ public sealed class PushPlan
     public string Describe() => $"{Kind}, back {TurnStart:0} m, turn r {Radius:0} m{(Pull is null ? "" : ", then pulled forward")}, ends facing {EndHeading:000}°" +
                                 (Problems.Count > 0 ? " — " + string.Join(", ", Problems) : "") + (Note is null ? "" : $" ({Note})");
     public const string LongWay = "faces the long way round to the runway";
-    /// <summary>0 clean, 1 only facing the long way round, 2 a hard problem.</summary>
-    public int Rank => Problems.Any(x => x != LongWay) ? 2 : Problems.Count > 0 ? 1 : 0;
+    public const string DeadEnd = "faces a dead end";
+    /// <summary>0 clean, 1 only facing the long way round, 2 a hard problem, 3 facing a dead end — the worst (flight tests,
+    /// 28 Dec: 7 of 8 busy-airport flights had aircraft turning 66–180° on the spot just after starting to taxi, every one
+    /// pushed "ends facing … — faces a dead end" and then spun round to go; ending across a road or the long way round is
+    /// better than a turn on the spot).</summary>
+    public int Rank => Problems.Contains(DeadEnd) ? 3 : Problems.Any(x => x != LongWay) ? 2 : Problems.Count > 0 ? 1 : 0;
 }
 
 /// <summary>
@@ -119,7 +123,7 @@ public sealed class PushbackPlanner(AirportModel apt)
             best.Note = "facing the right way: " + string.Join(", ", right.Problems.Distinct());
         var fallback = Fallback(spot, perf, roadDist, wingDist, rcomf, targetNode);
         CheckPavement(fallback, perf, paved);
-        if (best is null || (best.Rank == 2 && fallback.Problems.Count < best.Problems.Count)) return fallback;
+        if (best is null || (best.Rank >= 2 && (fallback.Rank < best.Rank || fallback.Rank == best.Rank && fallback.Problems.Count < best.Problems.Count))) return fallback;
         return best;
     }
 
@@ -348,7 +352,7 @@ public sealed class PushbackPlanner(AirportModel apt)
         if (targetNode < 0) return;
         var h = V2.FromBearing(p.EndHeading);
         var ahead = Distance(p.End, h, targetNode);
-        if (ahead is null) { p.Problems.Add("faces a dead end"); return; }
+        if (ahead is null) { p.Problems.Add(PushPlan.DeadEnd); return; }
         var other = Distance(p.End, h * -1, targetNode);
         if (other is not null && ahead.Value > other.Value + 60) p.Problems.Add(PushPlan.LongWay); // facing the long way round
     }
