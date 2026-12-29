@@ -2037,7 +2037,12 @@ public sealed partial class TrafficWorld
         }
         // The rest of the filed route (FAA preferred route string, airways and fixes from the FAA's NASR data),
         // between the other airport and the STAR (or after the SID); the great circle when there's none.
-        var enroute = EnrouteFor(l, arr, type, plan?.star, proc);
+        // The real route flown between the two airports first (the LAIA Collector's pair route — the same order the whole
+        // sky flies: user, 29 Dec, YVR–MSP: "sim traffic entering BAINY weirdly … they fly direct until they are drawn" —
+        // SCX294 and SCX396 came at BAINY4 on the great circle, no FAA preferred route from the west, and were re-planned at
+        // 39 nm when found outside where real arrivals fly), then the FAA preferred route, then the great circle.
+        var real = RealPairEnroute(l, arr, proc);
+        var enroute = real ?? EnrouteFor(l, arr, type, plan?.star, proc);
         var pts = new List<(double lat, double lon)>();
         if (arr)
         {
@@ -2109,6 +2114,40 @@ public sealed partial class TrafficWorld
         if (len > 1.5 * l.DistNm + 50) return none;
         FiledRoutesFlown++;
         return pts;
+    }
+
+    /// <summary>Whole-sky routes near this airport on the real route between the two airports (for the log).</summary>
+    public int RealRoutesFlown { get; private set; }
+
+    /// <summary>
+    /// The real route between the two airports (PairRoutes: the most typical real path of the newest days' flights), the part
+    /// between the other airport and where the procedure part takes over: for an arrival, up to the point of the real route
+    /// nearest its STAR's first point (joined there, as real flights are); for a departure, from the point nearest the end of
+    /// its SID. Null when there's no real route or it doesn't come within 25 nm of the procedure.
+    /// </summary>
+    private List<(double lat, double lon)>? RealPairEnroute(NetLeg l, bool arr, List<V2> proc)
+    {
+        try
+        {
+            var rt = arr ? PairRoutes.Get(l.Dep, Apt.Icao) : PairRoutes.Get(Apt.Icao, l.Arr);
+            if (rt is null || rt.Lat.Length < 3) return null;
+            var pts = new List<(double lat, double lon)>();
+            for (var i = 0; i < rt.Lat.Length; i++) pts.Add((rt.Lat[i], rt.Lon[i]));
+            if (proc.Count > 0)
+            {
+                var join = Apt.Map.ToLatLon(arr ? proc[0] : proc[^1]);
+                var bi = -1; var bd = double.MaxValue;
+                for (var i = 0; i < pts.Count; i++) { var d = Geo2.DistanceNm(pts[i].lat, pts[i].lon, join.lat, join.lon); if (d < bd) { bd = d; bi = i; } }
+                if (bi < 0 || bd > 25) return null;
+                pts = arr ? pts.Take(bi).ToList() : pts.Skip(bi + 1).ToList();
+            }
+            var o = arr ? (l.DepLat, l.DepLon) : (l.ArrLat, l.ArrLon);
+            pts = pts.Where(p => Geo2.DistanceNm(p.lat, p.lon, Apt.Data.Lat, Apt.Data.Lon) > 15 && Geo2.DistanceNm(p.lat, p.lon, o.Item1, o.Item2) > 15).ToList();
+            if (pts.Count == 0) return null;
+            RealRoutesFlown++;
+            return pts;
+        }
+        catch { return null; }
     }
 
     /// <summary>The arrival plan (runway, STAR) a whole-sky flight's route was made with, so the hand-over keeps it.</summary>
@@ -2299,7 +2338,7 @@ public sealed partial class TrafficWorld
             }
         }
         if (f is null && _takeWhy.Length == 0) _takeWhy = "its way in couldn't be built";
-        if (f is not null) Log($"{f.Callsign}: taken over from the whole sky {Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon):0} nm out at {np.AltFt:0} ft ({np.Phase}), {f.Route} for runway {f.Rwy?.Ident}");
+        if (f is not null) Log($"{f.Callsign}: taken over from the whole sky {Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon):0} nm out at {np.AltFt:0} ft ({np.Phase}), from {l.Dep} ({(PairRoutes.Get(l.Dep, Apt.Icao) is not null ? "on the real route between the two airports" : "no real route between the two airports — the FAA preferred route if there is one, else the great circle")}), {f.Route} for runway {f.Rwy?.Ident}");
         if (f is not null) RoomToDescend(f);
         return f;
     }
