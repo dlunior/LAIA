@@ -920,7 +920,12 @@ public sealed partial class TrafficWorld
         var dThr = me.Rwy is { } mr ? (u - mr.Threshold).Length / Geo2.MPerNm : double.PositiveInfinity;
         if (dThr <= 40 && UserAltFt <= Apt.ElevationFt + 8050) _userInSeq = true;
         var onArrival = _userInSeq;
-        if (!onArrival)
+        // The aircraft ahead of the pilot in the landing order already short of the gap at the runway (the shared picture,
+        // 28 Dec, ATL–LAX: at 17:15, 200 nm out, LAIA knew he'd be 89 s behind SWA1399 against 155 needed and said nothing
+        // until 40 nm): the speed is worked out and given from then — naming the one he really follows, as asked on 2 Dec.
+        var shortNow = ahead is not null && !double.IsNaN(ahead.EtaSec) && !double.IsNaN(me.EtaSec) && ahead.Rwy?.Runway == me.Rwy?.Runway
+            && Math.Max(ThresholdGapNeeded(ahead, me, forDepartures: false), UserSideGapSec) - (me.EtaSec - ahead.EtaSec) > 20;
+        if (!onArrival && !shortNow)
         {
             // Spacing before the arrival (user, 2 Dec: "Spacing should also be considered for the aircraft in front of me
             // or at a merge, my sequence for the arrival shouldnt be considered that far out" — the notice had said "106 nm

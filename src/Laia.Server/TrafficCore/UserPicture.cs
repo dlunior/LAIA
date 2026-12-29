@@ -157,6 +157,8 @@ public sealed partial class TrafficWorld
             list.Add(new Neighbour(o, rel, (o.Pos - u).Length / nm, o.AltFt - UserAltFt, c.joins ? c.minNm : c.straightMinNm, 0, true));
         }
         UserNeighbours = list;
+        if (list.Count > 0 && Logged("picture"))
+            Log($"{UserCallsign} (you): traffic picture — " + string.Join("; ", list.OrderBy(x => x.ApartNm).Take(6).Select(x => $"{x.F.Callsign} {RelWords(x.Rel)} you, {x.ApartNm:0.0} nm now, {(x.MinNm > 900 ? "—" : x.MinNm.ToString("0.0"))} nm at the closest")));
         // The aircraft the pilot follows to the same runway inside the landing sequence is the sequence's.
         var seqAhead = _userInSeq ? Flights.FirstOrDefault(x => !x.Done && x.Callsign == Sequence?.AheadCallsign) : null;
         string? advice = null; string? adviceKey = null; string? adviceFor = null;
@@ -207,6 +209,22 @@ public sealed partial class TrafficWorld
                 }
             }
         }
+        // The one ahead in the landing order, short of the gap at the runway already: moved up when it has room in front of it
+        // (its speed beats a slow-down for traffic it has room behind); the pilot's speed for the rest is the sequence's notice.
+        if (Sequence?.AheadCallsign is { } acs && Flights.FirstOrDefault(x => !x.Done && x.Callsign == acs) is { OnGround: false, Path: not null } la
+            && la.Rwy?.Runway == UserArr.Rwy?.Runway && !la.InSeq && !double.IsNaN(la.EtaSec) && !double.IsNaN(UserArr.EtaSec))
+        {
+            var need = Math.Max(ThresholdGapNeeded(la, UserArr, forDepartures: false), UserSideGapSec);
+            var shortSec = need - (UserArr.EtaSec - la.EtaSec);
+            var max = la.AltFt < 11500 ? 250.0 : IasCap(la, max: true);
+            var faster = Math.Min(la.Ias + 30, max);
+            if (shortSec > 20 && faster > la.Ias + 5 && RoomAhead(la, faster / Math.Max(1, la.Ias)))
+            {
+                la.UserBoostKt = faster; la.UserBoostUntil = Time + 30;
+                if (Logged(la.Callsign + ">boostrwy"))
+                    Log($"{la.Callsign}: increase speed to {faster:0} knots — ahead of {UserCallsign} (you) for {la.Rwy?.Ident}, {UserArr.EtaSec - la.EtaSec:0} s ahead at the runway, {need:0} wanted; room in front of it");
+            }
+        }
         // One speed at a time, steady: a new one replaces the one given only when it's a different speed held 30 s.
         if (advice is null) { _spaceAdvice = null; _spacePendKey = null; }
         else if (_spaceAdvice is not { } sa || sa.cs != adviceFor) { _spaceAdvice = (adviceFor!, adviceKey!, advice, Time); _spacePendKey = null; }
@@ -224,7 +242,7 @@ public sealed partial class TrafficWorld
 
     private bool Logged(string key)
     {
-        if (_pictureLogged.TryGetValue(key, out var at) && Time - at < 120) return false;
+        if (_pictureLogged.TryGetValue(key, out var at) && Time - at < (key == "picture" ? 60 : 120)) return false;
         _pictureLogged[key] = Time;
         return true;
     }

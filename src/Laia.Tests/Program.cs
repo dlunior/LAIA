@@ -225,12 +225,14 @@ Console.WriteLine("== The shared picture: closing on traffic ahead is acted on e
     {
         var r = FlightReplay.Run(new AirportModel(TestAirport.Build(false)), null, c, "test");
         Console.WriteLine("    " + r.Line());
-        var acted = r.Log.FirstOrDefault(l => l.Contains("TST200: increase speed") || l.Contains("(you): closing on TST200"));
-        var told = r.NoticesShown.FirstOrDefault(l => l.Contains("Traffic ahead: TST200"));
+        // Acted on before 40 nm (the landing sequence's start): sped up, or a speed for the pilot naming TST200.
+        double Sec(string l) => double.TryParse(l.Trim().Split(' ')[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : 1e9;
+        var early = (60 - 40) / 280.0 * 3600;   // seconds until the pilot is 40 nm out
+        var acted = r.Log.FirstOrDefault(l => Sec(l) < early && (l.Contains("TST200: increase speed") || l.Contains("(you): closing on TST200")));
+        var told = r.NoticesShown.FirstOrDefault(l => Sec(l) < early && l.Contains("TST200") && (l.Contains("reduce", StringComparison.OrdinalIgnoreCase) || l.Contains("Mach")));
         Console.WriteLine("    acted: " + (acted ?? "—")); Console.WriteLine("    told: " + (told ?? "—"));
         if (acted is null) { foreach (var l in r.Log.Where(l => l.Contains("(you)") || l.Contains("TST200") || l.Contains("picture")).Take(25)) Console.WriteLine("      | " + l); foreach (var l in r.NoticesShown.Take(10)) Console.WriteLine("      notice | " + l); }
-        Check(acted is not null, "LAIA acts on the closure: speeds the traffic ahead up or works out a speed for the pilot");
-        Check(told is not null || r.Log.Any(l => l.Contains("TST200: increase speed")), "and the pilot is told when the traffic ahead can't simply be sped up");
+        Check(acted is not null || told is not null, "before 40 nm LAIA acts on the closure: speeds the traffic ahead up or gives the pilot a speed naming it");
         Check(!r.Failures.Any(f => f.Check == "notice flipping"), "no notice flips back and forth");
     }
 }
