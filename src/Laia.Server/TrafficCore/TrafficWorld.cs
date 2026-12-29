@@ -4331,8 +4331,13 @@ public sealed partial class TrafficWorld
             // 60–160° within 15 m — the route turned back at a point 15–50 m ahead, no room for that turn at walking pace).
             if (e.B != hold && V2.Dot((Apt.Nodes[e.B] - Apt.Nodes[from]).Unit, nose) < ((Apt.Nodes[from] - end).Length < 60 ? 0.0 : -0.5)) behind.Add(e.B);
         if (from == hold) return (Apt.Nodes[from] - end).Length;
-        var route = Apt.Route(from, hold, ActiveRunways(), behind, TaxiCost(f));
+        var cost = TaxiCost(f);
+        var route = Apt.Route(from, hold, ActiveRunways(), behind, cost);
         if (route is null) return null;
+        // The same check the taxi-out makes: a route that doubles back just ahead of the push's end is no way on (KATL
+        // DAL2624: pushed facing north, then turned 146° within 15 m to go south).
+        route = NoEarlyHairpin(route, end, nose, from, hold, behind, cost, out var hp);
+        if (route is null || hp) return null;
         var len = (Apt.Nodes[from] - end).Length;
         for (var i = 1; i < route.Count; i++) len += (Apt.Nodes[route[i]] - Apt.Nodes[route[i - 1]]).Length;
         return len;
@@ -4357,6 +4362,34 @@ public sealed partial class TrafficWorld
         return from >= 0 ? from : given >= 0 ? given : Apt.NearestNode(at);
     }
 
+    /// <summary>The route with no turn sharper than 100° in its first 80 m as flown from where the aircraft stands: such a
+    /// point is left out and the route found again, up to 3 times. hairpin: one is still there (no other way).</summary>
+    private List<int>? NoEarlyHairpin(List<int>? route, V2 start, V2 nose, int from, int hold, HashSet<int> behind, Func<int, int, double, double> opp, out bool hairpin)
+    {
+        hairpin = false;
+        for (var tries = 0; route is not null && tries < 4; tries++)
+        {
+            var trimmed = route.SkipWhile(nd => V2.Dot(Apt.Nodes[nd] - start, nose) < 5).ToList();
+            var p0 = new List<V2> { start }; p0.AddRange(trimmed.Select(nd => Apt.Nodes[nd]));
+            var bad = -1; double run = 0;
+            for (var k = 1; k + 1 < p0.Count && run < 80; k++)
+            {
+                run += (p0[k] - p0[k - 1]).Length;
+                var a = p0[k] - p0[k - 1]; var b = p0[k + 1] - p0[k];
+                if (a.Length < 1 || b.Length < 1) continue;
+                if (Math.Abs(Geo2.Diff(a.Bearing, b.Bearing)) > 100 && trimmed[k] != hold) { bad = trimmed[k]; break; }
+            }
+            if (bad < 0) return route;
+            if (tries == 3) break;
+            behind.Add(bad);
+            var again = Apt.Route(from, hold, ActiveRunways(), behind, opp);
+            if (again is null) { behind.Remove(bad); break; }
+            route = again;
+        }
+        hairpin = route is not null;
+        return route;
+    }
+
     private bool StartTaxiOut(Flight f)
     {
         var start = f.Pos;
@@ -4378,26 +4411,8 @@ public sealed partial class TrafficWorld
         var opp = TaxiCost(f);
         var route = Apt.Route(from, f.HoldNode, ActiveRunways(), behind, opp);
         // No hairpin in the first 80 m of the path as flown (29 Dec flight tests, with the new detail: DAL2624 and eleven
-        // others turned 60–160° 10–100 m into their taxi — the path itself doubled back at a point just ahead, after the
-        // first one the checks above look at): that point's next leg is left out and the route found again, up to 3 times.
-        for (var tries = 0; route is not null && tries < 3; tries++)
-        {
-            var trimmed = route.SkipWhile(nd => V2.Dot(Apt.Nodes[nd] - start, nose) < 5).ToList();
-            var p0 = new List<V2> { start }; p0.AddRange(trimmed.Select(nd => Apt.Nodes[nd]));
-            var bad = -1; double run = 0;
-            for (var k = 1; k + 1 < p0.Count && run < 80; k++)
-            {
-                run += (p0[k] - p0[k - 1]).Length;
-                var a = p0[k] - p0[k - 1]; var b = p0[k + 1] - p0[k];
-                if (a.Length < 1 || b.Length < 1) continue;
-                if (Math.Abs(Geo2.Diff(a.Bearing, b.Bearing)) > 100 && trimmed[k] != f.HoldNode) { bad = trimmed[k]; break; }
-            }
-            if (bad < 0) break;
-            behind.Add(bad);
-            var again = Apt.Route(from, f.HoldNode, ActiveRunways(), behind, opp);
-            if (again is null) { behind.Remove(bad); break; }
-            route = again;
-        }
+        // others turned 60–160° 10–100 m into their taxi — the path itself doubled back at a point just ahead).
+        route = NoEarlyHairpin(route, start, nose, from, f.HoldNode, behind, opp, out _);
         if (route is null)
         {
             route = Apt.Route(from, f.HoldNode, ActiveRunways(), null, opp);
