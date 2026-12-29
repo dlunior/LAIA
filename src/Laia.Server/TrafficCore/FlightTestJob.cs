@@ -61,6 +61,7 @@ public sealed class FlightTestJob
             WriteDetail(r);
         }
         lines.Insert(0, $"Flight tests — {Label}: {passed} of {Cases.Count} passed");
+        MineStreams(models.Keys.Concat(Cases.Select(c => Path.GetFileNameWithoutExtension(c).Split('-')[0])).Distinct(StringComparer.OrdinalIgnoreCase));
         try
         {
             Directory.CreateDirectory(OutDir);
@@ -69,6 +70,28 @@ public sealed class FlightTestJob
         }
         catch { }
         return lines;
+    }
+
+    /// <summary>The real arrival streams at the tested airports, from the Learning PC's stored real tracks (next to the logs
+    /// folder), written to streams-ICAO.log for the review (step 1 of the far-out sequencing, 28 Dec).</summary>
+    private void MineStreams(IEnumerable<string> icaos)
+    {
+        try
+        {
+            var root = Path.GetDirectoryName(Path.GetFullPath(OutDir));
+            if (root is null) return;
+            var dataset = Path.Combine(root, "data", "learning", "dataset");
+            if (!Directory.Exists(dataset)) return;
+            foreach (var icao in icaos)
+            {
+                if (!Airports.TryGetValue(icao, out var af) || !File.Exists(af)) continue;
+                var apt = new AirportModel(JsonSerializer.Deserialize<AirportData>(File.ReadAllText(af), WebJson)!);
+                var s = StreamMiner.ForAirport(icao, apt, dataset, Path.Combine(root, "data", "learning", "streams"));
+                if (s is null) continue;
+                File.WriteAllLines(Path.Combine(OutDir, $"streams-{icao}.log"), new[] { $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {Label}" }.Concat(StreamMiner.Describe(s)));
+            }
+        }
+        catch (Exception ex) { try { File.AppendAllText(Path.Combine(OutDir, "streams-errors.log"), $"{DateTime.Now:u} {ex}\n"); } catch { } }
     }
 
     /// <summary>Each case's replay in full for the review: the failures, what the pilot was shown, and the airport's log.</summary>
