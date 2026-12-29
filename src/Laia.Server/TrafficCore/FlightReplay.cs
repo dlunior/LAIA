@@ -62,7 +62,7 @@ public static class FlightReplay
         TrafficWorld? w = null;
         w = new TrafficWorld(apt, new Source(), seed: 11)
         {
-            Automatic = false, GenericTraffic = false, HoldRunways = false,
+            Automatic = false, GenericTraffic = false, HoldRunways = false, WaitForTaxiFlow = true,
             Wind = new Wind(c.WindFrom, c.WindKt), Learned = learned, LearnedRoutes = routes, Tech = tech,
             Atc = atc, AtcAirport = atc is not null && atc.KnowsAirport(apt.Icao) ? apt.Icao : "general", Streams = streams,
             Log = l => { if (res.Log.Count < 60000) res.Log.Add($"{w!.Time,6:0} {l}"); },

@@ -31,6 +31,16 @@ public sealed class FlightTestJob
     /// <summary>Runs every case; returns the summary lines (also written to flight-tests-YYYY-MM-DD.log in OutDir).</summary>
     public List<string> Run(Func<bool>? keepGoing = null, Action<string>? progress = null)
     {
+        // Every replay the same each time it's run (29 Dec: the same build gave KBOS 2 then 9 separation failures): the work
+        // isn't spread by wall-clock time budgets, and the taxi flow is waited for, not picked up whenever it's ready.
+        var spread = TrafficWorld.SpreadWork;
+        TrafficWorld.SpreadWork = false;
+        try { return RunAll(keepGoing, progress); }
+        finally { TrafficWorld.SpreadWork = spread; }
+    }
+
+    private List<string> RunAll(Func<bool>? keepGoing, Action<string>? progress)
+    {
         var lines = new List<string>();
         var atc = AtcModel is { } ap && File.Exists(ap) ? TrafficCore.AtcModel.Load(ap) : null;
         var tech = Techniques is { } tp && File.Exists(tp) ? TechniqueModel.Load(tp) : null;
