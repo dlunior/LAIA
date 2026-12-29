@@ -123,14 +123,19 @@ public sealed partial class TrafficWorld
         double min = double.MaxValue, joinGap = double.NaN, straight = double.MaxValue; bool onNow = false, joins = false; double? lastSign = null;
         var total = _pwCum[^1];
         var steps = UserSteps(uScale);
+        var inside = false;
         for (var i = 0; i <= 60; i++)
         {
             var t = i * 15.0;
             var su = steps[i];
             var b = FlightAhead(f, t, fScale);
-            if (t > 0 && ((total - su) / Geo2.MPerNm < 12 || b.toGoNm < 12)) break;
+            // Inside 12 nm to go the order is the runway's; crossing is still watched, for 5 minutes, until either is down to
+            // 2 nm (KLAX, 29 Dec: UAL1221 turning in for 24R across the pilot's 25L final at 3,000 ft was unseen inside 12 nm).
+            if (t > 0 && ((total - su) / Geo2.MPerNm < 12 || b.toGoNm < 12)) inside = true;
+            if (inside && (t > 300 || (total - su) / Geo2.MPerNm < 2 || b.toGoNm < 2)) break;
             var pu = PointOnUserWay(su);
             straight = Math.Min(straight, (pu - b.p).Length / Geo2.MPerNm);
+            if (inside) continue;
             var (sf, off, dir) = OnUserWay(b.p);
             var on = off < 2 * Geo2.MPerNm && Math.Abs(Geo2.Diff(dir, b.dir)) < 60 && sf > 0 && sf < total;
             if (!on) continue;
@@ -182,9 +187,11 @@ public sealed partial class TrafficWorld
                 var ahead = c.joinGapNm > 0;
                 rel = c.onNow ? (ahead ? Relation.AheadSameWay : Relation.BehindSameWay) : (ahead ? Relation.MergingAhead : Relation.MergingBehind);
             }
-            else if (c.straightMinNm < 5 && Math.Abs(o.AltFt - UserAltFt) < 3000) rel = Relation.Crossing;
+            // Crossing judged on both ways as they'll be flown, not only straight on (29 Dec flight test, KLAX: UAL1221 turning
+            // in for 24R across the pilot's 25L final was first seen at 3.5 nm — straight on, it missed him by more than 5).
+            else if (Math.Min(c.straightMinNm, c.minNm) < 5 && Math.Abs(o.AltFt - UserAltFt) < 3000) rel = Relation.Crossing;
             else continue;
-            list.Add(new Neighbour(o, rel, (o.Pos - u).Length / nm, o.AltFt - UserAltFt, c.joins ? c.minNm : c.straightMinNm, 0, true));
+            list.Add(new Neighbour(o, rel, (o.Pos - u).Length / nm, o.AltFt - UserAltFt, c.joins ? c.minNm : Math.Min(c.straightMinNm, c.minNm), 0, true));
         }
         UserNeighbours = list;
         // Before it's a loss (29 Dec flight test, KBOS: the pilot flew out to 21 nm and back level at 2,840 ft across the
@@ -194,9 +201,11 @@ public sealed partial class TrafficWorld
         foreach (var n0 in list)
         {
             var o = n0.F;
-            if (Math.Abs(n0.VertFt) >= 1000 || n0.ApartNm > 8 || n0.MinNm >= FloorNm(o.Pos, Math.Max(o.AltFt, UserAltFt)) + 0.5) continue;
+            if (Math.Abs(n0.VertFt) >= 1000 || n0.ApartNm > 12 || n0.MinNm >= FloorNm(o.Pos, Math.Max(o.AltFt, UserAltFt)) + 1) continue;
             if (n0.Rel is Relation.AheadSameWay or Relation.BehindSameWay && o.InSeq && o.Rwy?.Runway == UserArr.Rwy?.Runway) continue;   // in trail to the same runway: the sequence's
             if (!double.IsNaN(o.UserSepActAt) && Time - o.UserSepActAt < 240) continue;
+            // Side by side on its own parallel final, or a pair the runway rules allow: not a conflict.
+            if (LegalBesideUser(o, u) || (LinedUp(o) && o.Rwy is { } orw && UserArr.Rwy is { } urw && orw.Runway != urw.Runway && Math.Abs(Geo2.Diff(orw.Heading, urw.Heading)) < 10)) continue;
             ActOnUserLoss(o, u, $"{RelWords(n0.Rel)} you, {n0.ApartNm:0.0} nm and {Math.Abs(n0.VertFt):0} ft now, {n0.MinNm:0.0} nm at the closest");
         }
         if (list.Count == 0 && Logged("picture"))
