@@ -13560,6 +13560,22 @@ public sealed partial class TrafficWorld
     private bool ClearToClimb(Flight d, double climbFpm)
     {
         if (d.Path is null) return true;
+        // The pilot too (29 Dec flight test, KATL: DAL3193 off 27R ahead of the pilot was given its climb at 2,505 ft with the
+        // pilot, departing behind it and climbing faster, 3 nm away and above — it climbed up into him, 2.9 nm / 829 ft):
+        // flown straight on at their speed and vertical speed.
+        if (UserPos is { } up && !UserOnGround && (up - d.Pos).Length < 30 * Geo2.MPerNm)
+        {
+            var uv = V2.FromBearing(UserTrack) * (Math.Max(UserGs, 120) * Kt);
+            var below0 = d.AltFt < UserAltFt;
+            for (var t = 0.0; t <= 240; t += 10)
+            {
+                var dp = d.Path.At(Math.Min(d.Path.Length, d.S + d.Gs * 0.5144 * t)).p;
+                var uAlt = UserAltFt + Math.Clamp(UserVs, -3000, 4000) * Math.Min(t, 120) / 60;
+                var dAlt = d.AltFt + climbFpm * t / 60;
+                if ((dp - (up + uv * t)).Length < 5 * Geo2.MPerNm && (Math.Abs(dAlt - uAlt) < 1000 || (below0 && dAlt > uAlt))) return false;
+                below0 = dAlt < uAlt;
+            }
+        }
         // Another airport's traffic too (straight ahead), and the departure ahead of it on its way out.
         foreach (var o in Others)
         {
