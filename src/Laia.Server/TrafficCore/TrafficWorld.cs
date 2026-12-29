@@ -8561,6 +8561,27 @@ public sealed partial class TrafficWorld
     /// <summary>Real tracks learned for this airport (M6), or null until it has been learned.</summary>
     public AirportProfile? Learned { get; set; }
 
+    /// <summary>How real controllers space this airport's arrival streams (from ADS-B, <see cref="StreamMiner"/>), or null.</summary>
+    public StreamMiner.AirportStreams? Streams { get; set; }
+
+    /// <summary>The in-trail gap real controllers leave at this distance from the runway (nm): the closest tenth of real pairs
+    /// landing one after the other on it, between the measured distances (40 down to 10 nm; the 40 nm figure further out);
+    /// NaN where it isn't learned (fewer than 20 pairs) or inside 10 nm (the runway's own rules there).</summary>
+    internal double LearnedGapNm(RunwayEnd r, double dtgNm)
+    {
+        if (Streams?.Runways.FirstOrDefault(x => x.Runway == r.Ident) is not { } rs || dtgNm < 10) return double.NaN;
+        var pts = new List<(double d, double g)>();
+        for (var k = 0; k < StreamMiner.Dists.Length; k++)
+            if (StreamMiner.Dists[k] >= 10 && rs.N[k] >= 20 && !double.IsNaN(rs.GapNmP10[k])) pts.Add((StreamMiner.Dists[k], rs.GapNmP10[k]));
+        if (pts.Count == 0) return double.NaN;
+        pts.Sort((a, b) => a.d.CompareTo(b.d));
+        if (dtgNm >= pts[^1].d) return pts[^1].g;
+        if (dtgNm <= pts[0].d) return pts[0].g;
+        for (var i = 1; i < pts.Count; i++)
+            if (dtgNm <= pts[i].d) { var k = (dtgNm - pts[i - 1].d) / (pts[i].d - pts[i - 1].d); return pts[i - 1].g + (pts[i].g - pts[i - 1].g) * k; }
+        return pts[^1].g;
+    }
+
     /// <summary>
     /// The vectors-to-final shape for a runway: what the airport's real controllers do, learned from real tracks (where
     /// they join the final — a different place for each flight, within the middle half of the real spread — the base
@@ -12545,6 +12566,9 @@ public sealed partial class TrafficWorld
                 var forUser = NearUser(lead) || NearUser(back) || UserArr is not null;
                 var target = !forUser ? Target(lead.AltFt, back.AltFt) : Math.Max(Math.Max(lead.AltFt, back.AltFt) > 18000 ? 7 : 0,
                     Math.Max(InjectGap(back.AppNm, back.StarNm)((back.ThrS - back.S) / nm), InjectGap(lead.AppNm, lead.StarNm)((lead.ThrS - lead.S) / nm)));
+                // Never under what real controllers leave in-trail at that distance (learned from ADS-B, 28 Dec).
+                var learnedGap = LearnedGapNm(back.Rwy!, (back.Pos - back.Rwy!.Threshold).Length / nm);
+                if (!double.IsNaN(learnedGap)) target = Math.Max(target, learnedGap);
                 // Acts when it's closing up, and also when it's already inside the gap even if opening (KLAX, 14 Dec: JBU2501
                 // and AAL2902 side by side on SEAVU2 were left alone because the faster one was pulling ahead); a stream
                 // steady at the gap or more is left alone (CI, 14 Dec: a rush 3 nm apart was slowed to 210 kt all round).

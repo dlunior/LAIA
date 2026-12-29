@@ -33,11 +33,19 @@ public sealed partial class TrafficWorld
 
     /// <summary>Floor (nm) where an aircraft is: 5 beyond 40 nm of the field or above FL180, else 3 (7110.65 5-5-4).</summary>
     private double FloorNm(V2 p, double altFt) => p.Length > 40 * Geo2.MPerNm || altFt > 18000 ? 5 : 3;
-    /// <summary>The gap LAIA keeps: the floor, real practice (a logged rule until it's learned: +3 nm), and for a pilot +2 nm.</summary>
-    private double TargetNm(V2 p, double altFt, bool pilot) => FloorNm(p, altFt) + 3 + (pilot ? 2 : 0);
+    /// <summary>The gap LAIA keeps: the FAA floor, real practice (what real controllers leave in-trail at that distance from
+    /// the pilot's runway — the closest tenth of real pairs, learned from ADS-B; a logged +3 nm where it isn't learned), and
+    /// for a pilot +2 nm.</summary>
+    private double TargetNm(V2 p, double altFt, bool pilot)
+    {
+        var floor = FloorNm(p, altFt);
+        var learned = UserArr?.Rwy is { } r ? LearnedGapNm(r, (p - r.Threshold).Length / Geo2.MPerNm) : double.NaN;
+        return (double.IsNaN(learned) ? floor + 3 : Math.Max(floor, learned)) + (pilot ? 2 : 0);
+    }
 
     // The pilot's predicted way in, worked out once per picture: their real-lane way (from their STAR), else straight in.
     private List<V2> _pw = new(); private double[] _pwCum = Array.Empty<double>();
+    private bool _targetsSaid;
     /// <summary>The pilot's place along their way every 15 s for 15 minutes, per speed scale (worked out once per picture).</summary>
     private readonly Dictionary<double, double[]> _usCache = new();
     private double[] UserSteps(double scale)
@@ -154,6 +162,14 @@ public sealed partial class TrafficWorld
         var list = new List<Neighbour>();
         var nm = Geo2.MPerNm;
         BuildUserWay();
+        if (!_targetsSaid && UserArr.Rwy is { } trw)
+        {
+            _targetsSaid = true;
+            var g40 = LearnedGapNm(trw, 40); var g20 = LearnedGapNm(trw, 20); var g10 = LearnedGapNm(trw, 10);
+            Log(double.IsNaN(g40) && double.IsNaN(g20)
+                ? $"{UserCallsign} (you): spacing around you — no real streams learned for {trw.Ident}; the FAA floor + 3 nm (a logged rule) + 2 nm for you"
+                : $"{UserCallsign} (you): spacing around you for {trw.Ident} from real controllers (ADS-B, closest tenth of real pairs) + 2 nm for you: {g40 + 2:0.0} nm at 40 nm out, {g20 + 2:0.0} at 20, {g10 + 2:0.0} at 10 — never under the FAA floor");
+        }
         foreach (var o in Flights)
         {
             if (o.Done || o.OnGround || o.Path is null || o == UserArr || o.Kind != "arrival" || o.Phase is "go-around" || o.WentAround) continue;

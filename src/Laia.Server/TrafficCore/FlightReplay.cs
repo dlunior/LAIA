@@ -55,7 +55,7 @@ public static class FlightReplay
     }
 
     public static FlightResult Run(AirportModel apt, AirportProfile? learned, FlightCase c, string version = "",
-        RouteModel? routes = null, AtcModel? atc = null, TechniqueModel? tech = null, Func<bool>? keepGoing = null)
+        RouteModel? routes = null, AtcModel? atc = null, TechniqueModel? tech = null, Func<bool>? keepGoing = null, StreamMiner.AirportStreams? streams = null)
     {
         var res = new FlightResult { Case = c.Name, Version = version, Minutes = c.Minutes };
         if (c.User.Count < 2) { res.Failures.Add(new(0, "", "case", "no track for the pilot")); return res; }
@@ -64,7 +64,7 @@ public static class FlightReplay
         {
             Automatic = false, GenericTraffic = false, HoldRunways = false,
             Wind = new Wind(c.WindFrom, c.WindKt), Learned = learned, LearnedRoutes = routes, Tech = tech,
-            Atc = atc, AtcAirport = atc is not null && atc.KnowsAirport(apt.Icao) ? apt.Icao : "general",
+            Atc = atc, AtcAirport = atc is not null && atc.KnowsAirport(apt.Icao) ? apt.Icao : "general", Streams = streams,
             Log = l => { if (res.Log.Count < 60000) res.Log.Add($"{w!.Time,6:0} {l}"); },
         };
         var arr = c.ArrRunways.Where(r => apt.Ends.Any(e => e.Ident == r)).ToList();

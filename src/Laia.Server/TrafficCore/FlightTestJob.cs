@@ -36,6 +36,8 @@ public sealed class FlightTestJob
         var tech = Techniques is { } tp && File.Exists(tp) ? TechniqueModel.Load(tp) : null;
         var models = new Dictionary<string, AirportModel>(StringComparer.OrdinalIgnoreCase);
         var passed = 0;
+        // The real arrival streams first (the replay spaces by them), then the cases.
+        var streams = MineStreams(Cases.Select(c => Path.GetFileNameWithoutExtension(c).Split('-')[0]).Distinct(StringComparer.OrdinalIgnoreCase));
         foreach (var path in Cases)
         {
             if (keepGoing is not null && !keepGoing()) { lines.Add("stopped before the end (someone started flying)"); break; }
@@ -52,7 +54,7 @@ public sealed class FlightTestJob
                 // A fresh model each case (a replay changes the model's state as it runs).
                 var data = JsonSerializer.Deserialize<AirportData>(File.ReadAllText(af), WebJson)!;
                 var apt = new AirportModel(data);
-                r = FlightReplay.Run(apt, prof, c, Label, null, AtcAirports.Contains(c.Airport, StringComparer.OrdinalIgnoreCase) ? atc : null, tech, keepGoing);
+                r = FlightReplay.Run(apt, prof, c, Label, null, AtcAirports.Contains(c.Airport, StringComparer.OrdinalIgnoreCase) ? atc : null, tech, keepGoing, streams.GetValueOrDefault(c.Airport));
             }
             catch (Exception ex) { lines.Add($"{c.Name}: the replay failed ({ex.GetType().Name}: {ex.Message})"); continue; }
             if (r.Passed) passed++;
@@ -61,7 +63,6 @@ public sealed class FlightTestJob
             WriteDetail(r);
         }
         lines.Insert(0, $"Flight tests — {Label}: {passed} of {Cases.Count} passed");
-        MineStreams(models.Keys.Concat(Cases.Select(c => Path.GetFileNameWithoutExtension(c).Split('-')[0])).Distinct(StringComparer.OrdinalIgnoreCase));
         try
         {
             Directory.CreateDirectory(OutDir);
@@ -74,24 +75,27 @@ public sealed class FlightTestJob
 
     /// <summary>The real arrival streams at the tested airports, from the Learning PC's stored real tracks (next to the logs
     /// folder), written to streams-ICAO.log for the review (step 1 of the far-out sequencing, 28 Dec).</summary>
-    private void MineStreams(IEnumerable<string> icaos)
+    private Dictionary<string, StreamMiner.AirportStreams> MineStreams(IEnumerable<string> icaos)
     {
+        var res = new Dictionary<string, StreamMiner.AirportStreams>(StringComparer.OrdinalIgnoreCase);
         try
         {
             var root = Path.GetDirectoryName(Path.GetFullPath(OutDir));
-            if (root is null) return;
+            if (root is null) return res;
             var dataset = Path.Combine(root, "data", "learning", "dataset");
-            if (!Directory.Exists(dataset)) return;
+            if (!Directory.Exists(dataset)) return res;
             foreach (var icao in icaos)
             {
                 if (!Airports.TryGetValue(icao, out var af) || !File.Exists(af)) continue;
                 var apt = new AirportModel(JsonSerializer.Deserialize<AirportData>(File.ReadAllText(af), WebJson)!);
                 var s = StreamMiner.ForAirport(icao, apt, dataset, Path.Combine(root, "data", "learning", "streams"));
                 if (s is null) continue;
+                res[icao] = s;
                 File.WriteAllLines(Path.Combine(OutDir, $"streams-{icao}.log"), new[] { $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {Label}" }.Concat(StreamMiner.Describe(s)));
             }
         }
         catch (Exception ex) { try { File.AppendAllText(Path.Combine(OutDir, "streams-errors.log"), $"{DateTime.Now:u} {ex}\n"); } catch { } }
+        return res;
     }
 
     /// <summary>Each case's replay in full for the review: the failures, what the pilot was shown, and the airport's log.</summary>
