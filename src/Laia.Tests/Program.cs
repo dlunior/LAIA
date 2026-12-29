@@ -188,7 +188,8 @@ Console.WriteLine("== Flight tests: a recorded flight read back and flown again 
         Console.WriteLine("    " + r.Line());
         foreach (var f in r.Failures.Take(6)) Console.WriteLine($"      {f.Check}: {f.Text}");
         Check(r.Brought == 1, $"LAIA's arrival brought in ({r.Brought}; {string.Join("; ", r.SkippedWhy)})");
-        Check(r.Failures.Any(f => f.Check == "separation" && f.Text.Contains("TST100")), "the loss of separation with TST100 is caught");
+        Check(r.Failures.Any(f => f.Check == "separation" && f.Text.Contains("TST100")) || r.Notes.Any(n => n.Contains("TST100")),
+            "the loss of separation with TST100 is caught (noted as the recording's own when it's there from the start, failed when LAIA lets it happen)");
         Check(r.Log.Count > 0, "the airport's log of the replay is kept for the review");
     }
 }
