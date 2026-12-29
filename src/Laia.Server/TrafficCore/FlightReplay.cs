@@ -210,16 +210,20 @@ public sealed class FlightChecks
             {
                 if (f.Done || f.OnGround || f.Kind is not ("arrival" or "departure")) continue;
                 var apart = (f.Pos - u).Length / nm; var vert = Math.Abs(f.AltFt - _w.UserAltFt);
-                // Separation: 3 nm / 1,000 ft (terminal), parallel finals excepted.
+                // Separation: 3 nm / 1,000 ft (terminal), parallel finals excepted. 1,000 ft is between assigned altitudes, and
+                // a readout within ±300 ft of the assigned one counts as at it (FAA 7110.65 5-2-17): a pilot at 2,840 ft under an
+                // arrival level at 3,800 ft (28 Dec flight tests, KBOS: ten "losses" at 940–1,000 ft) is separated. Checked at
+                // under 900 ft — stricter than that tolerance, so only a real squeeze fails.
+                const double vertMin = 900;
                 var parallel = userLined is { } ul && _w.LinedUp(f) && f.Rwy is { } fr && fr.Runway != ul.Runway;
                 // Already that close in the first two minutes, as the recording had it at the start: where LAIA placed it
                 // live then, not a decision of the version being tested — noted, not failed.
                 var inherited = _w.Time < 120 && _atStart.Contains(f.Callsign);
-                if (apart < 3 && vert < 1000 && !parallel && inherited)
+                if (apart < 3 && vert < vertMin && !parallel && inherited)
                 {
                     if (_inheritedSaid.Add(f.Callsign)) _r.Notes.Add($"{f.Callsign} started {apart:0.0} nm / {vert:0} ft from you as recorded (not this version's doing)");
                 }
-                else if (apart < 3 && vert < 1000 && !parallel)
+                else if (apart < 3 && vert < vertMin && !parallel)
                 {
                     if (!_lossFrom.ContainsKey(f.Callsign)) _lossFrom[f.Callsign] = now;
                     _lossMin[f.Callsign] = Math.Min(_lossMin.GetValueOrDefault(f.Callsign, 99), apart);

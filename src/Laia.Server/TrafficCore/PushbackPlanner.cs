@@ -40,8 +40,15 @@ public sealed class PushPlan
 /// </summary>
 public sealed class PushbackPlanner(AirportModel apt)
 {
-    public PushPlan Plan(AirportModel.ParkingSpot spot, Perf perf, int targetNode, Func<int, int, bool>? against = null)
+    /// <summary>The taxi route the aircraft will really take from a push end (its length, null when there's no way on the way
+    /// the nose points): given by the traffic world so the push is judged by the same route the taxi-out then uses
+    /// (continuity review, 28 Dec flight tests: pushes "faces a dead end" by this planner's own route search, then the taxi-out
+    /// found its way behind the nose and the aircraft spun round in place on 7 of 8 busy-airport flights).</summary>
+    private Func<V2, double, int, double?>? _routeLen;
+
+    public PushPlan Plan(AirportModel.ParkingSpot spot, Perf perf, int targetNode, Func<int, int, bool>? against = null, Func<V2, double, int, double?>? routeLen = null)
     {
+        _routeLen = routeLen;
         var face = V2.FromBearing(spot.Heading);
         var back = face * -1;
         var s0 = spot.P;
@@ -351,9 +358,9 @@ public sealed class PushbackPlanner(AirportModel apt)
     {
         if (targetNode < 0) return;
         var h = V2.FromBearing(p.EndHeading);
-        var ahead = Distance(p.End, h, targetNode);
+        var ahead = _routeLen is { } rl ? rl(p.End, p.EndHeading, p.EndNode) : Distance(p.End, h, targetNode);
         if (ahead is null) { p.Problems.Add(PushPlan.DeadEnd); return; }
-        var other = Distance(p.End, h * -1, targetNode);
+        var other = _routeLen is { } rl2 ? rl2(p.End, Geo2.Norm(p.EndHeading + 180), -1) : Distance(p.End, h * -1, targetNode);
         if (other is not null && ahead.Value > other.Value + 60) p.Problems.Add(PushPlan.LongWay); // facing the long way round
     }
 

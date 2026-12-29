@@ -3861,7 +3861,7 @@ public sealed partial class TrafficWorld
         var s = f.Spot!;
         var hold = PickRunwayEntry(f.Rwy!, out var entry, s.P);
         _pushPlanner ??= new PushbackPlanner(Apt);
-        var plan = _pushPlanner.Plan(s, f.P, hold, FlowAgainst);
+        var plan = _pushPlanner.Plan(s, f.P, hold, FlowAgainst, PushRouteLen(f, hold));
         f.Path = new PathGeom(plan.Points, _ => plan.Radius, 0.5);
         f.PullPath = plan.Pull; f.PullRadius = plan.Radius;
         f.S = 0;
@@ -4164,7 +4164,8 @@ public sealed partial class TrafficWorld
         if (f.Rwy is not null)
         {
             _pushPlanner ??= new PushbackPlanner(Apt);
-            var plan = _pushPlanner.Plan(s, f.P, PickRunwayEntry(f.Rwy, out _, s.P), FlowAgainst);
+            var ph = PickRunwayEntry(f.Rwy, out _, s.P);
+            var plan = _pushPlanner.Plan(s, f.P, ph, FlowAgainst, PushRouteLen(f, ph));
             var pg = new PathGeom(plan.Points, _ => plan.Radius, 0.5);
             var pushPts = new List<V2>();
             for (var d = 0.0; d <= pg.Length; d += 10) pushPts.Add(pg.At(d).p);
@@ -4271,10 +4272,52 @@ public sealed partial class TrafficWorld
         return pick.off;
     }
 
+    /// <summary>The length of the taxi route StartTaxiOut would take from a push end facing this way, on the way the nose
+    /// points (the same search: nothing just behind, no doubling back from the first point, the same runways and costs) —
+    /// null when there is none. The pushback planner judges each push by it.</summary>
+    private Func<V2, double, int, double?> PushRouteLen(Flight f, int hold) => (end, hdg, endNode) =>
+    {
+        if (hold < 0) return null;
+        var nose = V2.FromBearing(hdg);
+        var from = TaxiStartNode(end, hdg, endNode);
+        if (from < 0) return null;
+        var behind = new HashSet<int>();
+        for (var i = 0; i < Apt.TaxiPointCount; i++)
+        {
+            var v = Apt.Nodes[i] - end;
+            if (v.Length < 40 && V2.Dot(v, nose) < -2 && i != from) behind.Add(i);
+        }
+        foreach (var e in Apt.Adj[from])
+            if (e.B != hold && V2.Dot((Apt.Nodes[e.B] - Apt.Nodes[from]).Unit, nose) < -0.5) behind.Add(e.B);
+        if (from == hold) return (Apt.Nodes[from] - end).Length;
+        var route = Apt.Route(from, hold, ActiveRunways(), behind, TaxiCost(f));
+        if (route is null) return null;
+        var len = (Apt.Nodes[from] - end).Length;
+        for (var i = 1; i < route.Count; i++) len += (Apt.Nodes[route[i]] - Apt.Nodes[route[i - 1]]).Length;
+        return len;
+    };
+
+    /// <summary>Where a taxi starts from a stopped aircraft: the given point if it isn't behind the nose, else the nearest taxi
+    /// point ahead (within 90 m, within about 50° of the nose), else the given point or the nearest one.</summary>
+    private int TaxiStartNode(V2 at, double hdg, int given)
+    {
+        var nose = V2.FromBearing(hdg);
+        if (given >= 0 && V2.Dot(Apt.Nodes[given] - at, nose) > -2) return given;
+        var from = -1; var bestD = double.MaxValue;
+        for (var i = 0; i < Apt.TaxiPointCount; i++)
+        {
+            if (Apt.Adj[i].Count == 0) continue;
+            var v = Apt.Nodes[i] - at; var d = v.Length;
+            if (d < 3 || d > 90 || V2.Dot(v.Unit, nose) < 0.6) continue;
+            if (d < bestD) { bestD = d; from = i; }
+        }
+        return from >= 0 ? from : given >= 0 ? given : Apt.NearestNode(at);
+    }
+
     private bool StartTaxiOut(Flight f)
     {
         var start = f.Pos;
-        var from = f.StartNode >= 0 ? f.StartNode : Apt.NearestNode(start);
+        var from = TaxiStartNode(start, f.Heading, f.StartNode);
         if (f.HoldNode < 0 || from < 0) { Log($"{f.Callsign}: no taxi route to runway {f.Rwy?.Ident}"); return false; }
         // Carry on the way the nose points: don't plan back through the points just behind the aircraft.
         var nose = V2.FromBearing(f.Heading);
@@ -4288,7 +4331,12 @@ public sealed partial class TrafficWorld
         foreach (var e in Apt.Adj[from])
             if (e.B != f.HoldNode && V2.Dot((Apt.Nodes[e.B] - Apt.Nodes[from]).Unit, nose) < -0.5) behind.Add(e.B);
         var opp = TaxiCost(f);
-        var route = Apt.Route(from, f.HoldNode, ActiveRunways(), behind, opp) ?? Apt.Route(from, f.HoldNode, ActiveRunways(), null, opp);
+        var route = Apt.Route(from, f.HoldNode, ActiveRunways(), behind, opp);
+        if (route is null)
+        {
+            route = Apt.Route(from, f.HoldNode, ActiveRunways(), null, opp);
+            if (route is not null) Log($"{f.Callsign}: no way on to runway {f.Rwy?.Ident} the way its nose points (facing {f.Heading:000}°) — its taxi starts by turning back");
+        }
         if (route is null) { Log($"{f.Callsign}: no taxi route to runway {f.Rwy!.Ident}"); return false; }
         // Stop at the painted hold-short line, not at the edge of the runway.
         var holdIndex = HoldShortIndex(route, route.Count - 1, f.Rwy!);
@@ -11792,6 +11840,13 @@ public sealed partial class TrafficWorld
             var userThere = along / Math.Max(UserGs * Kt, 4);
             var mineThere = d / Math.Max(f.Gs * Kt, 3);
             if (!against && mineThere > userThere + 20) break;   // it would get there well after the user: fine
+            // It would join well ahead of the pilot (flight tests, 28 Dec: KMYR DAL3182, KSJC SCX8773 and SWA4387, KLAX — each
+            // held "for your aircraft" 44–400 m ahead of the pilot, going his way): where it joins, the pilot would still be
+            // at least 150 m behind it (taking it at taxi speed, 10 kt, from a stop) — it goes, and the pilot follows it, as
+            // ground controllers do ("follow the Delta"). A join closer than that in front of him still waits (13 Dec, KSEA:
+            // SKW3052 joined just ahead of him). A logged rule until the real ground tracks give the gap.
+            var mineGo = d / Math.Max(f.Gs * Kt, 10 * Kt);
+            if (!against && along - Math.Max(UserGs, 0) * Kt * mineGo >= 150) break;
             // Already rolling toward the user on that stretch: round by a real parallel if there is one.
             if (against && d < 60 && f.Phase is "taxi" or "taxi in" && Time - f.RerouteTime > 60 && _flow is { KnowsLines: true })
             {
