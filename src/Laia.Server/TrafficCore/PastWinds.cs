@@ -28,7 +28,8 @@ public sealed class PastWinds
         while (i + 1 < lv.Length && lv[i + 1].ft < altFt) i++;
         var j = Math.Min(i + 1, lv.Length - 1);
         double f = j == i || altFt <= lv[i].ft ? 0 : Math.Clamp((altFt - lv[i].ft) / (lv[j].ft - lv[i].ft), 0, 1);
-        double U(int k) => w[2 * k], V(int k) => w[2 * k + 1];
+        double U(int k) => w[2 * k];
+        double V(int k) => w[2 * k + 1];
         if (double.IsNaN(U(i)) || double.IsNaN(U(j))) return null;
         return (U(i) + (U(j) - U(i)) * f, V(i) + (V(j) - V(i)) * f);
     }
