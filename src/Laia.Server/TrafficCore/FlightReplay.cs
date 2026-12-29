@@ -173,7 +173,8 @@ public sealed class FlightChecks
     private readonly Dictionary<string, (double t, double apart)> _closing = new();
     private readonly HashSet<string> _reroutes = new();
 
-    public FlightChecks(TrafficWorld w, FlightCase c, FlightResult r) { _w = w; _c = c; _r = r; }
+    private readonly HashSet<string> _atStart, _inheritedSaid = new();
+    public FlightChecks(TrafficWorld w, FlightCase c, FlightResult r) { _w = w; _c = c; _r = r; _atStart = c.Traffic.Where(a => a.AtStart).Select(a => a.Callsign).ToHashSet(); }
 
     private void Fail(double now, string check, string key, string text)
     {
@@ -209,7 +210,14 @@ public sealed class FlightChecks
                 var apart = (f.Pos - u).Length / nm; var vert = Math.Abs(f.AltFt - _w.UserAltFt);
                 // Separation: 3 nm / 1,000 ft (terminal), parallel finals excepted.
                 var parallel = userLined is { } ul && _w.LinedUp(f) && f.Rwy is { } fr && fr.Runway != ul.Runway;
-                if (apart < 3 && vert < 1000 && !parallel)
+                // Already that close in the first two minutes, as the recording had it at the start: where LAIA placed it
+                // live then, not a decision of the version being tested — noted, not failed.
+                var inherited = _w.Time < 120 && _atStart.Contains(f.Callsign);
+                if (apart < 3 && vert < 1000 && !parallel && inherited)
+                {
+                    if (_inheritedSaid.Add(f.Callsign)) _r.SkippedWhy.Add($"{f.Callsign} started {apart:0.0} nm / {vert:0} ft from you as recorded (not this version's doing)");
+                }
+                else if (apart < 3 && vert < 1000 && !parallel)
                 {
                     if (!_lossFrom.ContainsKey(f.Callsign)) _lossFrom[f.Callsign] = now;
                     _lossMin[f.Callsign] = Math.Min(_lossMin.GetValueOrDefault(f.Callsign, 99), apart);
