@@ -310,6 +310,10 @@ public sealed partial class TrafficWorld
             _spacePendKey = null;
             if (_spaceAdvice is { } old)
             {
+                // Still ahead of him on his way and would come within 10 nm: not over, whatever this moment's estimate says (30 Dec,
+                // KMSP: "clear of SCX408" with it 17 nm ahead, 3 nm apart four minutes later). The landing sequence takes over inside.
+                if (!_userInSeq && list.Any(x => x.F.Callsign == old.cs && x.Rel is Relation.AheadSameWay or Relation.MergingAhead && x.F.Callsign == old.cs && x.MinNm < 10)) { _spaceGoneAt = double.NaN; return; }
+                if (_userInSeq) { _spaceAdvice = null; _spaceGoneAt = double.NaN; return; }
                 if (double.IsNaN(_spaceGoneAt)) _spaceGoneAt = Time;
                 else if (Time - _spaceGoneAt >= 20)
                 {

@@ -988,3 +988,16 @@ Pilots:
 - Ground: pushes judged by the taxi route really flown (forward, no hairpin in its first 80 m); a join well ahead of the pilot goes; line-up paths without points on top of each other.
 - Notices steady (speed kept until the gap is met; "kept ahead" only when clearly first; wording changes wait 30 s; the side said once).
 Not yet (the next release): the remaining taxi spins (mostly taxi starts at KLAX and taxi-in near gates), holding for the pilot while ahead (2), one notice flip at KLAX, one needless re-route; AAUPs in the replays; the far-out slot planning and the real cone from the 200 nm tracks.
+
+**0.1.402 — the new air core as a live test, off unless switched on (user, 29–30 Dec: ADS-B first, a hard rule).** Admin page, AI traffic card: "New air core (live test): On / Off". Off, the current rules fly everything as before.
+- What it does when on (the pilots' own airports, where the box has the airport's real-traffic bands): arrivals and departures fly the median real route, height and speed found by searching spot to spot through where 5 or more real aircraft flew; each is planned clear of the others and the pilot every minute (the way being flown is kept unless another is clearly better); the landing gap counts only in the last 40 flying miles. Where there's no way through the bands it falls back to the current rules (logged).
+- Bands (RealBands) are built on the Learning PC and taken Learning → Hub → World like the airport profiles (BandStore, data/learning/bands). So far only airports with a recorded flight have them.
+- Cost: "New air core — ICAO: n of m in the air on it; planning … ms" every 5 minutes; at most 40 ms of planning started in one update when live.
+- Flight tests on b26c1ed, 15 flights: new core 6 passed, 4 separation events with the pilot (three at 889–896 ft); current core on the same code 4 passed, 5 events. Side to side within 45 nm for aircraft on the new core 0–8% (KSLC 15%), current core 10–31%. Fallback aircraft aren't in that figure and do worse; share on the new core by points 59% (KSLC) to 100%.
+Also, whether or not it's on:
+- The pilot's real departure runway (lined up on it) replaces the expected one; departures that would meet a pilot lining up wait, 2 minutes at most.
+- Kept 1,000 ft from the pilot until really apart (within 5 nm), coming down as fast as the pilot.
+- 7110.65 5-8-5: a departure beside an arrival to a non-crossing runway 15° or more apart, heading 30° or more off the missed approach, isn't a loss.
+- Notices: no runway-order speeds before the landing sequence; a speed for traffic ahead (within 40 nm) stays until it's over, then "Resume normal speed".
+- Real routes for all traffic: the real pair route, then real streams into and out of the airports, then the FAA preferred route, then the great circle. Collector keeps 60 days of pair paths. LAX arrivals no longer learned on the departure parallels (stored days re-read).
+Not yet: the final controller's landing order where real arrivals leave the STAR (only the swap rule); real go-around paths; holds only where real traffic held; taxi spins; "resume normal speed" inside the landing sequence; bands for airports without a recorded flight.
