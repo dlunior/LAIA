@@ -5099,7 +5099,6 @@ public sealed partial class TrafficWorld
     /// 1.8 nm apart). Null when clear.
     /// </summary>
     private double _userNextSince = double.NaN;
-    private bool _userNextOnRunway;
     private string? DepartureConflict(Flight f)
     {
         if (f.Kind != "departure" || f.Rwy is not { } rwy || f.Test) return null;
@@ -5141,11 +5140,6 @@ public sealed partial class TrafficWorld
         // turned onto 17; KATL DAL3193 off 27R, 8 s before he took 26L): about to go, so a departure whose way would meet his
         // waits — for up to 2 minutes from when he got there, so one who sits at the hold line doesn't stop the airport.
         if (userEnd is null) _userNextSince = double.NaN; else if (double.IsNaN(_userNextSince)) _userNextSince = Time;
-        // The two minutes start again once he's on the runway itself (30 Dec, KATL FFT3782: he'd waited two minutes at the hold
-        // line, so it was let go off 27R just as he turned onto 26L — 2.2 nm and 177 ft from him in the climb).
-        var userOnRunway = userEnd is not null && UserLiningUpOn(ur0, onRunwayOnly: true) is not null;
-        if (userOnRunway && !_userNextOnRunway) _userNextSince = Time;
-        _userNextOnRunway = userOnRunway;
         var userNext = userEnd is not null && !userRolling && Time - _userNextSince < 120;
         // His way out as real departures off that runway to his destination fly it (30 Dec: KLAX KAI97 off 25R and KATL FFT3782 off
         // 27R were released as if he'd fly straight out; he turned toward them): when known, it's looked at even for side by
@@ -5169,10 +5163,14 @@ public sealed partial class TrafficWorld
                 // straight up at their vertical speed (KATL: the pilot climbing 3,000 ft/min looked 6,000 ft clear; he
                 // levelled near 4,000 and DAL3193 met him there).
                 if ((UserVs > 0 || ground) && !double.IsNaN(f.TopAltFt) && f.TopAltFt > 0) zu = Math.Min(zu, Math.Max(UserAltFt, f.TopAltFt));
+                // How fast he'll climb is a guess, so height only counts as room when it's there for a slow climb as well (30 Dec,
+                // KATL FFT3782 off 27R: let go beside him because a usual climb put him 1,000 ft above it; he stayed near 3,000 ft
+                // for a minute and it came within 2.2 nm and 177 ft).
+                var zuLow = uClimb <= 0 ? zu : Math.Min(zu, ground ? Apt.ElevationFt + Math.Max(0, tu - (userNext ? 35 : 20)) * uClimb * 0.4 / 60 : UserAltFt + uClimb * 0.4 * Math.Min(t, 120) / 60);
                 if (zf > (double.IsNaN(f.TopAltFt) || f.TopAltFt <= 0 ? double.MaxValue : f.TopAltFt)) zf = f.TopAltFt;
                 var pu = userWay is { } way ? way(Math.Max(UserGs, ground ? 150 : 170) * Kt * tu) : up + uv * tu;
                 if (beside && pu.Length < 4 * nm) continue;
-                if ((pf - pu).Length < 3 * nm && Math.Abs(zf - zu) < 1000) return $"{UserCallsign} (you)";
+                if ((pf - pu).Length < 3 * nm && zf > zuLow - 1000 && zf < zu + 1000) return $"{UserCallsign} (you)";
             }
         }
         // The planned cross-check (user, 10 Dec): this airport's arrivals and missed approaches, the neighbouring fields'
