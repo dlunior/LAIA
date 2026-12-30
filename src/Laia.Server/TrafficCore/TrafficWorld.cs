@@ -145,7 +145,7 @@ public sealed class Flight
     public double LastOrbit = -999;
     public string Route = "";               // procedure names for the control page
     /// <summary>Flown by the air core (step 2, 29 Dec): a real median way from the band, its speed and height kept inside it.</summary>
-    public bool AirCore;
+    public bool AirCore, RealGoAround;
     public double AirCoreRetimeAt = -1e9, AirCoreLeft = double.NaN;
     public AirCore.Way? AirCoreWay;
     public double AirCoreScale = 1, AirCorePlannedAt = -1e9;
@@ -2375,6 +2375,14 @@ public sealed partial class TrafficWorld
             }
         }
         if (f is null && _takeWhy.Length == 0) _takeWhy = "its way in couldn't be built";
+        // No real way in where there are real tracks: it isn't brought in on LAIA's old rules (user, 30 Dec: "completely remove the old rules
+        // as an option for any field that has ADSB data"); it's tried again, from further on, and comes in when one fits.
+        if (f is not null && UseAirCore && !f.AirCore && !f.Test && f.Rwy is { } nrw && Bands?.For(nrw.Ident, true) is not null)
+        {
+            Flights.Remove(f); AirCoreOld("arrival tries put off (no real way in from there yet)");
+            _takeWhy = $"no real way in to {nrw.Ident} from there yet — brought in later";
+            return null;
+        }
         if (f is not null) Log($"{f.Callsign}: taken over from the whole sky {Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon):0} nm out at {np.AltFt:0} ft ({np.Phase}), from {l.Dep} ({RouteSource(np.Leg)}), {f.Route} for runway {f.Rwy?.Ident}");
         if (f is not null) RoomToDescend(f);
         return f;
@@ -6062,7 +6070,7 @@ public sealed partial class TrafficWorld
         // so the take-off checks (diverging from a parallel, the way clear) judge the way it will really fly (29 Dec, KMSP:
         // planned on the old way, DAL2558 was released off 12L beside the pilot on 12R and flew the air core's way at him).
         f.AirCore = false;
-        if (AirCoreDeparture(f, rwy) is { } acPts) { pts = acPts; f.AirCore = true; f.DepRoute = (f.DepRoute.Length > 0 ? f.DepRoute + " " : "") + "(the real median way out)"; }
+        if (AirCoreDeparture(f, rwy) is { } acPts) { pts = acPts; f.AirCore = true; f.DepRoute = (f.DepRoute.Length > 0 ? f.DepRoute + " " : "") + $"({(f.AirCoreWay?.How is { } wh && wh == AirCore.FlownOutHow ? wh : "the real median way out")})"; }
         f.DepPlan = pts;
         // The course about 4 nm after the runway end (for diverging-departure spacing).
         var want = 4 * Geo2.MPerNm; var run = 0.0; var course = rwy.Heading;
@@ -9716,6 +9724,7 @@ public sealed partial class TrafficWorld
         // A neighbouring field: break-offs only before the final (outside 10 nm); on it, it lands (or, under 2 nm behind
         // the one ahead, is removed).
         if (RunwayOnly && !f.Test && f.Path is not null && -rwy.Along(f.Path.At(f.S).p) < 10 * Geo2.MPerNm && NeighbourKeepsLanding(f, why)) return;
+        if (RealBreakOff(f, rwy, why)) return;
         var (p, dir, _) = f.Path!.At(f.S);
         var nm = Geo2.MPerNm;
         var left = new V2(-rwy.Dir.Y, rwy.Dir.X);
@@ -9871,6 +9880,7 @@ public sealed partial class TrafficWorld
         f.SetPhase("go-around", Time);
         f.WentAround = true;
         f.GoAroundCount++;
+        if (FlyRealGoAround(f, rwy)) return;
         var p = f.Pos;
         var climbOut = p + rwy.Dir * (4 * Geo2.MPerNm);
         // A departure rolling or just off this runway (or one crossing ahead): the go-around turns 25° away from where it

@@ -143,10 +143,13 @@ public static class AirCore
         if (goal is null)
         {
             var seeds = JoinSeeds(b, rwy, start, windKt).Select(j => (j.at, j.at.Hdg, 2.0 * j.dNm)).ToList();
-            if (seeds.Count == 0 && !first.Inside) { LastWhy = "no part of the real band within 60 nm going a way it could join"; return null; }
-            goal = Run(seeds); tried += expanded;
+            if (seeds.Count > 0) goal = Run(seeds); tried += expanded;
         }
-        if (goal is null) { LastWhy = $"no way through the real band to the final ({tried} spots tried)"; return null; }
+        if (goal is null)
+        {
+            if (FlownWay(b, rwy, lead, startDir) is { } real) return real;
+            LastWhy = $"no way through the real band to the final ({tried} spots tried), and no real flight's way near enough to join"; return null;
+        }
         var chain = new List<RealBands.At>();
         for (var kk = goal; kk is { } kv; kk = came[kv].prev) chain.Add(came[kv].at);
         chain.Reverse();
@@ -166,6 +169,66 @@ public static class AirCore
         pts.Add(rwy.Threshold); alt.Add(rwy.ElevationFt + 50); gs.Add(gs[^1]);
         double lenNm = 0; for (var i = 1; i < pts.Count; i++) lenNm += (pts[i] - pts[i - 1]).Length / nm;
         return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, joined || lead.Count > 1 ? "to the real band where real traffic joined it, then the real median way" : "the real median way", lead.Count);
+    }
+
+    public const string FlownHow = "a real flight's own way in";
+    /// <summary>
+    /// A real flight's own way in, when no way through the spots is found (user, 30 Dec: no old rules where there's ADS-B data): of
+    /// the airport's typical real flights to this runway, the one and the point on it with the fewest miles in all — to the point
+    /// (counted double), then as it flew — that can be joined turning no more than 75°.
+    /// </summary>
+    private static Way? FlownWay(RealBands.Band b, RunwayEnd rwy, List<V2> lead, double startDir)
+    {
+        var nm = Geo2.MPerNm; var start = lead[^1];
+        var r0 = (start - rwy.Threshold).Length / nm; var reach = r0 > 120 ? 120 : r0 > 40 ? 60 : 25;
+        List<(V2 p, double alt, double gs)>? best = null; var bi = 0; var bs = double.MaxValue;
+        foreach (var raw in b.Flown)
+        {
+            var t = RealBands.Unpack(raw);
+            var go = 0.0;
+            for (var i = t.Count - 2; i >= 1; i--)
+            {
+                go += (t[i + 1].p - t[i].p).Length / nm;
+                var d = (t[i].p - start).Length / nm;
+                if (d > reach || go < 6 || go > r0 * 1.5 + 40 || 2 * d + go >= bs) continue;
+                var dir = (t[i + 1].p - t[i].p).Bearing;
+                if (Math.Abs(Geo2.Diff(dir, d < 2 ? startDir : (t[i].p - start).Bearing)) > 75) continue;
+                if (d >= 2 && r0 < 100 && Math.Abs(Geo2.Diff(startDir, (t[i].p - start).Bearing)) > 120) continue;   // not straight back
+                bs = 2 * d + go; best = t; bi = i;
+            }
+        }
+        if (best is null) return null;
+        var pts = new List<V2>(lead); var alt = Enumerable.Repeat(double.NaN, lead.Count).ToList(); var gs = Enumerable.Repeat(double.NaN, lead.Count).ToList();
+        foreach (var q in best.Skip(bi))
+        {
+            if (rwy.Along(q.p) > -0.5 * nm && (q.p - rwy.Threshold).Length < 2 * nm) break;
+            if ((q.p - pts[^1]).Length < 0.2 * nm) continue;
+            pts.Add(q.p); alt.Add(q.alt); gs.Add(q.gs);
+        }
+        if (pts.Count < lead.Count + 2) return null;
+        pts.Add(rwy.Threshold); alt.Add(rwy.ElevationFt + 50); gs.Add(gs[^1]);
+        double len = 0; for (var i = 1; i < pts.Count; i++) len += (pts[i] - pts[i - 1]).Length / nm;
+        return new Way(pts, alt, gs, len, 1, FlownHow, lead.Count);
+    }
+
+    public const string FlownOutHow = "a real departure's own way out";
+    /// <summary>The same for a departure: the real one off this runway that left nearest the way to its destination.</summary>
+    private static Way? FlownOut(RealBands.Band b, RunwayEnd rwy, double destBearing)
+    {
+        var nm = Geo2.MPerNm;
+        var t = b.Flown.Select(RealBands.Unpack).Where(x => x.Count > 5).OrderBy(x => Math.Round(Math.Abs(Geo2.Diff(x[^1].p.Bearing, destBearing)) / 10)).ThenByDescending(x => x[^1].p.Length).FirstOrDefault();
+        if (t is null) return null;
+        var pts = new List<V2> { rwy.FarEnd }; var alt = new List<double> { rwy.ElevationFt }; var gs = new List<double> { double.NaN };
+        foreach (var q in t)
+        {
+            if (rwy.Along(q.p) < rwy.LengthM + 0.5 * nm && q.p.Length < 6 * nm && pts.Count == 1) continue;   // still on or beside the runway
+            if ((q.p - pts[^1]).Length < 0.3 * nm) continue;
+            pts.Add(q.p); alt.Add(q.alt); gs.Add(q.gs);
+            if ((q.p - rwy.Threshold).Length > 60 * nm) break;
+        }
+        if (pts.Count < 4) return null;
+        double len = 0; for (var i = 1; i < pts.Count; i++) len += (pts[i] - pts[i - 1]).Length / nm;
+        return new Way(pts, alt, gs, len, 1, FlownOutHow, pts.Count);
     }
 
     /// <summary>
@@ -333,6 +396,13 @@ public static class AirCore
     /// can't make 8 nm inside the band.
     /// </summary>
     public static Way? Departure(RealBands.Band b, RunwayEnd rwy, double destBearing, double windKt = double.NaN)
+    {
+        var way = SearchOut(b, rwy, destBearing, windKt);
+        // A real departure's own way when the search finds none, or none that stays inside.
+        return way is not null && Gate(b, way.Pts.Skip(way.Join).ToList()) is null ? way : FlownOut(b, rwy, destBearing) ?? way;
+    }
+
+    private static Way? SearchOut(RealBands.Band b, RunwayEnd rwy, double destBearing, double windKt = double.NaN)
     {
         // By search (29 Dec: the step-by-step way out gave up at LAX 25R — "it left the band" — and those departures fell back
         // to LAIA's own rules): straight on the runway heading for the first nm, then from spot to neighbouring spot of the

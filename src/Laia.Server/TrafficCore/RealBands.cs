@@ -53,6 +53,12 @@ public sealed class RealBands
     {
         public int Tracks { get; set; }
         public List<int[]> Spots { get; set; } = new();
+        /// <summary>Real flights themselves (30 Dec, user: no old rules where there's ADS-B data): up to 120 typical ones from every
+        /// direction, each [x, y, height, ground speed]… (nm × 100 in the airport's frame) — flown when no way through the
+        /// spots is found, so there's always a real one.</summary>
+        public List<int[]> Flown { get; set; } = new();
+        /// <summary>Real go-arounds to this runway: from their lowest point on the final, round and back to the landing.</summary>
+        public List<int[]> GoArounds { get; set; } = new();
         private Dictionary<(int, int, int, int), int[]>? _idx;
 
         internal Dictionary<(int, int, int, int), int[]> Index()
@@ -161,7 +167,7 @@ public sealed class RealBands
         var dir = useLong ? longDir : nearDir;
         if (!Directory.Exists(dir)) return null;
         var files = Directory.GetFiles(dir, "*.json.gz");
-        var sig = $"b9:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{winds?.Hours ?? 0}";
+        var sig = $"b10:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{winds?.Hours ?? 0}";
         var cache = cacheDir is null ? null : Path.Combine(cacheDir, icao + ".json.gz");
         if (cache is not null && File.Exists(cache))
             try
@@ -241,6 +247,8 @@ public sealed class RealBands
             res.Tracks[key] = list.Count;
             if (list.Count < MinTracks) continue;
             res.Bands[key] = Build(list, winds, key.EndsWith('A'));
+            res.Bands[key].Flown = Typical(list, key.EndsWith('A'));
+            if (key.EndsWith('A') && apt.Ends.FirstOrDefault(e => key.StartsWith(e.Ident + " ")) is { } ge) res.Bands[key].GoArounds = RealGoArounds(list, ge);
             // Checked against real flights it wasn't built from (29 Dec): built from three days in four, the fourth day's real
             // flights judged against it — how often a real airliner would itself be "outside".
             var test = list.Where(t => dayOf.GetValueOrDefault(t) % 4 == 3).ToList();
@@ -350,9 +358,21 @@ public sealed class RealBands
             }
         }
         var band = new Band { Tracks = list.Count };
-        foreach (var (key, byTrack) in cells)
+        foreach (var (key, own) in cells)
         {
-            if (byTrack.Count < MinAircraft) continue;
+            // Five aircraft a spot (the user's rule) counted going about the same way: this 30° direction and the ones either side.
+            // (30 Dec: a stream split across two directions counted as two thin ones, and one thin spot cut the way in — KSLC 16R
+            // refused 25 arrivals.) Two at least going this very way.
+            var byTrack = own;
+            if (own.Count < MinAircraft)
+            {
+                if (own.Count < 2) continue;
+                byTrack = new Dictionary<int, Sample>(own);
+                foreach (var nb in new[] { (key.b + 1) % Buckets, (key.b + Buckets - 1) % Buckets })
+                    if (cells.TryGetValue((key.ring, key.x, key.y, nb), out var o2))
+                        foreach (var (t, m) in o2) if (Math.Abs(Geo2.Diff(m.Dir, key.b * 30 + 15)) <= 40) byTrack.TryAdd(t, m);
+                if (byTrack.Count < MinAircraft) continue;
+            }
             var cs = RingNm(key.ring);
             var c = new V2((key.x + 0.5) * cs * Geo2.MPerNm, (key.y + 0.5) * cs * Geo2.MPerNm);
             var alts = byTrack.Values.Select(m => (double)m.Alt).OrderBy(v => v).ToList();
@@ -379,6 +399,85 @@ public sealed class RealBands
             band.Spots.Add(spot.ToArray());
         }
         return band;
+    }
+
+    /// <summary>A real track as whole numbers, a point every 0.5 / 1 / 2 / 4 nm by distance from the field.</summary>
+    private static int[] Pack(IReadOnlyList<(double t, V2 p, double alt)> tr)
+    {
+        var res = new List<int>(); V2? last = null;
+        for (var i = 0; i < tr.Count; i++)
+        {
+            var (_, p, alt) = tr[i];
+            if (p.Length > MaxNm * Geo2.MPerNm) continue;
+            // Long gaps between reports filled in along the line, so a turn point is never far from where it's looked for.
+            var from = last ?? p; var step = CellNm(p.Length / Geo2.MPerNm) * Geo2.MPerNm; var d = (p - from).Length;
+            if (last is not null && d < step && i < tr.Count - 1) continue;
+            int a = Math.Max(0, i - 2), b = Math.Min(tr.Count - 1, i + 2);
+            double len = 0; for (var k = a + 1; k <= b; k++) len += (tr[k].p - tr[k - 1].p).Length;
+            var dt = tr[b].t - tr[a].t;
+            var gs = dt > 5 ? Math.Clamp(len / Geo2.MPerNm / dt * 3600, 80, 650) : 0;
+            res.Add((int)Math.Round(p.X / Geo2.MPerNm * 100)); res.Add((int)Math.Round(p.Y / Geo2.MPerNm * 100)); res.Add((int)Math.Round(alt)); res.Add((int)Math.Round(gs));
+            last = p;
+        }
+        return res.ToArray();
+    }
+
+    /// <summary>A packed track read back.</summary>
+    public static List<(V2 p, double alt, double gs)> Unpack(int[] a)
+    {
+        var l = new List<(V2, double, double)>(a.Length / 4);
+        for (var i = 0; i + 3 < a.Length; i += 4) l.Add((new V2(a[i] / 100.0 * Geo2.MPerNm, a[i + 1] / 100.0 * Geo2.MPerNm), a[i + 2], a[i + 3] > 0 ? a[i + 3] : double.NaN));
+        return l;
+    }
+
+    private static double Flew(IReadOnlyList<(double t, V2 p, double alt)> t) { double s = 0; for (var i = 1; i < t.Count; i++) s += (t[i].p - t[i - 1].p).Length; return s / Geo2.MPerNm; }
+
+    /// <summary>The typical real flights: by the 15° they come from (or leave toward), those nearest the usual length there, taken in
+    /// turn so every direction real traffic uses is there.</summary>
+    private static List<int[]> Typical(List<List<(double t, V2 p, double alt)>> list, bool arrival, int max = 120)
+    {
+        bool Whole(List<(double t, V2 p, double alt)> t)
+        {
+            for (var i = 1; i < t.Count; i++) if ((t[i].p - t[i - 1].p).Length > 15 * Geo2.MPerNm) return false;   // no holes in it
+            return (arrival ? t[0].p : t[^1].p).Length > 25 * Geo2.MPerNm;
+        }
+        var queues = list.Where(Whole).GroupBy(t => (int)((arrival ? t[0].p : t[^1].p).Bearing / 15)).Select(g =>
+        {
+            var l = g.Select(t => (t, len: Flew(t), far: (arrival ? t[0].p : t[^1].p).Length / Geo2.MPerNm)).ToList();
+            var extra = l.Select(x => x.len - x.far).OrderBy(x => x).ElementAt(l.Count / 2);
+            return new Queue<List<(double, V2, double)>>(l.OrderByDescending(x => x.far > 60).ThenBy(x => Math.Abs(x.len - x.far - extra)).Select(x => x.t));
+        }).ToList();
+        var res = new List<int[]>();
+        while (res.Count < max && queues.Any(q => q.Count > 0))
+            foreach (var q in queues) if (q.Count > 0 && res.Count < max) res.Add(Pack(q.Dequeue()));
+        return res;
+    }
+
+    /// <summary>Real go-arounds in the arrivals to a runway: low on its final (under 2,500 ft, within 5 nm), then up 1,000 ft or more
+    /// and 3 nm or more away, then round to land on it: from the lowest point on. Up to 20, the usual length first.</summary>
+    private static List<int[]> RealGoArounds(List<List<(double t, V2 p, double alt)>> list, RunwayEnd e)
+    {
+        var nm = Geo2.MPerNm;
+        var found = new List<(List<(double t, V2 p, double alt)> t, double len)>();
+        foreach (var tr in list)
+        {
+            var low = -1; var min = double.MaxValue;
+            for (var i = 1; i < tr.Count; i++)
+            {
+                var (_, p, alt) = tr[i];
+                var onFinal = Math.Abs(e.Offset(p)) < 0.5 * nm && e.Along(p) > -5 * nm && e.Along(p) < e.LengthM + nm && Math.Abs(Geo2.Diff((p - tr[i - 1].p).Bearing, e.Heading)) < 30;
+                if (onFinal && alt < e.ElevationFt + 2500 && alt < min) { min = alt; low = i; }
+                else if (low >= 0 && alt > min + 1000 && (p - e.Threshold).Length > 3 * nm)
+                {
+                    var rest = tr.Skip(low).ToList(); var len = Flew(rest);
+                    if (len is > 10 and < 70 && (rest[^1].p - e.Threshold).Length < 3 * nm + e.LengthM) found.Add((rest, len));
+                    break;
+                }
+            }
+        }
+        if (found.Count == 0) return new();
+        var med = found.Select(x => x.len).OrderBy(x => x).ElementAt(found.Count / 2);
+        return found.OrderBy(x => Math.Abs(x.len - med)).Take(20).Select(x => Pack(x.t)).ToList();
     }
 
     /// <summary>How many values to leave out at each end: 2% of them, at most 5 (none under 50).</summary>

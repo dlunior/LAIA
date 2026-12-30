@@ -34,6 +34,74 @@ public sealed partial class TrafficWorld
         Log($"{Apt.Icao}: the new air core is {(use ? "ON (live test)" : "off — the current rules fly everything")}");
     }
 
+    private readonly Dictionary<string, int> _acOld = new();
+    /// <summary>Counts what still used LAIA's old rules, or was put off, while the air core is on.</summary>
+    private void AirCoreOld(string what) { if (UseAirCore) lock (_acOld) _acOld[what] = _acOld.GetValueOrDefault(what) + 1; }
+
+    /// <summary>
+    /// A go-around as real ones off this final were flown (agreed 10 Dec, built 30 Dec): from the real go-arounds learned for the
+    /// runway, the first clear of everyone for the next 4 minutes, from where the aircraft is round to the landing, at their
+    /// heights. False when none are known here.
+    /// </summary>
+    private bool FlyRealGoAround(Flight f, RunwayEnd rwy)
+    {
+        if (!UseAirCore || f.Test || f.Path is null) return false;
+        if (Bands?.For(rwy.Ident, true)?.GoArounds is not { Count: > 0 } list) { AirCoreOld("go-arounds (no real one known for the runway)"); return false; }
+        var nm = Geo2.MPerNm; var p = f.Pos; var dirNow = f.Path.At(Math.Clamp(f.S, 0, f.Path.Length)).dir;
+        (List<V2> pts, List<double> alt, List<double> gs)? pick = null; string? meets = null;
+        foreach (var raw in list)
+        {
+            var t = RealBands.Unpack(raw);
+            var i0 = t.FindIndex(q => rwy.Along(q.p) > rwy.Along(p) + 0.8 * nm || Math.Abs(rwy.Offset(q.p)) > 0.8 * nm);
+            if (i0 < 0) continue;
+            var use = t.Skip(i0).ToList();
+            while (use.Count > 3 && rwy.Along(use[^1].p) > -0.5 * nm) use.RemoveAt(use.Count - 1);
+            if (use.Count < 6 || rwy.Along(use[^1].p) > 0) continue;
+            var c = (new[] { p }.Concat(use.Select(q => q.p)).ToList(), new[] { f.AltFt }.Concat(use.Select(q => q.alt)).ToList(), new[] { f.Gs }.Concat(use.Select(q => q.gs)).ToList());
+            pick ??= c;
+            if (PlannedMeet(f, c.Item1) is { } m) { meets ??= m; continue; }
+            pick = c; meets = null; break;
+        }
+        if (pick is not { } w) { AirCoreOld("go-arounds (no real one usable from there)"); return false; }
+        var pts = w.pts.ToList(); var thr = pts.Count; pts.Add(rwy.Threshold); pts.Add(rwy.FarEnd);
+        f.Path = AirPath(pts, i => i >= thr ? 1 : i < w.gs.Count && !double.IsNaN(w.gs[i]) ? Math.Clamp(w.gs[i], 160, 250) : 190, 4000, from: f, fromDir: dirNow);
+        f.ThrS = f.Path.PointS[thr]; f.S = 0;
+        f.AirCore = false; f.AirCoreWay = null; f.RealGoAround = true;
+        f.LandingChecked = false; f.StableChecked = false;
+        f.SpeedLimits.Clear(); f.AltLimits.Clear(); f.Checks.Clear(); f.Fixes.Clear(); f.FixEtas.Clear();
+        for (var i = 1; i < w.pts.Count; i++)
+        {
+            var s = f.Path.PointS[i];
+            if (s < 5 * nm || s > f.ThrS - 5 * nm || f.AltLimits.Count > 0 && s - f.AltLimits[^1].S < 2 * nm) continue;
+            f.AltLimits.Add((s, Math.Round((w.alt[i] - 400) / 100) * 100, Math.Round((w.alt[i] + 400) / 100) * 100));
+        }
+        f.Route = $"a real go-around off {rwy.Ident}";
+        RefreshEta(f);
+        Log($"{f.Callsign}: flies a real go-around off {rwy.Ident}, {f.ThrS / nm:0} nm round to land{(meets is null ? "" : $" — each known one would come near {meets}; the separation watch has it")}");
+        return true;
+    }
+
+    /// <summary>
+    /// Out of room behind the one ahead, on the air core: on the final a real go-around; before it, a longer real way in that finds
+    /// most of the time. (Never for the pilot's separation: that turns off at once, as before.) False when neither fits.
+    /// </summary>
+    private bool RealBreakOff(Flight f, RunwayEnd rwy, string why)
+    {
+        if (!UseAirCore || f.Test || Bands?.For(rwy.Ident, true) is not { } band) return false;
+        if (UserCallsign.Length > 0 && why.Contains(UserCallsign)) { AirCoreOld("turned off for the pilot"); return false; }
+        var dth = (f.ThrS - f.S) / Geo2.MPerNm;
+        if (dth < 10 && band.GoArounds.Count > 0) { _breakoffs++; f.BreakOffs++; GoAround(f, why); return true; }
+        if (f.AirCore && !double.IsNaN(f.EtaSec))
+        {
+            var need = Math.Max(30, EarliestSlot(rwy.Runway, Time + f.EtaSec, f) - (Time + f.EtaSec));
+            f.AirCoreRetimeAt = -1e9;
+            var left = AirCoreRetime(f, need, why);
+            if (!double.IsNaN(left) && left < need * 0.6) { f.LastVector = Time; f.LastTrombone = Time; return true; }
+        }
+        AirCoreOld("break-offs (no real way that long)");
+        return false;
+    }
+
     /// <summary>Every 5 minutes: how much of the traffic flies on it and what its planning costs this machine.</summary>
     private void AirCoreReport()
     {
@@ -41,7 +109,7 @@ public sealed partial class TrafficWorld
         if (Time - _acSaidAt < 300) return;
         _acSaidAt = Time;
         var air = Flights.Where(f => !f.Done && !f.OnGround).ToList();
-        AirCoreSummary = $"{Apt.Icao}: {air.Count(f => f.AirCore)} of {air.Count} in the air on it; planning {_acPlans} times in 5 min, {(_acPlans > 0 ? _acMs / _acPlans : 0):0} ms on average, {_acMax:0} ms at most";
+        AirCoreSummary = $"{Apt.Icao}: {air.Count(f => f.AirCore || f.RealGoAround)} of {air.Count} in the air on it{(_acOld.Count == 0 ? "" : "; not on it so far: " + string.Join(", ", _acOld.OrderByDescending(x => x.Value).Select(x => $"{x.Key} {x.Value}")))}; planning {_acPlans} times in 5 min, {(_acPlans > 0 ? _acMs / _acPlans : 0):0} ms on average, {_acMax:0} ms at most";
         Log("New air core — " + AirCoreSummary);
         _acPlans = 0; _acMs = 0; _acMax = 0;
     }
@@ -56,6 +124,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     private bool TryAirCorePath(Flight f, RunwayEnd rwy, V2 start)
     {
+        if (UseAirCore && Bands?.For(rwy.Ident, true) is null) AirCoreOld($"arrivals to {rwy.Ident} (under 30 real ones)");
         if (!UseAirCore || Bands?.For(rwy.Ident, true) is not { } band) return false;
         var nm = Geo2.MPerNm;
         var lead = new List<V2>();
@@ -73,12 +142,12 @@ public sealed partial class TrafficWorld
         var way = AirCore.Median(band, rwy, p0, dir0, TailwindKt(Math.Max(f.AltFt, 3000), dir0));
         if (way is null)
         {
-            if (_airCoreNoted.Add("nomed" + f.Callsign)) Log($"{f.Callsign}: no real median way to {rwy.Ident} from {(p0 - rwy.Threshold).Length / nm:0} nm out ({AirCore.LastWhy}) — LAIA's own rules for it");
+            if (_airCoreNoted.Add("nomed" + f.Callsign)) Log($"{f.Callsign}: no real way to {rwy.Ident} from {(p0 - rwy.Threshold).Length / nm:0} nm out ({AirCore.LastWhy})");
             return false;
         }
         // The gate, from where it has joined the band: never a way that leaves it.
         // (From the spot where it joins — the way's own join, not the first point that happens to look inside toward the field.)
-        if (AirCore.Gate(band, way.Pts.Skip(Math.Max(0, way.Join)).ToList()) is { } outAt)
+        if (way.How != AirCore.FlownHow && AirCore.Gate(band, way.Pts.Skip(Math.Max(0, way.Join)).ToList()) is { } outAt)
         {
             if (_airCoreNoted.Add("gate" + f.Callsign)) Log($"{f.Callsign}: its median way to {rwy.Ident} leaves the real band {outAt:0} nm after joining it — not given; LAIA's own rules for it");
             return false;
@@ -316,7 +385,7 @@ public sealed partial class TrafficWorld
         if (!UseAirCore || f.Test || Bands?.For(rwy.Ident, false) is not { } band) return null;
         var dest = BearingTo(f.Other) ?? rwy.Heading;
         var way = AirCore.Departure(band, rwy, dest, TailwindKt(3000, rwy.Heading));
-        var gateOut = way is null ? null : AirCore.Gate(band, way.Pts.Skip(way.Join).ToList());
+        var gateOut = way is null || way.How == AirCore.FlownOutHow ? null : AirCore.Gate(band, way.Pts.Skip(way.Join).ToList());
         if (way is null || gateOut is not null)
         {
             var why = way is null ? AirCore.LastWhy ?? "no way found" : $"it left the band {gateOut:0.0} nm out";
