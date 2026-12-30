@@ -189,13 +189,21 @@ public static class AirCore
     /// </summary>
     private static List<int> Straighten(RealBands.Band b, IReadOnlyList<V2> pts, double windKt)
     {
+        // No corner sharper than 30° (the first try, 30 Dec, pulled the ways into long straights with 60–90° corners: the aircraft
+        // cut each corner on its turn and left the band — side to side within 45 nm went from 1–5% to 16–34%).
         var keep = new List<int> { 0 };
-        var i = 0;
+        var i = 0; var prev = double.NaN;
         while (i < pts.Count - 1)
         {
             var j = i + 1;
-            for (var k = Math.Min(pts.Count - 1, i + 60); k > i + 1; k--)
+            for (var k = Math.Min(pts.Count - 1, i + 40); k > i + 1; k--)
+            {
+                var brg = (pts[k] - pts[i]).Bearing;
+                if (!double.IsNaN(prev) && Math.Abs(Geo2.Diff(prev, brg)) > 30) continue;
+                if (k + 1 < pts.Count && Math.Abs(Geo2.Diff(brg, (pts[k + 1] - pts[k]).Bearing)) > 30) continue;
                 if (SegInside(b, pts[i], pts[k], windKt)) { j = k; break; }
+            }
+            if ((pts[j] - pts[i]).Length > 1) prev = (pts[j] - pts[i]).Bearing;
             keep.Add(j); i = j;
         }
         return keep;
