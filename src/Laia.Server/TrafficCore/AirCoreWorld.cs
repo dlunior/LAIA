@@ -34,6 +34,8 @@ public sealed partial class TrafficWorld
         Log($"{Apt.Icao}: the new air core is {(use ? "ON (live test)" : "off — the current rules fly everything")}");
     }
 
+    /// <summary>An arrival just made that has no real way in although its runway has real tracks: not flown (user, 30 Dec).</summary>
+    internal bool NoRealWayIn(Flight f) => UseAirCore && !f.AirCore && !f.Test && f.Kind == "arrival" && f.Rwy is { } r && Bands?.For(r.Ident, true) is not null;
     private readonly Dictionary<string, int> _acOld = new();
     /// <summary>Counts what still used LAIA's old rules, or was put off, while the air core is on.</summary>
     private void AirCoreOld(string what) { if (UseAirCore) lock (_acOld) _acOld[what] = _acOld.GetValueOrDefault(what) + 1; }

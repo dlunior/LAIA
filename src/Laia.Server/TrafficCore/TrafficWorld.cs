@@ -2377,7 +2377,7 @@ public sealed partial class TrafficWorld
         if (f is null && _takeWhy.Length == 0) _takeWhy = "its way in couldn't be built";
         // No real way in where there are real tracks: it isn't brought in on LAIA's old rules (user, 30 Dec: "completely remove the old rules
         // as an option for any field that has ADSB data"); it's tried again, from further on, and comes in when one fits.
-        if (f is not null && UseAirCore && !f.AirCore && !f.Test && f.Rwy is { } nrw && Bands?.For(nrw.Ident, true) is not null)
+        if (f is { Rwy: { } nrw } && NoRealWayIn(f))
         {
             Flights.Remove(f); AirCoreOld("arrival tries put off (no real way in from there yet)");
             _takeWhy = $"no real way in to {nrw.Ident} from there yet — brought in later";

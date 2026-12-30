@@ -202,6 +202,7 @@ public static class FlightReplay
             if (e is null) { why = "no runway"; return false; }
             var f = w.SpawnArrival(0, false, Leg(a.Callsign, a.Type, "", apt.Icao), (e, null), entry: (p, a.AltFt, Math.Max(a.AltFt, 10000)));
             if (f is null) { why = "its way in couldn't be built"; return false; }
+            if (w.NoRealWayIn(f)) { w.Flights.Remove(f); why = $"no real way in to {e.Ident} from there (live: brought in later)"; return false; }
             return true;
         }
         if (a.Kind == "departure")
