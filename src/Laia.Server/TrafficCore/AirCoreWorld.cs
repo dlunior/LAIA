@@ -46,6 +46,13 @@ public sealed partial class TrafficWorld
             if (_airCoreNoted.Add("nomed" + f.Callsign)) Log($"{f.Callsign}: no real median way to {rwy.Ident} from {(p0 - rwy.Threshold).Length / nm:0} nm out ({AirCore.LastWhy}) — LAIA's own rules for it");
             return false;
         }
+        // The gate, from where it has joined the band: never a way that leaves it.
+        var firstIn = way.Pts.FindIndex(q => RealBands.Look(band, q, (rwy.Threshold - q).Bearing).Inside);
+        if (firstIn >= 0 && AirCore.Gate(band, way.Pts.Skip(Math.Max(0, firstIn)).ToList()) is { } outAt)
+        {
+            if (_airCoreNoted.Add("gate" + f.Callsign)) Log($"{f.Callsign}: its median way to {rwy.Ident} leaves the real band {outAt:0} nm after joining it — not given; LAIA's own rules for it");
+            return false;
+        }
         SetAirCoreWay(f, rwy, band, lead.Prepend(start).Concat(way.Pts.Skip(1)).ToList(),
             Enumerable.Repeat(double.NaN, lead.Count + 1).Concat(way.Alt.Skip(1)).ToList(),
             Enumerable.Repeat(double.NaN, lead.Count + 1).Concat(way.Gs.Skip(1)).ToList(), way.How, way.MinAircraft);

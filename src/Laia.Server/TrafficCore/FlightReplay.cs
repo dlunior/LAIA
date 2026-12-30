@@ -123,6 +123,21 @@ public static class FlightReplay
             w.UserTrack = Geo2.Norm(p0.Track + Geo2.Diff(p1.Track, p0.Track) * k);
             w.UserOnGround = k < 0.5 ? p0.OnGround : p1.OnGround;
             w.WeekMinute = WeekMinute(now);
+            // The winds aloft of the day flown (the Open-Meteo archive), every 10 minutes: LAIA's aircraft fly in the same air
+            // the real ones did (29 Dec: with the surface wind at every height, they flew 60 kt faster over the ground than
+            // real traffic into a westbound headwind).
+            if (winds is not null && (w.Aloft is null || (int)Math.Round(w.Time * 2) % 1200 == 0))
+            {
+                var prof = new Wind[WindsAloft.ProfileSteps];
+                var ok = true;
+                for (var k = 0; k < prof.Length && ok; k++)
+                {
+                    if (winds.At(now, k * WindsAloft.ProfileStepFt) is not { } uv) { ok = false; break; }
+                    var kt = Math.Sqrt(uv.u * uv.u + uv.v * uv.v);
+                    prof[k] = new Wind(Geo2.Norm(Math.Atan2(-uv.u, -uv.v) * 180 / Math.PI), kt);
+                }
+                if (ok) { prof[0] = w.Wind; w.Aloft = prof; }
+            }
             w.Step(0.5);
             checks.Step(now);
             // Against the real bands every 10 s (step 1: measuring only).

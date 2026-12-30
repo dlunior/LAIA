@@ -84,9 +84,12 @@ public static class AirCore
             {
                 if (!joined)
                 {
-                    // Not in the band yet (taken over beyond it): toward the threshold until it's met.
+                    // Not in the band yet (taken over at its edge or beyond): toward the nearest part of the band within 25 nm
+                    // where real traffic was heading for the field (within 60° of it), else toward the field.
                     want = (rwy.Threshold - p).Bearing;
-                    how = "toward the field until it met the real band, then the real median way";
+                    var nearIn = JoinPoint(b, rwy, p, windKt);
+                    if (nearIn is { } jp) want = (jp - p).Bearing;
+                    how = "to the real band where real traffic joined it, then the real median way";
                 }
                 else
                 {
@@ -122,6 +125,24 @@ public static class AirCore
         }
         LastWhy = joined ? "didn't reach the final within 400 nm" : "never met the real band on the way toward the field";
         return null;
+    }
+
+    /// <summary>The nearest spot of the band within 25 nm where real aircraft were going within 60° of the way to the field (5 or
+    /// more), weighted toward the busier; null when none.</summary>
+    private static V2? JoinPoint(RealBands.Band b, RunwayEnd rwy, V2 p, double windKt)
+    {
+        V2? best = null; var bs = double.MaxValue;
+        for (var d = 1.0; d <= 25; d += d < 6 ? 1 : 2)
+            for (var a = 0; a < 360; a += 15)
+            {
+                var q = p + V2.FromBearing(a) * (d * Geo2.MPerNm);
+                var toField = (rwy.Threshold - q).Bearing;
+                var at = RealBands.Look(b, q, toField, windKt);
+                if (!at.Inside || double.IsNaN(at.Hdg) || Math.Abs(Geo2.Diff(at.Hdg, toField)) > 60) continue;
+                var score = d - Math.Log(at.Aircraft);
+                if (score < bs) { bs = score; best = q; }
+            }
+        return best;
     }
 
     /// <summary>The busiest spot in the band within about 2 nm of a point going about this way, or null.</summary>
