@@ -5099,6 +5099,7 @@ public sealed partial class TrafficWorld
     /// 1.8 nm apart). Null when clear.
     /// </summary>
     private double _userNextSince = double.NaN;
+    private bool _userNextOnRunway;
     private string? DepartureConflict(Flight f)
     {
         if (f.Kind != "departure" || f.Rwy is not { } rwy || f.Test) return null;
@@ -5140,6 +5141,11 @@ public sealed partial class TrafficWorld
         // turned onto 17; KATL DAL3193 off 27R, 8 s before he took 26L): about to go, so a departure whose way would meet his
         // waits — for up to 2 minutes from when he got there, so one who sits at the hold line doesn't stop the airport.
         if (userEnd is null) _userNextSince = double.NaN; else if (double.IsNaN(_userNextSince)) _userNextSince = Time;
+        // The two minutes start again once he's on the runway itself (30 Dec, KATL FFT3782: he'd waited two minutes at the hold
+        // line, so it was let go off 27R just as he turned onto 26L — 2.2 nm and 177 ft from him in the climb).
+        var userOnRunway = userEnd is not null && UserLiningUpOn(ur0, onRunwayOnly: true) is not null;
+        if (userOnRunway && !_userNextOnRunway) _userNextSince = Time;
+        _userNextOnRunway = userOnRunway;
         var userNext = userEnd is not null && !userRolling && Time - _userNextSince < 120;
         // His way out as real departures off that runway to his destination fly it (30 Dec: KLAX KAI97 off 25R and KATL FFT3782 off
         // 27R were released as if he'd fly straight out; he turned toward them): when known, it's looked at even for side by

@@ -1007,6 +1007,7 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - Departures the same: a real departure's own way out nearest the destination when the search finds none.
 - Real go-arounds learned per runway (up to 20) and flown, clear of everyone for 4 minutes; heights only from where they had climbed away. Break-offs become a longer real way in, a real flight's longer way, or a real go-around inside 10 nm.
 - Still LAIA's: runways with under 30 real tracks; go-arounds where none has been seen; turning off for the pilot's separation; taxi and runway safety. Counted in the "New air core — …" line ("not on it so far: …").
+- Others wait up to 2 minutes for the pilot lined up — counted again from when they are on the runway, not only from the hold line (KATL FFT3782).
 - Kept under a descending pilot at the pilot's own descent rate plus the shortfall (it trailed by about 400 ft).
 - The Learning PC builds bands for every airport it has real tracks for (BandsLoop), not only those with a recorded flight.
 - The old arrival and departure code is still there for the switch's Off and the cases above; it goes once live flights have proven the new core.
