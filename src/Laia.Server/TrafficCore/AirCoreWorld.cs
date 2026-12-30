@@ -142,6 +142,11 @@ public sealed partial class TrafficWorld
         var floor = f.Kind == "departure" ? f.P.V2 + 10 : dth < 12 ? f.P.Vapp + 10 : f.P.Vapp + 30;
         // Normally the real median (× the planned scale for spacing), never faster than the limits already applied.
         if (!double.IsNaN(at.GsMed) && dth > 8) targetIas = Math.Min(targetIas, Wind.Cas(Math.Max(110, at.GsMed * f.AirCoreScale - tail), f.AltFt));
+        // A departure flies the real departures' median speed there (29 Dec flight test, KEWR 22R: RPA3607 held at its initial
+        // climb speed, the band's slowest, with the pilot taking off behind it on the same departure — 1.3 nm, 1,000 ft): no
+        // slower than the median (91.117's 250 kt below 10,000 ft still holds).
+        if (f.Kind == "departure" && !double.IsNaN(at.GsMed))
+            targetIas = Math.Max(targetIas, Math.Min(f.AltFt < 10000 ? 250 : 999, Wind.Cas(Math.Max(110, at.GsMed - tail), f.AltFt)));
         var res = Math.Clamp(targetIas, Math.Max(floor, loIas), Math.Max(Math.Max(floor, loIas), hiIas));
         if (Math.Abs(res - targetIas) >= 10 && _airCoreNoted.Add($"spd{f.Callsign}{(res > targetIas ? "+" : "-")}"))
             Log($"{f.Callsign}: speed kept inside the real band — {targetIas:0} kt asked, {res:0} kt flown ({at.GsMin:0}–{at.GsMax:0} kt over the ground allowed there{(at.FromSimilarWind ? ", from real flights with about today's wind" : "")})");
@@ -259,14 +264,14 @@ public sealed partial class TrafficWorld
         var median = opts.FirstOrDefault(o => !o.How.StartsWith("an earlier") && !o.How.StartsWith("the downwind")) ?? opts[0];
         var others = Flights.Where(o => o != f && !o.Done && !o.OnGround && o.Path is not null && (o.Pos - f.Pos).Length < 80 * nm && Math.Abs(o.AltFt - f.AltFt) < 6000).ToList();
         var userOn = UserArr is not null && UserPos is { } up0 && !UserOnGround && (up0 - f.Pos).Length < 80 * nm && Math.Abs(UserAltFt - f.AltFt) < 6000 && _pwCum.Length > 1;
-        double bestScore = double.MaxValue, bestMin = double.NaN; AirCore.Way? best = null; var bestSc = 1.0;
+        double bestScore = double.MaxValue, bestMin = double.NaN, bestUser = double.MaxValue, bestUserT = double.NaN, bestUserNeed = 0; AirCore.Way? best = null; var bestSc = 1.0;
         foreach (var w in opts)
         {
             var cum = new double[w.Pts.Count];
             for (var i = 1; i < w.Pts.Count; i++) cum[i] = cum[i - 1] + (w.Pts[i] - w.Pts[i - 1]).Length;
             foreach (var sc in new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 })
             {
-                double score = Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40, minSep = double.MaxValue;
+                double score = Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40, minSep = double.MaxValue, minUser = double.MaxValue, minUserT = double.NaN, minUserNeed = 0;
                 var sAlong = 0.0; var k = 1; var tEnd = Math.Min(1200, w.Seconds / sc);
                 for (var t = 15.0; t <= tEnd; t += 15)
                 {
@@ -293,11 +298,12 @@ public sealed partial class TrafficWorld
                         var q = PointOnUserWay(UserS(t, uScale));
                         var d = (p - q).Length / nm;
                         if (d < minSep) minSep = d;
+                        if (d < minUser) { minUser = d; minUserT = t; minUserNeed = floor; }
                         var need = floor + 4;
                         if (d < need) score += (need - d) * 40;
                     }
                 }
-                if (score < bestScore) { bestScore = score; best = w; bestSc = sc; bestMin = minSep; }
+                if (score < bestScore) { bestScore = score; best = w; bestSc = sc; bestMin = minSep; bestUser = minUser; bestUserT = minUserT; bestUserNeed = minUserNeed; }
             }
         }
         if (best is null) return;
@@ -310,6 +316,32 @@ public sealed partial class TrafficWorld
             RefreshEta(f);
         }
         f.AirCoreHow = best.How;
+        // No real way and speed keeps it the minimum clear of the pilot laterally (29 Dec flight test, KEWR: UAL1079 planned
+        // "closest 0.4 nm" crossing the pilot for a minute, then 0.7 nm / 975 ft): 1,000 ft from the pilot instead, planned
+        // before they meet — below them when it's below, above when above — and only where real traffic flew that height
+        // (inside the band at this spot); the separation watch's later steps stay as the last net.
+        if (userOn && bestUser < bestUserNeed + 1 && bestUserT <= 300 && Time >= f.UserSepUntil)
+        {
+            var lk = RealBands.Look(band, f.Pos, f.Heading, tail);
+            string? what = null;
+            if (f.AltFt <= UserAltFt)
+            {
+                var c = Math.Floor((UserAltFt - 1000) / 100) * 100;
+                if (lk.Inside && !double.IsNaN(lk.AltLo) && c >= lk.AltLo && c >= Apt.ElevationFt + 1500) { f.UserSepCeil = c; f.UserSepFloor = double.NaN; what = $"descend to {c:N0} ft, 1,000 ft below you"; }
+            }
+            else
+            {
+                var fl = Math.Max(f.AltFt, Math.Ceiling((UserAltFt + 1000) / 100) * 100);
+                if (lk.Inside && !double.IsNaN(lk.AltHi) && fl <= lk.AltHi) { f.UserSepFloor = fl; f.UserSepCeil = double.NaN; what = fl > f.AltFt + 50 ? $"climb to {fl:N0} ft, 1,000 ft above you" : $"level at {f.AltFt:N0} ft, 1,000 ft or more above you"; }
+            }
+            if (what is not null)
+            {
+                f.UserSepUntil = Time + bestUserT + 90;
+                Log($"{f.Callsign}: planned clear of {UserCallsign} (you) by height — {what} (they'd be {bestUser:0.0} nm apart in {bestUserT / 60:0.0} min on the best real way; inside the real heights here, {lk.AltLo:N0}–{lk.AltHi:N0} ft)");
+            }
+            else if (_airCoreNoted.Add("novert" + f.Callsign))
+                Log($"{f.Callsign}: would pass {bestUser:0.0} nm from {UserCallsign} (you) in {bestUserT / 60:0.0} min and 1,000 ft from you is outside the real heights here ({lk.AltLo:N0}–{lk.AltHi:N0} ft) — the separation watch acts if it gets closer");
+        }
         var key = $"{best.How}|{bestSc:0.00}";
         if (key != f.AirCorePlanNote)
         {

@@ -269,58 +269,68 @@ public static class AirCore
     /// </summary>
     public static Way? Departure(RealBands.Band b, RunwayEnd rwy, double destBearing, double windKt = double.NaN)
     {
-        var p = rwy.FarEnd; var dir = rwy.Heading;
-        var pts = new List<V2> { p }; var alt = new List<double> { rwy.ElevationFt }; var gs = new List<double> { double.NaN };
-        double flown = 0, outRun = 0, turned = 0; var minN = int.MaxValue;
+        // By search (29 Dec: the step-by-step way out gave up at LAX 25R — "it left the band" — and those departures fell back
+        // to LAIA's own rules): straight on the runway heading for the first nm, then from spot to neighbouring spot of the
+        // band (5 or more real departures there going that way), never turning more than 60° from one spot to the next, the
+        // busier spots cheaper and, beyond 8 nm, the ones going toward the destination cheaper, out to 60 nm — or, where the
+        // band ends sooner, as far out as it goes (at least 8 nm).
         LastWhy = null;
-        for (var step = 0; step < 600; step++)
+        var nm = Geo2.MPerNm;
+        var pts = new List<V2> { rwy.FarEnd }; var alt = new List<double> { rwy.ElevationFt }; var gs = new List<double> { double.NaN };
+        var p0 = rwy.FarEnd;
+        for (var run = 0.5; run <= 1.0; run += 0.5)
         {
-            var r = (p - rwy.Threshold).Length / Geo2.MPerNm;
-            if (r > 60) break;
-            var stepNm = Math.Clamp(0.02 * r, 0.25, 1.0);
-            double want = dir;
-            RealBands.At pick = default; var bestScore = double.MaxValue;
-            if (flown >= 1)
-                foreach (var off in new[] { 0, -30, 30, -60, 60 })
-                {
-                    var at = RealBands.Look(b, p, Geo2.Norm(dir + off), windKt);
-                    if (!at.Inside || double.IsNaN(at.Hdg)) continue;
-                    // Toward the destination, gently: the angle off the destination, and half the turn it asks for.
-                    var score = Math.Abs(Geo2.Diff(at.Hdg, destBearing)) + 0.5 * Math.Abs(Geo2.Diff(dir, at.Hdg)) - 5 * Math.Log(at.Aircraft);
-                    if (score < bestScore) { bestScore = score; pick = at; }
-                }
-            else pick = RealBands.Look(b, p, dir, windKt);
-            if (pick.Inside)
-            {
-                outRun = 0; minN = Math.Min(minN, pick.Aircraft);
-                if (flown >= 1 && !double.IsNaN(pick.Hdg)) want = pick.Hdg;
-            }
-            else
-            {
-                outRun += stepNm;
-                if (outRun > Math.Max(1.5, 2 * (r < 30 ? 1 : 2))) break;
-            }
-            var turn = Math.Clamp(Geo2.Diff(dir, want), -MaxTurnPerNm * stepNm, MaxTurnPerNm * stepNm);
-            if (flown >= 1 && pick.Inside)
-            {
-                var maxT = MaxTurnPerNm * stepNm;
-                foreach (var dt in new[] { 0.0, 10, -10, 20, -20, 30, -30 })
-                {
-                    var t2 = Math.Clamp(turn + dt, -maxT, maxT);
-                    var d2 = Geo2.Norm(dir + t2);
-                    if (RealBands.Look(b, p + V2.FromBearing(d2) * (stepNm * Geo2.MPerNm), d2, windKt).Inside) { turn = t2; break; }
-                }
-            }
-            dir = Geo2.Norm(dir + turn); turned += turn;
-            if (Math.Abs(turned) > 400) { LastWhy = "would loop"; return null; }
-            p += V2.FromBearing(dir) * (stepNm * Geo2.MPerNm);
-            flown += stepNm;
-            pts.Add(p); alt.Add(pick.Inside ? pick.AltMed : double.NaN); gs.Add(pick.Inside ? pick.GsMed : double.NaN);
+            var q = rwy.FarEnd + rwy.Dir * (run * nm);
+            var a = RealBands.Look(b, q, rwy.Heading, windKt);
+            pts.Add(q); alt.Add(a.Inside ? a.AltMed : double.NaN); gs.Add(a.Inside ? a.GsMed : double.NaN);
+            p0 = q;
         }
-        // Back to the last point inside.
-        while (pts.Count > 2 && !RealBands.Look(b, pts[^1], (pts[^1] - pts[^2]).Bearing, windKt).Inside) { pts.RemoveAt(pts.Count - 1); alt.RemoveAt(alt.Count - 1); gs.RemoveAt(gs.Count - 1); }
-        double len = 0; for (var i = 1; i < pts.Count; i++) len += (pts[i] - pts[i - 1]).Length / Geo2.MPerNm;
-        if (len < 8) { LastWhy = $"only {len:0.0} nm inside the real departures' band"; return null; }
-        return new Way(pts, alt, gs, len, minN == int.MaxValue ? 0 : minN, "the real median way out");
+        var first = RealBands.Look(b, p0, rwy.Heading, windKt);
+        if (!first.Inside) { LastWhy = "no real departures a mile past the runway going its way"; return null; }
+        const double goalNm = 60;
+        double R(V2 q) => (q - rwy.Threshold).Length / nm;
+        static (int, int, double) Key(RealBands.At a) => ((int)Math.Round(a.Centre.X / 100), (int)Math.Round(a.Centre.Y / 100), Math.Round(double.IsNaN(a.Hdg) ? 0 : a.Hdg / 30));
+        var came = new Dictionary<(int, int, double), (RealBands.At at, (int, int, double)? prev, double g)>();
+        var open = new PriorityQueue<(RealBands.At at, double dir, double g), double>();
+        var k0 = Key(first);
+        came[k0] = (first, null, 0);
+        open.Enqueue((first, double.IsNaN(first.Hdg) ? rwy.Heading : first.Hdg, 0), Math.Max(0, goalNm - R(first.Centre)));
+        (int, int, double)? goal = null, far = null; double farR = 0, farG = 0; var expanded = 0;
+        while (open.Count > 0 && expanded < 40000)
+        {
+            var (cur, dir, g) = open.Dequeue();
+            var ck = Key(cur);
+            if (came.TryGetValue(ck, out var rec) && rec.g < g - 1e-6) continue;
+            expanded++;
+            var r = R(cur.Centre);
+            if (r > farR + 0.5 || (Math.Abs(r - farR) <= 0.5 && g < farG)) { farR = r; farG = g; far = ck; }
+            if (r >= goalNm) { goal = ck; break; }
+            var step = (r < 10 ? 0.5 : r < 30 ? 1 : r < 80 ? 2 : 4) * nm;
+            foreach (var off in new[] { 0, -20, 20, -45, 45, -60, 60 })
+            {
+                var d2 = Geo2.Norm(dir + off);
+                var nx = RealBands.Look(b, cur.Centre + V2.FromBearing(d2) * step, d2, windKt);
+                if (!nx.Inside) continue;
+                var nd = double.IsNaN(nx.Hdg) ? d2 : nx.Hdg;
+                if (Math.Abs(Geo2.Diff(d2, nd)) > 60) continue;
+                var len = (nx.Centre - cur.Centre).Length / nm;
+                if (len < 0.1) continue;
+                var toDest = r > 8 ? len * 0.6 * (1 - Math.Cos(Geo2.Diff(nd, destBearing) * Math.PI / 180)) : 0;
+                var ng = g + len * (1 + 1.5 / Math.Log(nx.Aircraft + 1)) + Math.Abs(off) / 60.0 * 0.3 + toDest;
+                var nk = Key(nx);
+                if (came.TryGetValue(nk, out var have) && have.g <= ng) continue;
+                came[nk] = (nx, ck, ng);
+                open.Enqueue((nx, nd, ng), ng + Math.Max(0, goalNm - R(nx.Centre)));
+            }
+        }
+        var end = goal ?? far;
+        if (end is null || (goal is null && farR < 8)) { LastWhy = $"only {farR:0.0} nm out through the real departures' band"; return null; }
+        var chain = new List<RealBands.At>();
+        for (var kk = end; kk is { } kv; kk = came[kv].prev) chain.Add(came[kv].at);
+        chain.Reverse();
+        var minN = int.MaxValue;
+        foreach (var a in chain) { pts.Add(a.Centre); alt.Add(a.AltMed); gs.Add(a.GsMed); minN = Math.Min(minN, a.Aircraft); }
+        double lenNm = 0; for (var i = 1; i < pts.Count; i++) lenNm += (pts[i] - pts[i - 1]).Length / nm;
+        return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, goal is null ? $"the real median way out, as far as the band goes ({farR:0} nm)" : "the real median way out");
     }
 }
