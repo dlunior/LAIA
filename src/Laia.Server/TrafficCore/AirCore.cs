@@ -114,14 +114,15 @@ public static class AirCore
                 if (Goal(cur, dir)) return ck;
                 var r = (cur.Centre - rwy.Threshold).Length / nm;
                 var step = (r < 10 ? 0.5 : r < 30 ? 1 : r < 80 ? 2 : 4) * nm;
-                foreach (var off in new[] { 0, -20, 20, -45, 45, -60, 60 })
+                foreach (var off in new[] { 0, -10, 10, -20, 20, -30, 30, -45, 45, -60, 60 })
                 {
                     var d2 = Geo2.Norm(dir + off);
                     var nx = RealBands.Look(b, cur.Centre + V2.FromBearing(d2) * step, d2, windKt);
                     if (!nx.Inside) continue;
+                    if (Math.Abs(off) > Math.Max(15, 45 * step / nm)) continue;   // no tighter than about 45° a mile (30 Dec: departures turned 120°/nm near the field and flew 1–2 km off their ways)
                     var nd = double.IsNaN(nx.Hdg) ? d2 : nx.Hdg;
                     // Real aircraft there were going about the way it would be going (not across or against it).
-                    if (Math.Abs(Geo2.Diff(d2, nd)) > 60) continue;
+                    if (Math.Abs(Geo2.Diff((nx.Centre - cur.Centre).Bearing, nd)) > 45 || Math.Abs(Geo2.Diff(dir, (nx.Centre - cur.Centre).Bearing)) > Math.Max(15, 45 * step / nm) + 10) continue;
                     var len = (nx.Centre - cur.Centre).Length / nm;
                     if (len < 0.1) continue;
                     // Inside too going the way the line between the spots runs (the gate judges each point by that).
@@ -130,7 +131,7 @@ public static class AirCore
                     var nk = Key(nx);
                     if (came.TryGetValue(nk, out var have) && have.g <= ng) continue;
                     came[nk] = (nx, ck, ng);
-                    open.Enqueue((nx, nd, ng), ng + H(nx));
+                    open.Enqueue((nx, (nx.Centre - cur.Centre).Bearing, ng), ng + H(nx));
                 }
             }
             return null;
@@ -394,13 +395,14 @@ public static class AirCore
             if (r > farR + 0.5 || (Math.Abs(r - farR) <= 0.5 && g < farG)) { farR = r; farG = g; far = ck; }
             if (r >= goalNm) { goal = ck; break; }
             var step = (r < 10 ? 0.5 : r < 30 ? 1 : r < 80 ? 2 : 4) * nm;
-            foreach (var off in new[] { 0, -20, 20, -45, 45, -60, 60 })
+            foreach (var off in new[] { 0, -10, 10, -20, 20, -30, 30, -45, 45, -60, 60 })
             {
                 var d2 = Geo2.Norm(dir + off);
                 var nx = RealBands.Look(b, cur.Centre + V2.FromBearing(d2) * step, d2, windKt);
                 if (!nx.Inside) continue;
+                if (Math.Abs(off) > Math.Max(15, 45 * step / nm)) continue;
                 var nd = double.IsNaN(nx.Hdg) ? d2 : nx.Hdg;
-                if (Math.Abs(Geo2.Diff(d2, nd)) > 60) continue;
+                if (Math.Abs(Geo2.Diff((nx.Centre - cur.Centre).Bearing, nd)) > 45 || Math.Abs(Geo2.Diff(dir, (nx.Centre - cur.Centre).Bearing)) > Math.Max(15, 45 * step / nm) + 10) continue;
                 var len = (nx.Centre - cur.Centre).Length / nm;
                 if (len < 0.1) continue;
                 if (!RealBands.Look(b, nx.Centre, (nx.Centre - cur.Centre).Bearing, windKt).Inside) continue;
@@ -409,7 +411,7 @@ public static class AirCore
                 var nk = Key(nx);
                 if (came.TryGetValue(nk, out var have) && have.g <= ng) continue;
                 came[nk] = (nx, ck, ng);
-                open.Enqueue((nx, nd, ng), ng + Math.Max(0, goalNm - R(nx.Centre)));
+                open.Enqueue((nx, (nx.Centre - cur.Centre).Bearing, ng), ng + Math.Max(0, goalNm - R(nx.Centre)));
             }
         }
         var end = goal ?? far;
