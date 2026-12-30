@@ -394,6 +394,18 @@ public sealed partial class TrafficWorld
         var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, 6);
         if (opts.Count == 0) return;
         var median = opts.FirstOrDefault(o => !o.How.StartsWith("an earlier") && !o.How.StartsWith("the downwind")) ?? opts[0];
+        // The way it's flying now is one of the choices, and the one kept unless another is clearly better (30 Dec: picked afresh every
+        // minute, aircraft flipped between the median, a longer downwind and an earlier turn, and their landing times with them).
+        AirCore.Way? current = null;
+        if (f.AirCoreWay is { } cw && cw.Pts.Count > 3)
+        {
+            var rem = (f.ThrS - f.S) / nm; var go = 0.0; var from = cw.Pts.Count - 1;
+            for (var i = cw.Pts.Count - 2; i >= 0; i--) { go += (cw.Pts[i + 1] - cw.Pts[i]).Length / nm; if (go > rem - 0.3) break; from = i; }
+            if (cw.Pts.Count - from >= 3 && (cw.Pts[from] - f.Pos).Length < 8 * nm)
+                current = new AirCore.Way(new[] { f.Pos }.Concat(cw.Pts.Skip(from)).ToList(), new[] { double.NaN }.Concat(cw.Alt.Skip(from)).ToList(),
+                    new[] { cw.Gs[from] }.Concat(cw.Gs.Skip(from)).ToList(), rem, cw.MinAircraft, cw.How);
+            if (current is not null) opts = new[] { current }.Concat(opts).ToList();
+        }
         var others = Flights.Where(o => o != f && !o.Done && !o.OnGround && o.Path is not null && (o.Pos - f.Pos).Length < 80 * nm && Math.Abs(o.AltFt - f.AltFt) < 6000).ToList();
         var userOn = UserArr is not null && UserPos is { } up0 && !UserOnGround && (up0 - f.Pos).Length < 80 * nm && Math.Abs(UserAltFt - f.AltFt) < 12000 && _pwCum.Length > 1;
         // The one it follows to the runway, the pilot included (30 Dec, KLAX FFT3308: behind the pilot for 25L, yet sped up to 105%
@@ -414,7 +426,7 @@ public sealed partial class TrafficWorld
             foreach (var sc in new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 })
             {
                 if (sc < 1 && Time < f.UserBoostUntil) continue;   // the pilot is catching it: not slowed
-                double score = Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40, minSep = double.MaxValue, minUser = double.MaxValue, minUserT = double.NaN, minUserNeed = 0; V2 minUserP = default; double minUserDir = 0;
+                double score = (ReferenceEquals(w, current) ? -25 : 0) + Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40, minSep = double.MaxValue, minUser = double.MaxValue, minUserT = double.NaN, minUserNeed = 0; V2 minUserP = default; double minUserDir = 0;
                 double lands = 0;
                 for (var i = 1; i < w.Pts.Count; i++) lands += (cum[i] - cum[i - 1]) / nm / Math.Max(Math.Max(100, lo[i]), (double.IsNaN(w.Gs[i]) ? 200 : w.Gs[i]) * sc) * 3600;
                 if (!double.IsNaN(landNoSooner)) score += Math.Min(400, Math.Max(0, landNoSooner - lands)) * 1.5;
@@ -462,7 +474,7 @@ public sealed partial class TrafficWorld
             }
         }
         if (best is null) return;
-        var change = Math.Abs(best.LengthNm - (f.ThrS - f.S) / nm) > 0.8 || best.How != f.AirCoreHow;
+        var change = !ReferenceEquals(best, current) && (Math.Abs(best.LengthNm - (f.ThrS - f.S) / nm) > 0.8 || best.How != f.AirCoreHow);
         f.AirCoreScale = bestSc;
         if (change)
         {

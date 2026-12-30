@@ -153,7 +153,8 @@ public static class AirCore
         var joined = !first.Inside || Key(chain[0]) != Key(first);
         var pts = new List<V2>(lead); var alt = Enumerable.Repeat(double.NaN, lead.Count).ToList(); var gs = Enumerable.Repeat(double.NaN, lead.Count).ToList();
         var minN = int.MaxValue;
-        foreach (var a in chain) { pts.Add(a.Centre); alt.Add(a.AltMed); gs.Add(a.GsMed); minN = Math.Min(minN, a.Aircraft); }
+        var smooth = Smooth(b, chain.Select(a => a.Centre).ToList(), windKt);
+        for (var i = 0; i < chain.Count; i++) { var a = chain[i]; pts.Add(smooth[i]); alt.Add(a.AltMed); gs.Add(a.GsMed); minN = Math.Min(minN, a.Aircraft); }
         // Down the final to the threshold.
         var along = rwy.Along(pts[^1]);
         for (var d = -along / nm - 1; d > 0.5; d -= 1)
@@ -165,6 +166,24 @@ public static class AirCore
         pts.Add(rwy.Threshold); alt.Add(rwy.ElevationFt + 50); gs.Add(gs[^1]);
         double lenNm = 0; for (var i = 1; i < pts.Count; i++) lenNm += (pts[i] - pts[i - 1]).Length / nm;
         return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, joined || lead.Count > 1 ? "to the real band where real traffic joined it, then the real median way" : "the real median way", lead.Count);
+    }
+
+    /// <summary>
+    /// The spot-to-spot way with its zig-zag taken out (30 Dec: ways through neighbouring spots' centres turned 400–900° in their
+    /// first 25 nm; the aircraft flew wide of the corners and no landing time held): each point moved toward the middle of
+    /// its neighbours, a few times over, only where it stays inside the band; the ends stay put.
+    /// </summary>
+    private static List<V2> Smooth(RealBands.Band b, List<V2> p, double windKt)
+    {
+        if (p.Count < 4) return p;
+        var q = p.ToList();
+        for (var pass = 0; pass < 4; pass++)
+            for (var i = 1; i < q.Count - 1; i++)
+            {
+                var m = q[i - 1] * 0.25 + q[i] * 0.5 + q[i + 1] * 0.25;
+                if (RealBands.Look(b, m, (q[i + 1] - q[i - 1]).Bearing, windKt).Inside) q[i] = m;
+            }
+        return Gate(b, q) is null ? q : p;
     }
 
     /// <summary>The spots within 60 nm an aircraft at <paramref name="p"/> could join the band at: 5 or more real aircraft there
@@ -376,7 +395,8 @@ public static class AirCore
         for (var kk = end; kk is { } kv; kk = came[kv].prev) chain.Add(came[kv].at);
         chain.Reverse();
         var minN = int.MaxValue; var join = pts.Count;
-        foreach (var a in chain) { pts.Add(a.Centre); alt.Add(a.AltMed); gs.Add(a.GsMed); minN = Math.Min(minN, a.Aircraft); }
+        var smooth = Smooth(b, chain.Select(a => a.Centre).ToList(), windKt);
+        for (var i = 0; i < chain.Count; i++) { var a = chain[i]; pts.Add(smooth[i]); alt.Add(a.AltMed); gs.Add(a.GsMed); minN = Math.Min(minN, a.Aircraft); }
         double lenNm = 0; for (var i = 1; i < pts.Count; i++) lenNm += (pts[i] - pts[i - 1]).Length / nm;
         return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, goal is null ? $"the real median way out, as far as the band goes ({farR:0} nm)" : "the real median way out", join);
     }
