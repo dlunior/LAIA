@@ -37,6 +37,9 @@ public static class AirCore
         }
     }
 
+    /// <summary>Why the last <see cref="Median"/> on this thread gave up (for the log).</summary>
+    [ThreadStatic] public static string? LastWhy;
+
     /// <summary>The most an airliner turns in one step of the way (degrees per nm flown): about a standard-rate turn at 250 kt.</summary>
     private const double MaxTurnPerNm = 45;
 
@@ -56,6 +59,7 @@ public static class AirCore
         var how = "the real median way";
         var joined = false;
         var forced = 0.0;
+        LastWhy = null;
         for (var step = 0; step < 2000 && flown < 400; step++)
         {
             var r = (p - rwy.Threshold).Length / Geo2.MPerNm;
@@ -87,10 +91,12 @@ public static class AirCore
                 else
                 {
                     outRun += stepNm;
-                    if (outRun > 1.5) return null;
+                    // Out of the band for more than 1.5 nm (or two spots' width far out, where spots are 2–4 nm): given up.
+                    if (outRun > Math.Max(1.5, 2 * (r < 30 ? 1 : r < 80 ? 2 : 4)))
+                    { LastWhy = $"left the real band {r:0} nm from the runway, going {Geo2.Norm(dir):000}°, after {flown:0} nm"; return null; }
                     // Back toward the busiest spot close by.
                     var back = Busiest(b, p, dir, windKt);
-                    if (back is null) return null;
+                    if (back is null) { LastWhy = $"left the real band {r:0} nm from the runway, going {Geo2.Norm(dir):000}°, nothing near to go back to"; return null; }
                     want = (back.Value - p).Bearing;
                 }
             }
@@ -109,11 +115,12 @@ public static class AirCore
             var turn = Math.Clamp(Geo2.Diff(dir, want), -MaxTurnPerNm * stepNm, MaxTurnPerNm * stepNm);
             dir = Geo2.Norm(dir + turn);
             turned += Math.Abs(turn);
-            if (turned > 540) return null;
+            if (turned > 540) { LastWhy = $"turned more than 540° in all ({r:0} nm from the runway)"; return null; }
             p += V2.FromBearing(dir) * (stepNm * Geo2.MPerNm);
             flown += stepNm;
             pts.Add(p); alt.Add(at.Inside ? at.AltMed : double.NaN); gs.Add(at.Inside ? at.GsMed : double.NaN);
         }
+        LastWhy = joined ? "didn't reach the final within 400 nm" : "never met the real band on the way toward the field";
         return null;
     }
 

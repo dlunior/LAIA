@@ -43,7 +43,7 @@ public sealed partial class TrafficWorld
         var way = AirCore.Median(band, rwy, p0, dir0, TailwindKt(Math.Max(f.AltFt, 3000), dir0));
         if (way is null)
         {
-            if (_airCoreNoted.Add("nomed" + rwy.Ident)) Log($"{f.Callsign}: no real median way to {rwy.Ident} from {(p0 - rwy.Threshold).Length / nm:0} nm out — LAIA's own rules for it (the air core needs it inside the real band)");
+            if (_airCoreNoted.Add("nomed" + f.Callsign)) Log($"{f.Callsign}: no real median way to {rwy.Ident} from {(p0 - rwy.Threshold).Length / nm:0} nm out ({AirCore.LastWhy}) — LAIA's own rules for it");
             return false;
         }
         SetAirCoreWay(f, rwy, band, lead.Prepend(start).Concat(way.Pts.Skip(1)).ToList(),
