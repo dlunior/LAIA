@@ -5089,6 +5089,7 @@ public sealed partial class TrafficWorld
     /// releasing it (9 Dec, KSLC: DAL50 and DAL1623, 2 min 43 s apart off 16L on different vectors, met at 5,000 ft,
     /// 1.8 nm apart). Null when clear.
     /// </summary>
+    private double _userNextSince = double.NaN;
     private string? DepartureConflict(Flight f)
     {
         if (f.Kind != "departure" || f.Rwy is not { } rwy || f.Test) return null;
@@ -5124,22 +5125,33 @@ public sealed partial class TrafficWorld
         // climb-out, 2.6–2.9 nm and 509–829 ft): flown straight on at their speed and vertical speed — the take-off waits.
         // …and the pilot rolling for take-off (KATL: DAL3193 was released with the pilot still rolling on 26L — not in the
         // air yet, so not looked at; both lifted off within a minute): flown as a departure from where they are.
-        var userRolling = UserOnGround && UserGs > 40 && string.Equals(UserOrigin, Apt.Icao, StringComparison.OrdinalIgnoreCase) && UserPos is { } ur0 && Apt.Ends.Any(e => Math.Abs(e.Offset(ur0)) < e.WidthM && e.Along(ur0) > -50 && e.Along(ur0) < e.LengthM && Math.Abs(Geo2.Diff(e.Heading, UserTrack)) < 20);
-        if (UserPos is { } up && (!UserOnGround || userRolling) && up.Length < 30 * nm && !LegalDepartingBeside(f, up))
+        var userEnd = UserPos is { } ur0 ? UserLiningUpOn(ur0, onRunwayOnly: false) : null;
+        var userRolling = userEnd is not null && UserGs > 40;
+        // …and the pilot lined up or turning onto a runway (30 Dec, the recorded flights: KMSP DAL2558 off 12L, released as he
+        // turned onto 17; KATL DAL3193 off 27R, 8 s before he took 26L): about to go, so a departure whose way would meet his
+        // waits — for up to 2 minutes from when he got there, so one who sits at the hold line doesn't stop the airport.
+        if (userEnd is null) _userNextSince = double.NaN; else if (double.IsNaN(_userNextSince)) _userNextSince = Time;
+        var userNext = userEnd is not null && !userRolling && Time - _userNextSince < 120;
+        if (UserPos is { } up && (!UserOnGround || userRolling || userNext) && up.Length < 30 * nm && !LegalDepartingBeside(f, up))
         {
-            var uv = V2.FromBearing(UserTrack) * (Math.Max(UserGs, 120) * Kt);
-            var uClimb = userRolling ? Perf.For(string.IsNullOrEmpty(UserType) ? "B738" : UserType).ClimbFpm : Math.Clamp(UserVs, -3000, 4000);
+            var ground = userRolling || userNext;
+            var uDir = ground ? userEnd!.Heading : UserTrack;
+            var uv = V2.FromBearing(uDir) * (Math.Max(UserGs, ground ? 150 : 120) * Kt);
+            var uClimb = ground ? Perf.For(string.IsNullOrEmpty(UserType) ? "B738" : UserType).ClimbFpm : Math.Clamp(UserVs, -3000, 4000);
+            // When he goes isn't known while he's lining up: going at once, and half a minute or a minute later.
+            foreach (var wait in userNext ? new[] { 15.0, 45, 75 } : new[] { 0.0 })
             for (var t = 40.0; t <= 300; t += 15)
             {
+                var tu = Math.Max(0, t - wait);
                 var pf = At(1800 + (t - 35) * 190 * Kt);
                 var zf = rwy.ElevationFt + (t - 35) * f.P.ClimbFpm * 0.8 / 60;
-                var zu = userRolling ? Apt.ElevationFt + Math.Max(0, t - 20) * uClimb / 60 : UserAltFt + uClimb * Math.Min(t, 120) / 60;
+                var zu = ground ? Apt.ElevationFt + Math.Max(0, tu - (userNext ? 35 : 20)) * uClimb / 60 : UserAltFt + uClimb * Math.Min(t, 120) / 60;
                 // A climbing pilot levels where departures here level (the same initial altitude LAIA's own get), not
                 // straight up at their vertical speed (KATL: the pilot climbing 3,000 ft/min looked 6,000 ft clear; he
                 // levelled near 4,000 and DAL3193 met him there).
-                if ((UserVs > 0 || userRolling) && !double.IsNaN(f.TopAltFt) && f.TopAltFt > 0) zu = Math.Min(zu, Math.Max(UserAltFt, f.TopAltFt));
+                if ((UserVs > 0 || ground) && !double.IsNaN(f.TopAltFt) && f.TopAltFt > 0) zu = Math.Min(zu, Math.Max(UserAltFt, f.TopAltFt));
                 if (zf > (double.IsNaN(f.TopAltFt) || f.TopAltFt <= 0 ? double.MaxValue : f.TopAltFt)) zf = f.TopAltFt;
-                if ((pf - (up + uv * t)).Length < 3 * nm && Math.Abs(zf - zu) < 1000) return $"{UserCallsign} (you)";
+                if ((pf - (up + uv * tu)).Length < 3 * nm && Math.Abs(zf - zu) < 1000) return $"{UserCallsign} (you)";
             }
         }
         // The planned cross-check (user, 10 Dec): this airport's arrivals and missed approaches, the neighbouring fields'

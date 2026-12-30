@@ -331,6 +331,12 @@ public sealed partial class TrafficWorld
         var median = opts.FirstOrDefault(o => !o.How.StartsWith("an earlier") && !o.How.StartsWith("the downwind")) ?? opts[0];
         var others = Flights.Where(o => o != f && !o.Done && !o.OnGround && o.Path is not null && (o.Pos - f.Pos).Length < 80 * nm && Math.Abs(o.AltFt - f.AltFt) < 6000).ToList();
         var userOn = UserArr is not null && UserPos is { } up0 && !UserOnGround && (up0 - f.Pos).Length < 80 * nm && Math.Abs(UserAltFt - f.AltFt) < 12000 && _pwCum.Length > 1;
+        // The one it follows to the runway, the pilot included (30 Dec, KLAX FFT3308: behind the pilot for 25L, yet sped up to 105%
+        // by a look that counted only the crossing distances — 1.8 nm behind him on the final): each way and speed is also
+        // judged by when it gets to the runway, and one that gets there too soon behind the one ahead costs by the second.
+        var lead = f.Seq > 1 ? (UserArr is { } ua && ua.Rwy?.Runway == rwy.Runway && ua.Seq == f.Seq - 1 ? ua
+            : Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.Seq == f.Seq - 1)) : null;
+        var landNoSooner = lead is not null && !double.IsNaN(lead.EtaSec) && lead.EtaSec > 0 ? lead.EtaSec + ThresholdGapNeeded(lead, f, forDepartures: false) + 10 : double.NaN;
         double bestScore = double.MaxValue, bestMin = double.NaN, bestUser = double.MaxValue, bestUserT = double.NaN, bestUserNeed = 0; V2 bestUserP = default; double bestUserDir = 0; AirCore.Way? best = null; var bestSc = 1.0;
         foreach (var w in opts)
         {
@@ -339,6 +345,7 @@ public sealed partial class TrafficWorld
             foreach (var sc in new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 })
             {
                 double score = Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40, minSep = double.MaxValue, minUser = double.MaxValue, minUserT = double.NaN, minUserNeed = 0; V2 minUserP = default; double minUserDir = 0;
+                if (!double.IsNaN(landNoSooner)) score += Math.Min(400, Math.Max(0, landNoSooner - w.Seconds / sc)) * 1.5;
                 var sAlong = 0.0; var k = 1; var tEnd = Math.Min(1200, w.Seconds / sc);
                 for (var t = 15.0; t <= tEnd; t += 15)
                 {

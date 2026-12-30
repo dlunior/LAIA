@@ -1204,10 +1204,39 @@ public sealed partial class TrafficWorld
     /// <summary>The user holding short of this runway since before this time (first in line), for LAIA's departures.</summary>
     internal bool UserFirstAt(int runway, double since) => !double.IsNaN(_userHoldSince) && _userHoldRwy == runway && _userHoldSince < since - 0.5 && UserOnGround;
     private RunwayEnd? _userDepRwy; private string _userDepSet = "", _userDepNotice = ""; private double _userDepNoticeAt = -1e9;
+    private bool _userDepOn;
+    /// <summary>
+    /// The runway end the user is on, pointing down it, or — unless <paramref name="onRunwayOnly"/> — is about to take: on the
+    /// ground at their departure airport, within 100 m of the runway near its start. Null otherwise, and after landing here.
+    /// </summary>
+    internal RunwayEnd? UserLiningUpOn(V2 u, bool onRunwayOnly)
+    {
+        if (!UserOnGround || _userLandedHere || !string.Equals(UserOrigin, Apt.Icao, StringComparison.OrdinalIgnoreCase)) return null;
+        var on = Apt.Ends.FirstOrDefault(e => Math.Abs(e.Offset(u)) < e.WidthM / 2 + 5 && e.Along(u) > -50 && e.Along(u) < e.LengthM * (UserGs > 40 ? 1 : 0.6)
+            && Math.Abs(Geo2.Diff(e.Heading, UserTrack)) < 20);
+        if (on is not null || onRunwayOnly) return on;
+        return Apt.Ends.Where(e => Math.Abs(e.Offset(u)) < 100 && e.Along(u) > -150 && e.Along(u) < 700).OrderBy(e => Math.Abs(e.Offset(u))).FirstOrDefault();
+    }
     /// <summary>The user's departure runway (see <see cref="DepartureQueue"/>), chosen once per runway set-up.</summary>
     internal RunwayEnd? UserDepartureRunway(V2 u)
     {
         var inUse = DepRwys.Count > 0 ? DepRwys : DepRwy is { } d1 ? new List<RunwayEnd> { d1 } : new List<RunwayEnd>();
+        // The runway the user is really on wins over the guess (30 Dec, the recorded flights: he took off from 17 at KMSP while
+        // LAIA expected 12L, and from 26L at KATL while it expected 27R — a new taxi route every second or two while he rolled,
+        // and its own departures released as if he were elsewhere).
+        if (UserLiningUpOn(u, onRunwayOnly: true) is { } on)
+        {
+            if (_userDepRwy?.Ident != on.Ident)
+            {
+                Log($"{UserCallsign} (you): departing {on.Ident} — you're lined up on it (expected {_userDepRwy?.Ident ?? "none"})");
+                _userDepNotice = ""; _userTaxiRoute = null; UserTaxi = null;
+            }
+            _userDepRwy = on; _userDepOn = true;
+            return on;
+        }
+        // Off it again on the ground without taking off: back to the airport's own runways.
+        if (_userDepOn && UserOnGround && UserGs < 30 && _userDepRwy is { } was && Math.Abs(was.Offset(u)) > 150) { _userDepOn = false; _userDepRwy = null; }
+        if (_userDepOn) return _userDepRwy;
         if (inUse.Count == 0) return null;
         var set = string.Join("/", inUse.Select(e => e.Ident));
         if (_userDepRwy is not null && set == _userDepSet) return _userDepRwy;
