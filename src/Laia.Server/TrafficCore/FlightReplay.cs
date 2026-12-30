@@ -130,11 +130,11 @@ public static class FlightReplay
             {
                 var prof = new Wind[WindsAloft.ProfileSteps];
                 var ok = true;
-                for (var k = 0; k < prof.Length && ok; k++)
+                for (var lv = 0; lv < prof.Length && ok; lv++)
                 {
-                    if (winds.At(now, k * WindsAloft.ProfileStepFt) is not { } uv) { ok = false; break; }
+                    if (winds.At(now, lv * WindsAloft.ProfileStepFt) is not { } uv) { ok = false; break; }
                     var kt = Math.Sqrt(uv.u * uv.u + uv.v * uv.v);
-                    prof[k] = new Wind(Geo2.Norm(Math.Atan2(-uv.u, -uv.v) * 180 / Math.PI), kt);
+                    prof[lv] = new Wind(Geo2.Norm(Math.Atan2(-uv.u, -uv.v) * 180 / Math.PI), kt);
                 }
                 if (ok) { prof[0] = w.Wind; w.Aloft = prof; }
             }
