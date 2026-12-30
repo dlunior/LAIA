@@ -247,8 +247,11 @@ public sealed partial class TrafficWorld
     /// </summary>
     private void AirCorePlan(Flight f, string why)
     {
-        if (!f.AirCore || f.Done || f.OnGround || f.Rwy is not { } rwy || Bands?.For(rwy.Ident, true) is not { } band) return;
+        if (!f.AirCore || f.Done || f.OnGround || f.Phase == "go-around" || f.WentAround || f.Rwy is not { } rwy || Bands?.For(rwy.Ident, true) is not { } band) return;
         f.AirCorePlannedAt = Time; f.AirCoreUrgent = false;
+        // The pilot as they're really flying: their way at their speed now when they're slower than the usual speeds there.
+        var uScale = 1.0;
+        if (UserArr is not null && _pwCum.Length > 1) { var model = UserS(15) / 15; if (model > 1) uScale = Math.Clamp(UserGs * Kt / model, 0.6, 1.0); }
         var nm = Geo2.MPerNm;
         var tail = TailwindKt(f.AltFt, f.Heading);
         var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, 6);
@@ -261,7 +264,7 @@ public sealed partial class TrafficWorld
         {
             var cum = new double[w.Pts.Count];
             for (var i = 1; i < w.Pts.Count; i++) cum[i] = cum[i - 1] + (w.Pts[i] - w.Pts[i - 1]).Length;
-            foreach (var sc in new[] { 1.0, 0.95, 0.9, 1.05, 0.85 })
+            foreach (var sc in new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 })
             {
                 double score = Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40, minSep = double.MaxValue;
                 var sAlong = 0.0; var k = 1; var tEnd = Math.Min(1200, w.Seconds / sc);
@@ -287,7 +290,7 @@ public sealed partial class TrafficWorld
                     }
                     if (userOn)
                     {
-                        var q = PointOnUserWay(UserS(t));
+                        var q = PointOnUserWay(UserS(t, uScale));
                         var d = (p - q).Length / nm;
                         if (d < minSep) minSep = d;
                         var need = floor + 4;
@@ -321,7 +324,7 @@ public sealed partial class TrafficWorld
     {
         if (!UseAirCore) return;
         var n = 0;
-        foreach (var f in Flights.Where(x => x.AirCore && x.Kind == "arrival" && !x.Done && !x.OnGround && x.Path is not null && (x.ThrS - x.S) / Geo2.MPerNm > 6)
+        foreach (var f in Flights.Where(x => x.AirCore && x.Kind == "arrival" && !x.Done && !x.OnGround && x.Path is not null && x.Phase != "go-around" && !x.WentAround && (x.ThrS - x.S) / Geo2.MPerNm > 6)
                      .OrderByDescending(x => x.AirCoreUrgent).ThenBy(x => x.AirCorePlannedAt).ToList())
         {
             if (n >= 3) break;

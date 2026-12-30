@@ -6031,6 +6031,11 @@ public sealed partial class TrafficWorld
                 f.DepRoute = "vectors"; f.SidKind = "vectors";
             }
         }
+        // The air core's real median way out where the runway has a band (step 2, 29 Dec) — planned here, before the release,
+        // so the take-off checks (diverging from a parallel, the way clear) judge the way it will really fly (29 Dec, KMSP:
+        // planned on the old way, DAL2558 was released off 12L beside the pilot on 12R and flew the air core's way at him).
+        f.AirCore = false;
+        if (AirCoreDeparture(f, rwy) is { } acPts) { pts = acPts; f.AirCore = true; f.DepRoute = (f.DepRoute.Length > 0 ? f.DepRoute + " " : "") + "(the real median way out)"; }
         f.DepPlan = pts;
         // The course about 4 nm after the runway end (for diverging-departure spacing).
         var want = 4 * Geo2.MPerNm; var run = 0.0; var course = rwy.Heading;
@@ -6055,10 +6060,7 @@ public sealed partial class TrafficWorld
         if (Math.Abs(rwy.Offset(f.Pos)) > 60 || rwy.Along(f.Pos) < -60 || rwy.Along(f.Pos) > rwy.LengthM * 0.6)
             Log($"{f.Callsign}: WARNING starting the take-off roll off runway {rwy.Ident}'s centreline ({rwy.Offset(f.Pos):0} m aside, {rwy.Along(f.Pos):0} m along)");
         var pts = new List<AirPoint> { new(f.Pos, "") };
-        // The air core's real median way out where the runway has a band (step 2, 29 Dec); else the plan below.
-        f.AirCore = false;
-        if (AirCoreDeparture(f, rwy) is { } acPts) { pts.AddRange(acPts); f.AirCore = true; f.DepRoute = (f.DepRoute.Length > 0 ? f.DepRoute + " " : "") + "(the real median way out)"; }
-        else pts.AddRange(f.DepPlan!);
+        pts.AddRange(f.DepPlan!);
         f.Route = f.DepRoute;
         (f.TopAltFt, f.TopSource) = TopAltitude(f.DepRoute);
         // The arrivals'-floor guess never holds a departure lower than real ones off this runway fly (agreed 27 Dec, KSJC:
@@ -7359,7 +7361,9 @@ public sealed partial class TrafficWorld
         var named = new List<AirPoint>();
         var rwy = f.Rwy!;
         // The air core first where the runway has a real band (step 2, 29 Dec); else LAIA's own rules below.
-        if (UseAirCore && !f.Test && (from ?? entry) is { } acStart && TryAirCorePath(f, rwy, acStart)) return;
+        // (Not during a go-around: its way back round is the go-around's — 29 Dec, KLAX: the air core put SWA756 straight back
+        // onto the final it had just gone around from, and it went around again every second.)
+        if (UseAirCore && !f.Test && f.Phase != "go-around" && !f.WentAround && (from ?? entry) is { } acStart && TryAirCorePath(f, rwy, acStart)) return;
         f.AirCore = false;
         var route = new List<V2>();
         var speeds = new List<double>();
