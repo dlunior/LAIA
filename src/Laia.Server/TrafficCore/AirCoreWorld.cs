@@ -146,7 +146,13 @@ public sealed partial class TrafficWorld
         // climb speed, the band's slowest, with the pilot taking off behind it on the same departure — 1.3 nm, 1,000 ft): no
         // slower than the median (91.117's 250 kt below 10,000 ft still holds).
         if (f.Kind == "departure" && !double.IsNaN(at.GsMed))
+        {
             targetIas = Math.Max(targetIas, Math.Min(f.AltFt < 10000 ? 250 : 999, Wind.Cas(Math.Max(110, at.GsMed - tail), f.AltFt)));
+            // A pilot climbing out behind it within 10 nm (30 Dec flight tests, KEWR/MSP/LAX: the pilot, faster, closed to 2–2.6 nm
+            // on LAIA's departure ahead): it uses the band's room — the real fastest + 15 there (250 kt below 10,000 ft).
+            if (UserPos is { } up && !UserOnGround && (up - f.Pos).Length < 10 * Geo2.MPerNm && V2.Dot(f.Pos - up, V2.FromBearing(f.Heading)) > 0 && UserAltFt < f.AltFt + 1500)
+                targetIas = Math.Max(targetIas, Math.Min(f.AltFt < 10000 ? 250 : 999, hiIas));
+        }
         var res = Math.Clamp(targetIas, Math.Max(floor, loIas), Math.Max(Math.Max(floor, loIas), hiIas));
         if (Math.Abs(res - targetIas) >= 10 && _airCoreNoted.Add($"spd{f.Callsign}{(res > targetIas ? "+" : "-")}"))
             Log($"{f.Callsign}: speed kept inside the real band — {targetIas:0} kt asked, {res:0} kt flown ({at.GsMin:0}–{at.GsMax:0} kt over the ground allowed there{(at.FromSimilarWind ? ", from real flights with about today's wind" : "")})");
