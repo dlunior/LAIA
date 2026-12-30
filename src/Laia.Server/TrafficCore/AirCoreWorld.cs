@@ -47,8 +47,8 @@ public sealed partial class TrafficWorld
             return false;
         }
         // The gate, from where it has joined the band: never a way that leaves it.
-        var firstIn = way.Pts.FindIndex(q => RealBands.Look(band, q, (rwy.Threshold - q).Bearing).Inside);
-        if (firstIn >= 0 && AirCore.Gate(band, way.Pts.Skip(Math.Max(0, firstIn)).ToList()) is { } outAt)
+        // (From the spot where it joins — the way's own join, not the first point that happens to look inside toward the field.)
+        if (AirCore.Gate(band, way.Pts.Skip(Math.Max(0, way.Join)).ToList()) is { } outAt)
         {
             if (_airCoreNoted.Add("gate" + f.Callsign)) Log($"{f.Callsign}: its median way to {rwy.Ident} leaves the real band {outAt:0} nm after joining it — not given; LAIA's own rules for it");
             return false;

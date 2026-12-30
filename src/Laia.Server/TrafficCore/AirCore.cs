@@ -19,7 +19,7 @@ public static class AirCore
 {
     /// <summary>A way through the band: its points (the airport's frame), the real median altitude and ground speed at each,
     /// its length (nm), the fewest real aircraft at any of its spots, and how it was made.</summary>
-    public sealed record Way(List<V2> Pts, List<double> Alt, List<double> Gs, double LengthNm, int MinAircraft, string How)
+    public sealed record Way(List<V2> Pts, List<double> Alt, List<double> Gs, double LengthNm, int MinAircraft, string How, int Join = 0)
     {
         /// <summary>Seconds to fly it at the real median ground speeds.</summary>
         public double Seconds
@@ -67,7 +67,7 @@ public static class AirCore
             var rest = Search(b, rwy, p1, forceDir, windKt);
             if (rest is null) return null;
             double l1 = forceNm;
-            return new Way(pts1.Concat(rest.Pts.Skip(1)).ToList(), a1.Concat(rest.Alt.Skip(1)).ToList(), g1.Concat(rest.Gs.Skip(1)).ToList(), l1 + rest.LengthNm, rest.MinAircraft, rest.How);
+            return new Way(pts1.Concat(rest.Pts.Skip(1)).ToList(), a1.Concat(rest.Alt.Skip(1)).ToList(), g1.Concat(rest.Gs.Skip(1)).ToList(), l1 + rest.LengthNm, rest.MinAircraft, rest.How, 1);
         }
     }
 
@@ -83,13 +83,16 @@ public static class AirCore
         LastWhy = null;
         var nm = Geo2.MPerNm;
         // Where it meets the band: its own spot, else the nearest join within 25 nm.
-        var first = RealBands.Look(b, start, startDir, windKt);
         var lead = new List<V2> { start };
+        // Beyond the band's reach (it's built out to 200 nm): straight toward the field to 190 nm first.
+        var rS = (start - rwy.Threshold).Length / nm;
+        if (rS > 190) { start = rwy.Threshold + (start - rwy.Threshold) * (190 / rS); startDir = (rwy.Threshold - start).Bearing; lead.Add(start); }
+        var first = RealBands.Look(b, start, startDir, windKt);
         if (!first.Inside)
         {
-            if (JoinPoint(b, rwy, start, windKt) is not { } jp) { LastWhy = "no part of the real band within 25 nm going toward the field"; return null; }
+            if (JoinPoint(b, rwy, start, windKt, out var jd) is not { } jp) { LastWhy = "no part of the real band within 60 nm going a way it could join"; return null; }
             lead.Add(jp);
-            first = RealBands.Look(b, jp, (rwy.Threshold - jp).Bearing, windKt);
+            first = RealBands.Look(b, jp, jd, windKt);
             if (!first.Inside) { LastWhy = "the join wasn't inside the band"; return null; }
         }
         static (int, int, double) Key(RealBands.At a) => ((int)Math.Round(a.Centre.X / 100), (int)Math.Round(a.Centre.Y / 100), Math.Round(double.IsNaN(a.Hdg) ? 0 : a.Hdg / 30));
@@ -123,6 +126,8 @@ public static class AirCore
                 if (Math.Abs(Geo2.Diff(d2, nd)) > 60) continue;
                 var len = (nx.Centre - cur.Centre).Length / nm;
                 if (len < 0.1) continue;
+                // Inside too going the way the line between the spots runs (the gate judges each point by that).
+                if (!RealBands.Look(b, nx.Centre, (nx.Centre - cur.Centre).Bearing, windKt).Inside) continue;
                 var cost = len * (1 + 1.5 / Math.Log(nx.Aircraft + 1)) + Math.Abs(off) / 60.0 * 0.3;
                 var ng = g + cost;
                 var nk = Key(nx);
@@ -148,23 +153,32 @@ public static class AirCore
         }
         pts.Add(rwy.Threshold); alt.Add(rwy.ElevationFt + 50); gs.Add(gs[^1]);
         double lenNm = 0; for (var i = 1; i < pts.Count; i++) lenNm += (pts[i] - pts[i - 1]).Length / nm;
-        return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, lead.Count > 1 ? "to the real band where real traffic joined it, then the real median way" : "the real median way");
+        return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, lead.Count > 1 ? "to the real band where real traffic joined it, then the real median way" : "the real median way", lead.Count);
     }
 
     /// <summary>The nearest spot of the band within 25 nm where real aircraft were going within 60° of the way to the field (5 or
     /// more), weighted toward the busier; null when none.</summary>
-    private static V2? JoinPoint(RealBands.Band b, RunwayEnd rwy, V2 p, double windKt)
+    private static V2? JoinPoint(RealBands.Band b, RunwayEnd rwy, V2 p, double windKt) => JoinPoint(b, rwy, p, windKt, out _);
+
+    /// <summary>
+    /// Where an aircraft outside the band joins it (29 Dec: the 25 nm look, "going toward the field", found nothing for about
+    /// half the arrivals): a spot within 60 nm where 5 or more real aircraft flew going within 75° of the way it would fly to
+    /// get there, the one with the fewest miles in all — to the spot, then the real miles still to go from it.
+    /// </summary>
+    private static V2? JoinPoint(RealBands.Band b, RunwayEnd rwy, V2 p, double windKt, out double joinDir)
     {
-        V2? best = null; var bs = double.MaxValue;
-        for (var d = 1.0; d <= 25; d += d < 6 ? 1 : 2)
-            for (var a = 0; a < 360; a += 15)
+        V2? best = null; var bs = double.MaxValue; joinDir = double.NaN;
+        var r0 = (p - rwy.Threshold).Length / Geo2.MPerNm;
+        for (var d = 1.0; d <= 60; d += d < 6 ? 1 : d < 20 ? 2 : 4)
+            for (var a = 0; a < 360; a += d < 20 ? 10 : 5)
             {
                 var q = p + V2.FromBearing(a) * (d * Geo2.MPerNm);
-                var toField = (rwy.Threshold - q).Bearing;
-                var at = RealBands.Look(b, q, toField, windKt);
-                if (!at.Inside || double.IsNaN(at.Hdg) || Math.Abs(Geo2.Diff(at.Hdg, toField)) > 60) continue;
-                var score = d - Math.Log(at.Aircraft);
-                if (score < bs) { bs = score; best = q; }
+                var at = RealBands.Look(b, q, a, windKt);
+                if (!at.Inside || double.IsNaN(at.Hdg) || Math.Abs(Geo2.Diff(at.Hdg, a)) > 75) continue;
+                var toGo = double.IsNaN(at.AlongNm) ? (q - rwy.Threshold).Length / Geo2.MPerNm : at.AlongNm;
+                if (toGo > r0 + 30) continue;   // not back the way it came
+                var score = d + toGo - 2 * Math.Log(at.Aircraft);
+                if (score < bs) { bs = score; best = q; joinDir = a; }
             }
         return best;
     }
