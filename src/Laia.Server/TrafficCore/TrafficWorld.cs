@@ -10676,6 +10676,29 @@ public sealed partial class TrafficWorld
                 }
                 else o.UserPlainSince = double.NaN;
             }
+            // Plainly AHEAD of you on the same path, the mirror of the rule above (30 Dec flight test, KEWR: ASA288 2 nm ahead of
+            // the pilot on his way in, kept "behind you" because the pilot was faster, then broken off "94 s short" and rebuilt
+            // across his path): ahead along your way by more than 1 nm, within 1.5 nm of your line, going your way, fewer flying
+            // miles to go, for 15 s — it's put ahead of you and you're told to follow it.
+            if (behind && me.Rwy is { } mr2 && o.Rwy is { } orr2 && mr2.Runway == orr2.Runway && du < 45)
+            {
+                var ax2 = V2.FromBearing(me.Heading);
+                var rel2 = o.Pos - me.Pos;
+                var along2 = V2.Dot(rel2, ax2) / Geo2.MPerNm;
+                var side2 = Math.Abs(rel2.X * ax2.Y - rel2.Y * ax2.X) / Geo2.MPerNm;
+                if (along2 > 1 && side2 < 1.5 && Math.Abs(Geo2.Diff(o.Heading, me.Heading)) < 30 && d < du - 0.5)
+                {
+                    if (double.IsNaN(o.UserPlainSince)) o.UserPlainSince = Time;
+                    else if (Time - o.UserPlainSince >= 15)
+                    {
+                        o.UserPlainSince = double.NaN; o.UserSwapSince = double.NaN; o.UserSwaps++;
+                        o.BehindUser = false; o.BehindUserReleased = Time; o.OrderKey = Math.Min(o.EtaNominal, me.OrderKey - 0.5);
+                        Log($"{o.Callsign}: ahead of {me.Callsign} (you) — it's {along2:0.0} nm in front of you on your way ({d:0} against {du:0} flying nm); you follow it — change {o.UserSwaps} for it");
+                        continue;
+                    }
+                }
+                else o.UserPlainSince = double.NaN;
+            }
             // Behind you on paper but landing first (user, 24 Dec, KFLL: JBU579 was "behind you" — the 20 nm freeze kept it
             // so — while it flew in 1.5 minutes ahead of him, and he was told "Number 1, nobody ahead" until he landed):
             // more than 3 flying nm closer to the runway than you, on its final or inside 15 nm, it can no longer be kept
