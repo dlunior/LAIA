@@ -55,10 +55,11 @@ public static class AirCore
     {
         var pts = new List<V2> { start }; var alt = new List<double> { double.NaN }; var gs = new List<double> { double.NaN };
         var p = start; var dir = startDir;
-        double turned = 0, flown = 0, outRun = 0; var minN = int.MaxValue;
+        double flown = 0, outRun = 0; var minN = int.MaxValue;
         var how = "the real median way";
         var joined = false;
         var forced = 0.0;
+        var recent = new Queue<(double nm, double turn)>(); double recentNm = 0, recentTurn = 0;
         LastWhy = null;
         for (var step = 0; step < 2000 && flown < 400; step++)
         {
@@ -114,11 +115,26 @@ public static class AirCore
                 if (l > at.Aircraft * 1.2 && l > rr) want = Geo2.Norm(want - 10);
                 else if (rr > at.Aircraft * 1.2 && rr > l) want = Geo2.Norm(want + 10);
             }
-            if (!double.IsNaN(forceDir) && forced < forceNm && step >= skipSteps) { want = forceDir; forced += stepNm; }
+            var isForced = !double.IsNaN(forceDir) && forced < forceNm && step >= skipSteps;
+            if (isForced) { want = forceDir; forced += stepNm; }
             var turn = Math.Clamp(Geo2.Diff(dir, want), -MaxTurnPerNm * stepNm, MaxTurnPerNm * stepNm);
+            // The next point kept inside the band: the heading wanted, else the nearest to it (within the turn an airliner can
+            // make) whose next point is still inside going that way.
+            if (joined && !isForced)
+            {
+                var maxT = MaxTurnPerNm * stepNm;
+                foreach (var dt in new[] { 0.0, 10, -10, 20, -20, 30, -30, 45, -45 })
+                {
+                    var t2 = Math.Clamp(turn + dt, -maxT, maxT);
+                    var d2 = Geo2.Norm(dir + t2);
+                    if (RealBands.Look(b, p + V2.FromBearing(d2) * (stepNm * Geo2.MPerNm), d2, windKt).Inside) { turn = t2; break; }
+                }
+            }
             dir = Geo2.Norm(dir + turn);
-            turned += Math.Abs(turn);
-            if (turned > 540) { LastWhy = $"turned more than 540° in all ({r:0} nm from the runway)"; return null; }
+            // A loop: more than 330° the same way within the last 20 nm flown (small weaves don't add up).
+            recent.Enqueue((stepNm, turn)); recentNm += stepNm; recentTurn += turn;
+            while (recentNm > 20 && recent.Count > 0) { var (a0, t0) = recent.Dequeue(); recentNm -= a0; recentTurn -= t0; }
+            if (Math.Abs(recentTurn) > 330) { LastWhy = $"would loop ({Math.Abs(recentTurn):0}° one way within 20 nm, {r:0} nm from the runway)"; return null; }
             p += V2.FromBearing(dir) * (stepNm * Geo2.MPerNm);
             flown += stepNm;
             pts.Add(p); alt.Add(at.Inside ? at.AltMed : double.NaN); gs.Add(at.Inside ? at.GsMed : double.NaN);
@@ -277,8 +293,18 @@ public static class AirCore
                 if (outRun > Math.Max(1.5, 2 * (r < 30 ? 1 : 2))) break;
             }
             var turn = Math.Clamp(Geo2.Diff(dir, want), -MaxTurnPerNm * stepNm, MaxTurnPerNm * stepNm);
-            dir = Geo2.Norm(dir + turn); turned += Math.Abs(turn);
-            if (turned > 540) { LastWhy = "turned more than 540° in all"; return null; }
+            if (flown >= 1 && pick.Inside)
+            {
+                var maxT = MaxTurnPerNm * stepNm;
+                foreach (var dt in new[] { 0.0, 10, -10, 20, -20, 30, -30 })
+                {
+                    var t2 = Math.Clamp(turn + dt, -maxT, maxT);
+                    var d2 = Geo2.Norm(dir + t2);
+                    if (RealBands.Look(b, p + V2.FromBearing(d2) * (stepNm * Geo2.MPerNm), d2, windKt).Inside) { turn = t2; break; }
+                }
+            }
+            dir = Geo2.Norm(dir + turn); turned += turn;
+            if (Math.Abs(turned) > 400) { LastWhy = "would loop"; return null; }
             p += V2.FromBearing(dir) * (stepNm * Geo2.MPerNm);
             flown += stepNm;
             pts.Add(p); alt.Add(pick.Inside ? pick.AltMed : double.NaN); gs.Add(pick.Inside ? pick.GsMed : double.NaN);
