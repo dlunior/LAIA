@@ -15,7 +15,7 @@ public sealed class SettingsStore
 {
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("LAIA settings v1");
     private static readonly string[] Secrets = { "airlabs_key", "aeroapi_key", "reports_token" };
-    private static readonly string[] Plain = { "simbrief_user", "schedule_source", "traffic_level", "track_source", "motd", "reports_repo", "feedback_url" };
+    private static readonly string[] Plain = { "simbrief_user", "schedule_source", "traffic_level", "air_core", "track_source", "motd", "reports_repo", "feedback_url" };
     private readonly object _gate = new();
     private readonly string _path = Path.Combine(Paths.DataDir, "settings.json");
     private JsonObject _data;
@@ -89,6 +89,7 @@ public sealed class SettingsStore
                 // Every level the control page offers (user, 15 Nov: Medium and Real world "didn't take" — this list still had
                 // only the old names, so "medium" and "real" were dropped without a word).
                 if (k == "traffic_level" && v is not ("off" or "light" or "medium" or "normal" or "busy" or "real" or "peak")) continue;
+                if (k == "air_core" && v is not ("on" or "off" or "")) continue;
                 if (v.Length == 0) _data.Remove(k);
                 else _data[k] = Secrets.Contains(k) ? Protect(v) : v;
             }

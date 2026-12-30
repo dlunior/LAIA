@@ -349,6 +349,12 @@ app.MapPost("/api/usergates", async (HttpContext ctx, TrafficEngine t) =>
     t.SetUserGates(body.GetValueOrDefault("dep"), body.GetValueOrDefault("arr"));
     return Results.Json(t.UserGates(), jsonOpts);
 });
+app.MapPost("/api/aircore/{state}", (string state, TrafficEngine t) =>
+{
+    if (state is not ("on" or "off")) return Results.BadRequest();
+    var message = t.SetAirCore(state == "on"); t.Invalidate();
+    return Results.Json(new { ok = true, message }, jsonOpts);
+});
 app.MapPost("/api/speedtest", (TrafficEngine t) => { var (ok, message) = t.StartSpeedTest(); return Results.Json(new { ok, message }, jsonOpts); });
 app.MapPost("/api/selftest", (TrafficEngine t) => { t.RestartSelfTest(); return Results.Ok(); });
 // Restart the server (user, 24 Nov: "Is there a way to remotely restart the service?"): a small detached command stops
@@ -383,6 +389,12 @@ app.MapGet("/api/sync/learned/{icao}", (string icao, HttpContext ctx, AdsbHistor
     if (h.ProfileFile(icao) is not { } f) return Results.NotFound();
     ctx.Response.Headers["X-LAIA-Modified"] = File.GetLastWriteTimeUtc(f).ToString("o");
     return Results.File(f, "application/json");
+});
+app.MapGet("/api/sync/bands/{icao}", (string icao, HttpContext ctx) =>
+{
+    if (Laia.Server.TrafficCore.BandStore.FileOf(icao) is not { } f) return Results.NotFound();
+    ctx.Response.Headers["X-LAIA-Modified"] = File.GetLastWriteTimeUtc(f).ToString("o");
+    return Results.File(f, "application/gzip");
 });
 app.MapGet("/api/sync/file/{name}", (string name) => LearningService.SyncFile(name) is { } f ? Results.File(f, "application/json") : Results.NotFound());
 app.MapPost("/api/learn/{icao}", (string icao, LearningService l) =>

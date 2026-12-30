@@ -151,6 +151,7 @@ public sealed partial class LearningService
         learned = history.Files().Select(x => new { icao = x.icao, modified = x.modified }),
         files = SyncFiles.Select(n => Path.Combine(ModelDir, n)).Where(File.Exists).Select(f => new { name = Path.GetFileName(f), modified = File.GetLastWriteTimeUtc(f) }),
         network = File.Exists(NetworkFile) ? File.GetLastWriteTimeUtc(NetworkFile) : (DateTime?)null,
+        bands = TrafficCore.BandStore.Files().Select(x => new { icao = x.icao, modified = x.modified }),
     };
 
     /// <summary>One of the files in <see cref="SyncFiles"/>, or null.</summary>
@@ -183,7 +184,7 @@ public sealed partial class LearningService
     private sealed record IndexLayout(string Icao, DateTime Scanned);
     private sealed record IndexFile(string Icao, DateTime Modified);
     private sealed record IndexModel(string Name, DateTime Modified);
-    private sealed record SyncIndexDto(string Version, string Role, string Machine, List<IndexLayout> Layouts, List<IndexFile> Learned, List<IndexModel> Files, DateTime? Network = null);
+    private sealed record SyncIndexDto(string Version, string Role, string Machine, List<IndexLayout> Layouts, List<IndexFile> Learned, List<IndexModel> Files, DateTime? Network = null, List<IndexFile>? Bands = null);
 
     private static string NetworkFile => Path.Combine(Paths.DataDir, "network.tsv.gz");
 
@@ -334,6 +335,21 @@ public sealed partial class LearningService
             if (inUse.Contains(f.Icao)) { waiting.Add(f.Icao); continue; }
             if (await FetchProfile(http, s, f.Icao, ct)) profiles++;
         }
+
+        // 3b. The real-traffic bands (the new air core's), newer on the other box; one in use is replaced once nobody is there.
+        var mineBands = TrafficCore.BandStore.Files().ToDictionary(f => f.icao, f => f.modified, StringComparer.OrdinalIgnoreCase);
+        var bands = 0;
+        foreach (var f in ix.Bands ?? new())
+        {
+            ct.ThrowIfCancellationRequested();
+            if (mineBands.TryGetValue(f.Icao, out var bm))
+            {
+                if (f.Modified <= bm.AddSeconds(1)) continue;
+                if (inUse.Contains(f.Icao)) { waiting.Add(f.Icao); continue; }
+            }
+            if (TrafficCore.BandStore.Put(f.Icao, await http.GetByteArrayAsync($"{s.BaseUrl}/api/sync/bands/{f.Icao}", ct), f.Modified.ToUniversalTime())) bands++;
+        }
+        if (bands > 0) log.LogInformation("{who}: {n} airports' real-traffic bands taken from the {label}", who, bands, label);
 
         // 4. The trained models, the scoreboard's decisions and the general pattern: only while nobody flies.
         var models = new List<string>();

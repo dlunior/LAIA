@@ -114,6 +114,7 @@
   <section class="card wide" id="trafficCard">
     <h2>AI traffic</h2>
     <div class="muted ctl">Traffic level: <span class="lvl"><button data-l="off" class="ghost">Off</button> <button data-l="light" class="ghost" title="A quarter of the real schedule">Light</button> <button data-l="medium" class="ghost" title="Half of the real schedule">Medium</button> <button data-l="busy" class="ghost" title="Three quarters of the real schedule">Busy</button> <button data-l="real" class="ghost" title="The whole real schedule">Real world</button> <button data-l="peak" class="ghost" title="Stress test: this airport's busiest 3 hours from its real schedule, replayed now in full with no limits">Peak (stress test)</button></span> <div class="muted" id="gateWarn" style="color:#fbbf24" hidden></div><div class="muted" style="margin-top:6px"><button id="speedBtn" class="ghost" title="How many busy airports at once this machine keeps under the update budget (for LAIA World). Run while parked or with traffic off; it takes 10–30 minutes.">Speed test</button> <span id="speedMsg"></span></div><div class="muted" id="tOnOff" title="Traffic turns on by itself at a gate of your SimBrief origin and off after 5 minutes at the gate after your flight. Pick a level to turn it on by hand; Off turns it off for this flight."></div></div>
+    <div class="muted ctl" style="margin-top:8px">New air core (live test): <button id="acOn" class="ghost" title="Arrivals and departures at your own airports flown from the real-traffic bands">On</button> <button id="acOff" class="ghost" title="The current rules fly everything">Off</button> <span id="acNow"></span></div>
     <div id="tPrep" style="margin-top:8px;display:none"></div>
     <div id="prepBox" role="dialog" aria-modal="true" aria-labelledby="prepTitle"><div class="panel">
       <div class="row"><h3 id="prepTitle">Getting the traffic ready</h3><button id="prepClose" class="ghost" type="button" aria-label="Hide">Hide</button></div>
@@ -222,6 +223,8 @@ $("say").addEventListener("submit",async e=>{
   }catch(err){$("sayMsg").textContent="Failed: "+err}
 });
 async function traffic(path){$("tMsg").textContent="…";for(let i=0;i<30;i++){try{const r=await fetch(W+path,{method:"POST"});$("tMsg").textContent=(await r.json()).message;return;}catch(e){$("tMsg").textContent="LAIA Server isn't answering — it may be restarting after an update. Trying again… ("+(i+1)+")";await new Promise(z=>setTimeout(z,4000));}}$("tMsg").textContent="LAIA Server didn't answer for two minutes. Check that the LAIA PC is on, or click Restart LAIA Server.";}
+$("acOn").addEventListener("click",()=>traffic("/api/aircore/on"));
+$("acOff").addEventListener("click",()=>traffic("/api/aircore/off"));
 $("tDep").addEventListener("click",()=>traffic("/api/traffic/test/departure"));
 $("tArr").addEventListener("click",()=>traffic("/api/traffic/test/arrival"));
 $("tClr").addEventListener("click",()=>traffic("/api/traffic/clear"));
@@ -231,6 +234,7 @@ document.querySelectorAll(".lvl button").forEach(b=>b.addEventListener("click",(
 $("prepClose").addEventListener("click",()=>{prepHidden=true;prepShown=false;$("prepBox").style.display="none";});
 async function pollTraffic(){if(myRole==="learning")return;try{const r=await fetch(W+"/api/traffic");const t=await r.json();const st=t.status||{};
   document.querySelectorAll(".lvl button").forEach(b=>{const on=b.dataset.l===st.level;b.classList.toggle("ghost",!on);});
+  $("acOn").classList.toggle("ghost",!st.airCore);$("acOff").classList.toggle("ghost",!!st.airCore);$("acNow").textContent=st.airCoreNow||"";
   if($("speedMsg")&&st.speedTest)$("speedMsg").textContent=st.speedTest;
   if($("gateWarn")){$("gateWarn").textContent=st.gateData||"";$("gateWarn").hidden=!st.gateData;}
   if($("tOnOff"))$("tOnOff").textContent=st.onOff?("Traffic "+st.onOff+(st.level==="off"&&st.chosenLevel?` (level when on: ${st.chosenLevel==="real"?"Real world":st.chosenLevel})`:"")):"";

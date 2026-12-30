@@ -254,6 +254,17 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     /// <summary>The level's name for the control page: "off" while traffic is off.</summary>
     private string LevelName => _active ? ChosenName : "off";
 
+    /// <summary>The new air core's switch on the admin page (off unless turned on).</summary>
+    public bool AirCoreOn => settings.Get("air_core") == "on";
+    public string SetAirCore(bool on)
+    {
+        settings.Update(System.Text.Json.JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["air_core"] = on ? "on" : "off" }));
+        log.LogInformation("New air core switched {s}", on ? "ON (live test)" : "off");
+        var have = BandStore.Files().Select(f => f.icao).OrderBy(x => x).ToList();
+        return !on ? "New air core off: the current rules fly everything again."
+            : have.Count == 0 ? "New air core on, but this server has no real-traffic bands yet, so the current rules still fly everything."
+            : $"New air core on at your own airports, where there are real-traffic bands: {string.Join(", ", have)}.";
+    }
     public void SetLevel(string level)
     {
         if (level == "normal") level = "medium";
@@ -2370,6 +2381,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             {
                 level = (LevelName),
                 speedTest = SpeedTestStatus,
+                airCore = AirCoreOn, airCoreNow = w?.AirCoreSummary ?? "",
                 // No real gate data on this server (user, 14 Dec: the NAS had none at KATL — likely no AirLabs key there —
                 // and quietly parked everything by the scenery's assignments).
                 gateData = w is null ? null : w.Plan is null && w.AdsbGates is null
@@ -3108,6 +3120,9 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                             w.Routes = routesDb.Routes;
                             w.NavData = nasrDb.Nav;
                             w.Learned = history.Profile(w.Apt.Icao);
+                            // The new air core's live test (30 Dec): only when switched on, at the pilots' own airports, and only
+                            // where this box has the airport's real-traffic bands.
+                            w.SetAirCore(AirCoreOn && !_neighbours.Contains(w), AirCoreOn && !_neighbours.Contains(w) ? BandStore.Get(w.Apt.Icao, m => log.LogInformation("{m}", m)) : null);
                             // No ATIS here: the runways real traffic is using now (live adsb.lol positions).
                             if (w.AtisLanding.Count == 0) { var lr = liveRunways.Get(w.Apt); w.LiveLanding = lr.landing; w.LiveDeparting = lr.departing; }
                             else { w.LiveLanding = new(); w.LiveDeparting = new(); }

@@ -15,6 +15,33 @@ public sealed partial class TrafficWorld
     public RealBands? Bands { get; set; }
     /// <summary>Fly arrivals with the air core where there's a band.</summary>
     public bool UseAirCore { get; set; }
+    private int _acPlans; private double _acMs, _acMax, _acSaidAt = double.NaN;
+    /// <summary>What the air core is doing here now, for the admin page and the log.</summary>
+    public string AirCoreSummary { get; private set; } = "";
+
+    /// <summary>Switched on or off while running (the live test). Off: everything flying keeps the way it has and the current
+    /// rules take it over from there.</summary>
+    public void SetAirCore(bool on, RealBands? bands)
+    {
+        if (bands is not null) Bands = bands;
+        var use = on && Bands is not null;
+        if (use == UseAirCore) { if (on && !use) AirCoreSummary = $"no real-traffic bands for {Apt.Icao} here yet — the current rules fly it"; return; }
+        UseAirCore = use;
+        if (!use) { foreach (var f in Flights.ToList()) f.AirCore = false; AirCoreSummary = ""; }
+        Log($"{Apt.Icao}: the new air core is {(use ? "ON (live test)" : "off — the current rules fly everything")}");
+    }
+
+    /// <summary>Every 5 minutes: how much of the traffic flies on it and what its planning costs this machine.</summary>
+    private void AirCoreReport()
+    {
+        if (double.IsNaN(_acSaidAt)) _acSaidAt = Time;
+        if (Time - _acSaidAt < 300) return;
+        _acSaidAt = Time;
+        var air = Flights.Where(f => !f.Done && !f.OnGround).ToList();
+        AirCoreSummary = $"{Apt.Icao}: {air.Count(f => f.AirCore)} of {air.Count} in the air on it; planning {_acPlans} times in 5 min, {(_acPlans > 0 ? _acMs / _acPlans : 0):0} ms on average, {_acMax:0} ms at most";
+        Log("New air core — " + AirCoreSummary);
+        _acPlans = 0; _acMs = 0; _acMax = 0;
+    }
     private readonly HashSet<string> _airCoreNoted = new();
 
     private double TailwindKt(double altFt, double dirDeg) => -WindAt(altFt).Headwind(dirDeg);
@@ -431,13 +458,16 @@ public sealed partial class TrafficWorld
     private void AirCoreReplan()
     {
         if (!UseAirCore) return;
+        AirCoreReport();
         var n = 0;
         foreach (var f in Flights.Where(x => x.AirCore && x.Kind == "arrival" && !x.Done && !x.OnGround && x.Path is not null && x.Phase != "go-around" && !x.WentAround && (x.ThrS - x.S) / Geo2.MPerNm > 6)
                      .OrderByDescending(x => x.AirCoreUrgent).ThenBy(x => x.AirCorePlannedAt).ToList())
         {
             if (n >= 3) break;
             if (!f.AirCoreUrgent && Time - f.AirCorePlannedAt < 60) continue;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             try { AirCorePlan(f, f.AirCoreUrgent ? "traffic predicted too close" : "the minute's look ahead"); } catch (Exception ex) { Log($"{f.Callsign}: planning clear failed: {ex.Message}"); }
+            var ms = sw.Elapsed.TotalMilliseconds; _acPlans++; _acMs += ms; _acMax = Math.Max(_acMax, ms);
             n++;
         }
     }
