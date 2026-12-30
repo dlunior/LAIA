@@ -53,94 +53,102 @@ public static class AirCore
     /// </summary>
     public static Way? Median(RealBands.Band b, RunwayEnd rwy, V2 start, double startDir, double windKt = double.NaN, int skipSteps = 0, double forceDir = double.NaN, double forceNm = 0)
     {
-        var pts = new List<V2> { start }; var alt = new List<double> { double.NaN }; var gs = new List<double> { double.NaN };
-        var p = start; var dir = startDir;
-        double flown = 0, outRun = 0; var minN = int.MaxValue;
-        var how = "the real median way";
-        var joined = false;
-        var forced = 0.0;
-        var recent = new Queue<(double nm, double turn)>(); double recentNm = 0, recentTurn = 0;
-        LastWhy = null;
-        for (var step = 0; step < 2000 && flown < 400; step++)
+        if (double.IsNaN(forceDir)) return Search(b, rwy, start, startDir, windKt);
+        // A branch (an earlier turn in, a longer downwind): flown that way first, then the search from there.
         {
-            var r = (p - rwy.Threshold).Length / Geo2.MPerNm;
-            // On the final: straight down it.
-            var along = rwy.Along(p);
-            if (r < 15 && along < 0 && Math.Abs(rwy.Offset(p)) < 0.5 * Geo2.MPerNm && Math.Abs(Geo2.Diff(dir, rwy.Heading)) < 30 && (double.IsNaN(forceDir) || forced >= forceNm))
+            var p1 = start; var pts1 = new List<V2> { start }; var a1 = new List<double> { double.NaN }; var g1 = new List<double> { double.NaN };
+            for (double run = 0; run < forceNm; run += 0.5)
             {
-                for (var d = -along / Geo2.MPerNm - 1; d > 0.5; d -= 1)
-                {
-                    var q = rwy.Threshold - rwy.Dir * (d * Geo2.MPerNm);
-                    var a = RealBands.Look(b, q, rwy.Heading, windKt);
-                    pts.Add(q); alt.Add(a.AltMed); gs.Add(a.GsMed);
-                    if (a.Inside) minN = Math.Min(minN, a.Aircraft);
-                }
-                pts.Add(rwy.Threshold); alt.Add(rwy.ElevationFt + 50); gs.Add(gs.Count > 0 ? gs[^1] : double.NaN);
-                return new Way(pts, alt, gs, flown + Math.Abs(along) / Geo2.MPerNm, minN == int.MaxValue ? 0 : minN, how);
+                p1 += V2.FromBearing(forceDir) * (0.5 * Geo2.MPerNm);
+                var at1 = RealBands.Look(b, p1, forceDir, windKt);
+                if (!at1.Inside) { LastWhy = "the branch left the band"; return null; }
+                pts1.Add(p1); a1.Add(at1.AltMed); g1.Add(at1.GsMed);
             }
-            var stepNm = Math.Clamp(0.02 * r, 0.25, 1.0);
-            var at = RealBands.Look(b, p, dir, windKt);
-            double want;
-            if (!at.Inside)
-            {
-                if (!joined)
-                {
-                    // Not in the band yet (taken over at its edge or beyond): toward the nearest part of the band within 25 nm
-                    // where real traffic was heading for the field (within 60° of it), else toward the field.
-                    want = (rwy.Threshold - p).Bearing;
-                    var nearIn = JoinPoint(b, rwy, p, windKt);
-                    if (nearIn is { } jp) want = (jp - p).Bearing;
-                    how = "to the real band where real traffic joined it, then the real median way";
-                }
-                else
-                {
-                    outRun += stepNm;
-                    // Out of the band for more than 1.5 nm (or two spots' width far out, where spots are 2–4 nm): given up.
-                    if (outRun > Math.Max(1.5, 2 * (r < 30 ? 1 : r < 80 ? 2 : 4)))
-                    { LastWhy = $"left the real band {r:0} nm from the runway, going {Geo2.Norm(dir):000}°, after {flown:0} nm"; return null; }
-                    // Back toward the busiest spot close by.
-                    var back = Busiest(b, p, dir, windKt);
-                    if (back is null) { LastWhy = $"left the real band {r:0} nm from the runway, going {Geo2.Norm(dir):000}°, nothing near to go back to"; return null; }
-                    want = (back.Value - p).Bearing;
-                }
-            }
-            else
-            {
-                joined = true; outRun = 0;
-                minN = Math.Min(minN, at.Aircraft);
-                want = double.IsNaN(at.Hdg) ? dir : at.Hdg;
-                // Kept to the busier part of the lane: a look half a spot either side; up to 10° toward the busier.
-                var side = V2.FromBearing(dir + 90) * (0.5 * Math.Clamp(0.02 * r, 0.25, 2) * Geo2.MPerNm);
-                var l = RealBands.Look(b, p - side, dir, windKt).Aircraft; var rr = RealBands.Look(b, p + side, dir, windKt).Aircraft;
-                if (l > at.Aircraft * 1.2 && l > rr) want = Geo2.Norm(want - 10);
-                else if (rr > at.Aircraft * 1.2 && rr > l) want = Geo2.Norm(want + 10);
-            }
-            var isForced = !double.IsNaN(forceDir) && forced < forceNm && step >= skipSteps;
-            if (isForced) { want = forceDir; forced += stepNm; }
-            var turn = Math.Clamp(Geo2.Diff(dir, want), -MaxTurnPerNm * stepNm, MaxTurnPerNm * stepNm);
-            // The next point kept inside the band: the heading wanted, else the nearest to it (within the turn an airliner can
-            // make) whose next point is still inside going that way.
-            if (joined && !isForced)
-            {
-                var maxT = MaxTurnPerNm * stepNm;
-                foreach (var dt in new[] { 0.0, 10, -10, 20, -20, 30, -30, 45, -45 })
-                {
-                    var t2 = Math.Clamp(turn + dt, -maxT, maxT);
-                    var d2 = Geo2.Norm(dir + t2);
-                    if (RealBands.Look(b, p + V2.FromBearing(d2) * (stepNm * Geo2.MPerNm), d2, windKt).Inside) { turn = t2; break; }
-                }
-            }
-            dir = Geo2.Norm(dir + turn);
-            // A loop: more than 330° the same way within the last 20 nm flown (small weaves don't add up).
-            recent.Enqueue((stepNm, turn)); recentNm += stepNm; recentTurn += turn;
-            while (recentNm > 20 && recent.Count > 0) { var (a0, t0) = recent.Dequeue(); recentNm -= a0; recentTurn -= t0; }
-            if (Math.Abs(recentTurn) > 330) { LastWhy = $"would loop ({Math.Abs(recentTurn):0}° one way within 20 nm, {r:0} nm from the runway)"; return null; }
-            p += V2.FromBearing(dir) * (stepNm * Geo2.MPerNm);
-            flown += stepNm;
-            pts.Add(p); alt.Add(at.Inside ? at.AltMed : double.NaN); gs.Add(at.Inside ? at.GsMed : double.NaN);
+            var rest = Search(b, rwy, p1, forceDir, windKt);
+            if (rest is null) return null;
+            double l1 = forceNm;
+            return new Way(pts1.Concat(rest.Pts.Skip(1)).ToList(), a1.Concat(rest.Alt.Skip(1)).ToList(), g1.Concat(rest.Gs.Skip(1)).ToList(), l1 + rest.LengthNm, rest.MinAircraft, rest.How);
         }
-        LastWhy = joined ? "didn't reach the final within 400 nm" : "never met the real band on the way toward the field";
-        return null;
+    }
+
+    /// <summary>
+    /// The median real way by search (29 Dec: the step-by-step way gave up on about half the arrivals — it circled without
+    /// reaching the final, or stepped out of the band): from spot to neighbouring spot of the band (each one a real aircraft's
+    /// step: 5 or more flew it going that way), never turning more than 60° from one spot to the next, the busier spots
+    /// cheaper, toward fewer real miles still to go (each spot's median), until a spot on the final within 12 nm, then straight
+    /// down the final. Every point is a spot of the band, so the way never leaves it. Null when no way is found.
+    /// </summary>
+    public static Way? Search(RealBands.Band b, RunwayEnd rwy, V2 start, double startDir, double windKt = double.NaN)
+    {
+        LastWhy = null;
+        var nm = Geo2.MPerNm;
+        // Where it meets the band: its own spot, else the nearest join within 25 nm.
+        var first = RealBands.Look(b, start, startDir, windKt);
+        var lead = new List<V2> { start };
+        if (!first.Inside)
+        {
+            if (JoinPoint(b, rwy, start, windKt) is not { } jp) { LastWhy = "no part of the real band within 25 nm going toward the field"; return null; }
+            lead.Add(jp);
+            first = RealBands.Look(b, jp, (rwy.Threshold - jp).Bearing, windKt);
+            if (!first.Inside) { LastWhy = "the join wasn't inside the band"; return null; }
+        }
+        static (int, int, double) Key(RealBands.At a) => ((int)Math.Round(a.Centre.X / 100), (int)Math.Round(a.Centre.Y / 100), Math.Round(double.IsNaN(a.Hdg) ? 0 : a.Hdg / 30));
+        var open = new PriorityQueue<(RealBands.At at, double dir, double g), double>();
+        var came = new Dictionary<(int, int, double), (RealBands.At at, (int, int, double)? prev, double g)>();
+        var k0 = Key(first);
+        came[k0] = (first, null, 0);
+        var d0 = double.IsNaN(first.Hdg) ? startDir : first.Hdg;
+        open.Enqueue((first, d0, 0), H(first));
+        double H(RealBands.At a) => double.IsNaN(a.AlongNm) ? (a.Centre - rwy.Threshold).Length / nm : a.AlongNm;
+        bool Goal(RealBands.At a, double dir) => (a.Centre - rwy.Threshold).Length / nm < 12 && rwy.Along(a.Centre) < 0
+            && Math.Abs(rwy.Offset(a.Centre)) < 0.6 * nm && Math.Abs(Geo2.Diff(dir, rwy.Heading)) < 30;
+        (int, int, double)? goal = null; var expanded = 0;
+        while (open.Count > 0 && expanded < 30000)
+        {
+            var (cur, dir, g) = open.Dequeue();
+            var ck = Key(cur);
+            if (came.TryGetValue(ck, out var rec) && rec.g < g - 1e-6) continue;
+            expanded++;
+            if (Goal(cur, dir)) { goal = ck; break; }
+            var r = (cur.Centre - rwy.Threshold).Length / nm;
+            var step = (r < 10 ? 0.5 : r < 30 ? 1 : r < 80 ? 2 : 4) * nm;
+            foreach (var off in new[] { 0, -20, 20, -45, 45, -60, 60 })
+            {
+                var d2 = Geo2.Norm(dir + off);
+                var q = cur.Centre + V2.FromBearing(d2) * step;
+                var nx = RealBands.Look(b, q, d2, windKt);
+                if (!nx.Inside) continue;
+                var nd = double.IsNaN(nx.Hdg) ? d2 : nx.Hdg;
+                // Real aircraft there were going about the way it would be going (not across or against it).
+                if (Math.Abs(Geo2.Diff(d2, nd)) > 60) continue;
+                var len = (nx.Centre - cur.Centre).Length / nm;
+                if (len < 0.1) continue;
+                var cost = len * (1 + 1.5 / Math.Log(nx.Aircraft + 1)) + Math.Abs(off) / 60.0 * 0.3;
+                var ng = g + cost;
+                var nk = Key(nx);
+                if (came.TryGetValue(nk, out var have) && have.g <= ng) continue;
+                came[nk] = (nx, ck, ng);
+                open.Enqueue((nx, nd, ng), ng + H(nx));
+            }
+        }
+        if (goal is null) { LastWhy = $"no way through the real band to the final ({expanded} spots tried)"; return null; }
+        var chain = new List<RealBands.At>();
+        for (var kk = goal; kk is { } kv; kk = came[kv].prev) chain.Add(came[kv].at);
+        chain.Reverse();
+        var pts = new List<V2>(lead); var alt = Enumerable.Repeat(double.NaN, lead.Count).ToList(); var gs = Enumerable.Repeat(double.NaN, lead.Count).ToList();
+        var minN = int.MaxValue;
+        foreach (var a in chain) { pts.Add(a.Centre); alt.Add(a.AltMed); gs.Add(a.GsMed); minN = Math.Min(minN, a.Aircraft); }
+        // Down the final to the threshold.
+        var along = rwy.Along(pts[^1]);
+        for (var d = -along / nm - 1; d > 0.5; d -= 1)
+        {
+            var q = rwy.Threshold - rwy.Dir * (d * nm);
+            var a = RealBands.Look(b, q, rwy.Heading, windKt);
+            pts.Add(q); alt.Add(a.AltMed); gs.Add(a.GsMed);
+        }
+        pts.Add(rwy.Threshold); alt.Add(rwy.ElevationFt + 50); gs.Add(gs[^1]);
+        double lenNm = 0; for (var i = 1; i < pts.Count; i++) lenNm += (pts[i] - pts[i - 1]).Length / nm;
+        return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, lead.Count > 1 ? "to the real band where real traffic joined it, then the real median way" : "the real median way");
     }
 
     /// <summary>The nearest spot of the band within 25 nm where real aircraft were going within 60° of the way to the field (5 or
