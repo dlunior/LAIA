@@ -211,6 +211,35 @@ public static class AirCore
         return new Way(pts, alt, gs, len, 1, FlownHow, lead.Count);
     }
 
+    /// <summary>
+    /// Longer ways in that real flights flew from about here: joined within 12 nm turning no more than 90°, one for each 3 nm of
+    /// length, shortest first (for an aircraft with more time to lose than speed and a longer downwind find).
+    /// </summary>
+    public static List<Way> FlownOptions(RealBands.Band b, RunwayEnd rwy, V2 start, double startDir)
+    {
+        var nm = Geo2.MPerNm; var byLen = new SortedDictionary<int, Way>();
+        foreach (var raw in b.Flown.Concat(b.GoArounds))
+        {
+            var t = RealBands.Unpack(raw);
+            for (var i = 1; i < t.Count - 6; i++)
+            {
+                var d = (t[i].p - start).Length / nm;
+                if (d > 12) continue;
+                var dir = (t[i + 1].p - t[i].p).Bearing; var to = d < 1 ? startDir : (t[i].p - start).Bearing;
+                if (Math.Abs(Geo2.Diff(startDir, to)) > 90 || Math.Abs(Geo2.Diff(to, dir)) > 60 || d is >= 1 and < 2) continue;
+                var pts = new List<V2> { start }; var alt = new List<double> { double.NaN }; var gs = new List<double> { t[i].gs };
+                foreach (var q in t.Skip(i)) { if ((q.p - pts[^1]).Length < 0.2 * nm) continue; pts.Add(q.p); alt.Add(q.alt); gs.Add(q.gs); }
+                while (pts.Count > 3 && rwy.Along(pts[^1]) > -0.5 * nm) { pts.RemoveAt(pts.Count - 1); alt.RemoveAt(alt.Count - 1); gs.RemoveAt(gs.Count - 1); }
+                if (pts.Count < 6 || Math.Abs(rwy.Offset(pts[^1])) > 0.8 * nm) break;
+                pts.Add(rwy.Threshold); alt.Add(rwy.ElevationFt + 50); gs.Add(gs[^1]);
+                double len = 0; for (var k = 1; k < pts.Count; k++) len += (pts[k] - pts[k - 1]).Length / nm;
+                byLen.TryAdd((int)(len / 3), new Way(pts, alt, gs, len, 1, "a real flight's longer way in", 1));
+                break;
+            }
+        }
+        return byLen.Values.ToList();
+    }
+
     public const string FlownOutHow = "a real departure's own way out";
     /// <summary>The same for a departure: the real one off this runway that left nearest the way to its destination.</summary>
     private static Way? FlownOut(RealBands.Band b, RunwayEnd rwy, double destBearing)
