@@ -14374,7 +14374,7 @@ public sealed partial class TrafficWorld
                 // Told to climb to 1,000 ft above the pilot (separation, 28 Dec): it climbs — arrivals otherwise only descend.
                 // Coming down as fast as it takes to stay under a descending pilot (an airliner's 2,800 ft/min at most).
                 if (Time < f.UserSepUntil && !double.IsNaN(f.UserSepCeil) && f.AltFt > f.UserSepCeil + 50 && (double.IsNaN(floorAhead) || f.UserSepCeil > floorAhead) && dth > 3)
-                    vsTarget = Math.Min(vsTarget, -Math.Min(2800, (f.AltFt - f.UserSepCeil) * 5));
+                    vsTarget = Math.Min(vsTarget, -Math.Min(3200, Math.Max(0, -UserVs) + (f.AltFt - f.UserSepCeil) * 5));   // his own rate and the shortfall on top (it trailed him by 400 ft at 2,000 ft/min: "891 ft")
                 if (Time < f.UserSepUntil && !double.IsNaN(f.UserSepFloor) && f.UserSepFloor > f.AltFt + 50 && dth > 6)
                     vsTarget = Math.Min(1500, (f.UserSepFloor - f.AltFt) * 2);
                 f.Vs += Math.Clamp(vsTarget - f.Vs, -500 * dt, 500 * dt);
