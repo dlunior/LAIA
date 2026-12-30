@@ -161,7 +161,7 @@ public sealed class RealBands
         var dir = useLong ? longDir : nearDir;
         if (!Directory.Exists(dir)) return null;
         var files = Directory.GetFiles(dir, "*.json.gz");
-        var sig = $"b8:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{winds?.Hours ?? 0}";
+        var sig = $"b9:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{winds?.Hours ?? 0}";
         var cache = cacheDir is null ? null : Path.Combine(cacheDir, icao + ".json.gz");
         if (cache is not null && File.Exists(cache))
             try
@@ -194,6 +194,21 @@ public sealed class RealBands
                         var arr = kind == "A";
                         var end = arr ? ArrivalRunway(apt, xy) : DepartureRunway(apt, xy);
                         if (end is null) continue;
+                        // A departure only on its way out (29 Dec flight test, KSJC: departures that turned back over the field at
+                        // 10,000–17,000 ft made the spots 2 nm out going 337° "real departures at 13,800 ft", and LAIA's departures
+                        // there were held to climb for it): its track ends once it's 3 nm nearer the field than it has been.
+                        if (!arr)
+                        {
+                            double maxR = 0; var cut = xy.Count;
+                            for (var i = 0; i < xy.Count; i++)
+                            {
+                                var r = xy[i].Item2.Length;
+                                if (r > maxR) maxR = r;
+                                else if (r < maxR - 3 * Geo2.MPerNm) { cut = i; break; }
+                            }
+                            if (cut < 8) continue;
+                            if (cut < xy.Count) xy = xy.Take(cut).ToList();
+                        }
                         Add(tracks, $"{end.Ident} {(arr ? 'A' : 'D')}", xy); dayOf[xy] = days;
                     }
                 }

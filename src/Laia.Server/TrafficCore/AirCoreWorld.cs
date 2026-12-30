@@ -252,8 +252,14 @@ public sealed partial class TrafficWorld
     /// no more than 500 ft below the real median nor 300 ft above it (never outside the band), the ceiling 1–3 nm ahead brought
     /// back at 300 ft per nm so it starts down in time. A published floor still ahead wins.
     /// </summary>
-    private double AirCoreHeight(Flight f, double want, double floorAhead)
+    private double AirCoreHeight(Flight f, double want, double floorAhead) => AirCoreHeight(f, want, floorAhead, out _);
+
+    /// <summary>As above; <paramref name="slopeFpm"/> is the real median's own descent 2 nm ahead at the speed it's flying (NaN
+    /// when level or none) — the rate it follows, so it comes down with the real traffic and doesn't lag 300–500 ft above
+    /// at 1,500 ft/min (29 Dec flight test, KSJC).</summary>
+    private double AirCoreHeight(Flight f, double want, double floorAhead, out double slopeFpm)
     {
+        slopeFpm = double.NaN;
         if (!f.AirCore || f.Path is not { } path || f.Rwy is not { } rwy || Bands?.For(rwy.Ident, true) is not { } band) return want;
         var now = RealBands.Look(band, f.Pos, f.Heading);
         if (!now.Inside || double.IsNaN(now.AltMed)) return want;
@@ -269,6 +275,14 @@ public sealed partial class TrafficWorld
             if (ah.Inside && !double.IsNaN(ah.AltMed)) hi = Math.Min(hi, Hi(ah) + k * 300);
         }
         if (hi < lo) hi = lo;
+        var s2 = f.S + 2 * Geo2.MPerNm;
+        if (s2 < f.ThrS)
+        {
+            var p2 = path.At(s2);
+            var a2 = RealBands.Look(band, p2.p, p2.dir);
+            if (a2.Inside && !double.IsNaN(a2.AltMed) && a2.AltMed < now.AltMed - 100)
+                slopeFpm = (a2.AltMed - now.AltMed) / 2 * Math.Max(120, f.Gs) / 60;
+        }
         var res = Math.Clamp(want, lo, hi);
         if (!double.IsNaN(floorAhead)) res = Math.Max(res, floorAhead);
         return res;

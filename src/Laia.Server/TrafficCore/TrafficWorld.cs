@@ -14197,7 +14197,8 @@ public sealed partial class TrafficWorld
             {
                 var plan = f.CruiseFt > 0 ? Math.Min(Profile(rwy, dth), f.CruiseFt) : Profile(rwy, dth);
                 var want = Restricted(f, plan, out var floorAhead);
-                if (dth > 4) want = AirCoreHeight(f, want, floorAhead);
+                var acSlope = double.NaN;
+                if (dth > 4) want = AirCoreHeight(f, want, floorAhead, out acSlope);
                 // A published floor ahead is held until its fix is passed, even if the way in is built again on the way
                 // (9 Dec, KSJC BRIXX4: five arrivals level at 12,000 for LUYTA "at 12,000" lost the floor 7 nm before it
                 // when their way in was rebuilt, sank 365 ft and crossed LUYTA at 11,635 — the same every time).
@@ -14253,6 +14254,8 @@ public sealed partial class TrafficWorld
                         glideVs = Math.Max(glideVs, Math.Min(0, (want3 - want) / 0.5 * Math.Max(60, f.Gs) / 60));
                     }
                 }
+                // An air-core arrival comes down at the real median's own rate where that's steeper.
+                if (!double.IsNaN(acSlope) && f.AltFt > want - 300) glideVs = Math.Min(glideVs, Math.Max(-3000, acSlope));
                 var err = f.AltFt - want;
                 // Below the descent path (after a go-around, or vectored in low): level off until the path comes down
                 // to meet the aircraft, as pilots do, rather than carry on descending.
@@ -14282,6 +14285,11 @@ public sealed partial class TrafficWorld
                 // Not below 10,000 ft until slowed to 250 kt (14 CFR 91.117(a)): level off at 10,000 if need be.
                 if (f.Ias > 252 && f.AltFt > 9900 && f.AltFt < 12000) vsTarget = Math.Max(vsTarget, Math.Clamp((10000 - f.AltFt) * 1.5, -1500, 0));
                 vsTarget = OnTheGlideslope(f, rwy, dth, vsTarget);
+                // An air-core arrival far out under the lowest real arrival there (taken over at a cruise level real arrivals here
+                // don't fly — 29 Dec flight test, KSJC: 24,000 ft where every real arrival was at 32,000 or more): it climbs into
+                // the band, as the hard rule wants (inside vertically), beyond 40 nm only.
+                if (f.AirCore && dth > 40 && want > f.AltFt + 300 && !(Time < f.UserSepUntil && !double.IsNaN(f.UserSepCeil)))
+                    vsTarget = Math.Min(1500, (want - f.AltFt) * 2);
                 // Told to climb to 1,000 ft above the pilot (separation, 28 Dec): it climbs — arrivals otherwise only descend.
                 if (Time < f.UserSepUntil && !double.IsNaN(f.UserSepFloor) && f.UserSepFloor > f.AltFt + 50 && dth > 6)
                     vsTarget = Math.Min(1500, (f.UserSepFloor - f.AltFt) * 2);
