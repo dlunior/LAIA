@@ -1687,12 +1687,18 @@ public sealed partial class TrafficWorld
                 bool Kept(Flight x, double dx) => x.InSeq || dx <= 60;
                 if (!Kept(a, da) || !Kept(b, db)) continue;
                 var bOnFinal = db < 15 && b.Rwy is { } brw && Math.Abs(brw.Offset(b.Pos)) < 0.6 * Geo2.MPerNm && brw.Along(b.Pos) < 0;
-                if (!bOnFinal && (Time - a.LastVector < 600 || Time - a.LastTrombone < 60 && !double.IsNaN(a.BaseTurnNm))) continue;
+                // Two air-core arrivals (30 Dec flight tests, KMSP EDV5285/EDV5469, KATL DAL1322/EDV5084: on different real ways in,
+                // the one behind reached the runway 43–49 s FIRST, its downwind stretched again and again to fall back, then a
+                // go-around): the final controller's order follows who really gets there first — by time alone, whatever the miles.
+                var bothCore = a.AirCore && b.AirCore;
+                if (!bOnFinal && !bothCore && (Time - a.LastVector < 600 || Time - a.LastTrombone < 60 && !double.IsNaN(a.BaseTurnNm))) continue;
                 // …and it also fits behind the one ahead of them both (AAL1974 swapped ahead of AAL2616 and then had to
                 // be broken off, 111 s short behind UAL770).
                 var before = k > 0 ? ordered[k - 1] : null;
                 var fits = before is null || double.IsNaN(before.EtaSec) || b.EtaSec >= before.EtaSec + ThresholdGapNeeded(before, b, forDepartures: false);
-                if (fits && db < da - 2 && b.EtaSec + ThresholdGapNeeded(b, a, forDepartures: false) < a.EtaSec)
+                // (Two air-core arrivals swap as soon as the one behind gets there first at all: the delay to find is then the gap
+                // less the lead, not the gap plus it.)
+                if (fits && (bothCore ? b.EtaSec < a.EtaSec - 10 : db < da - 2 && b.EtaSec + ThresholdGapNeeded(b, a, forDepartures: false) < a.EtaSec))
                 {
                     (a.OrderKey, b.OrderKey) = (b.OrderKey, a.OrderKey);
                     ordered[k] = b; ordered[k + 1] = a;
