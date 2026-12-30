@@ -152,8 +152,8 @@ public static class AirCore
         chain.Reverse();
         var joined = !first.Inside || Key(chain[0]) != Key(first);
         var pts = new List<V2>(lead); var alt = Enumerable.Repeat(double.NaN, lead.Count).ToList(); var gs = Enumerable.Repeat(double.NaN, lead.Count).ToList();
-        var minN = int.MaxValue;
-        foreach (var a in chain) { pts.Add(a.Centre); alt.Add(a.AltMed); gs.Add(a.GsMed); minN = Math.Min(minN, a.Aircraft); }
+        var minN = chain.Count == 0 ? int.MaxValue : chain.Min(a => a.Aircraft);
+        foreach (var ix in Straighten(b, chain.Select(a => a.Centre).ToList(), windKt)) { var a = chain[ix]; pts.Add(a.Centre); alt.Add(a.AltMed); gs.Add(a.GsMed); }
         // Down the final to the threshold.
         var along = rwy.Along(pts[^1]);
         for (var d = -along / nm - 1; d > 0.5; d -= 1)
@@ -165,6 +165,40 @@ public static class AirCore
         pts.Add(rwy.Threshold); alt.Add(rwy.ElevationFt + 50); gs.Add(gs[^1]);
         double lenNm = 0; for (var i = 1; i < pts.Count; i++) lenNm += (pts[i] - pts[i - 1]).Length / nm;
         return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, joined || lead.Count > 1 ? "to the real band where real traffic joined it, then the real median way" : "the real median way", lead.Count);
+    }
+
+    /// <summary>The straight line from a to c is inside the band all along (checked every quarter mile, or every half spot far
+    /// out, going the way the line runs).</summary>
+    private static bool SegInside(RealBands.Band b, V2 a, V2 c, double windKt)
+    {
+        var d = c - a; var len = d.Length / Geo2.MPerNm;
+        if (len < 0.05) return true;
+        var dir = d.Bearing;
+        var r = (a.Length + c.Length) / 2 / Geo2.MPerNm;
+        var step = r < 10 ? 0.25 : r < 30 ? 0.5 : r < 80 ? 1 : 2;
+        for (var x = step; x < len; x += step)
+            if (!RealBands.Look(b, a + d * (x / len), dir, windKt).Inside) return false;
+        return RealBands.Look(b, c, dir, windKt).Inside;
+    }
+
+    /// <summary>
+    /// The spot-to-spot way pulled straight (29 Dec flight test, KMSP: the searched ways zig-zagged between neighbouring spots —
+    /// "turns 517–930° in its first 25 nm" — and the aircraft couldn't fly the corners): from each kept point, on to the
+    /// furthest point of the way still reachable in a straight line that stays inside the band all along. The way only gets
+    /// shorter and smoother; every line is still inside.
+    /// </summary>
+    private static List<int> Straighten(RealBands.Band b, IReadOnlyList<V2> pts, double windKt)
+    {
+        var keep = new List<int> { 0 };
+        var i = 0;
+        while (i < pts.Count - 1)
+        {
+            var j = i + 1;
+            for (var k = Math.Min(pts.Count - 1, i + 60); k > i + 1; k--)
+                if (SegInside(b, pts[i], pts[k], windKt)) { j = k; break; }
+            keep.Add(j); i = j;
+        }
+        return keep;
     }
 
     /// <summary>The spots within 60 nm an aircraft at <paramref name="p"/> could join the band at: 5 or more real aircraft there
@@ -375,8 +409,8 @@ public static class AirCore
         var chain = new List<RealBands.At>();
         for (var kk = end; kk is { } kv; kk = came[kv].prev) chain.Add(came[kv].at);
         chain.Reverse();
-        var minN = int.MaxValue; var join = pts.Count;
-        foreach (var a in chain) { pts.Add(a.Centre); alt.Add(a.AltMed); gs.Add(a.GsMed); minN = Math.Min(minN, a.Aircraft); }
+        var minN = chain.Count == 0 ? int.MaxValue : chain.Min(a => a.Aircraft); var join = pts.Count;
+        foreach (var ix in Straighten(b, chain.Select(a => a.Centre).ToList(), windKt)) { var a = chain[ix]; pts.Add(a.Centre); alt.Add(a.AltMed); gs.Add(a.GsMed); }
         double lenNm = 0; for (var i = 1; i < pts.Count; i++) lenNm += (pts[i] - pts[i - 1]).Length / nm;
         return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, goal is null ? $"the real median way out, as far as the band goes ({farR:0} nm)" : "the real median way out", join);
     }
