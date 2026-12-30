@@ -1690,7 +1690,9 @@ public sealed partial class TrafficWorld
                 // Two air-core arrivals (30 Dec flight tests, KMSP EDV5285/EDV5469, KATL DAL1322/EDV5084: on different real ways in,
                 // the one behind reached the runway 43–49 s FIRST, its downwind stretched again and again to fall back, then a
                 // go-around): the final controller's order follows who really gets there first — by time alone, whatever the miles.
-                var bothCore = a.AirCore && b.AirCore;
+                // (The one behind on the air core is enough: it has only its real ways to fall back with — 30 Dec, KEWR: RPA3485 81–94 s
+                // ahead of ASA288 back from a go-around on LAIA's own rules, its downwind stretched six times, then broken off.)
+                var bothCore = b.AirCore && b.Phase != "go-around";
                 if (!bOnFinal && !bothCore && (Time - a.LastVector < 600 || Time - a.LastTrombone < 60 && !double.IsNaN(a.BaseTurnNm))) continue;
                 // …and it also fits behind the one ahead of them both (AAL1974 swapped ahead of AAL2616 and then had to
                 // be broken off, 111 s short behind UAL770).
