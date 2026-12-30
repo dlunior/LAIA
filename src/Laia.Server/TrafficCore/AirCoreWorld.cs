@@ -205,7 +205,8 @@ public sealed partial class TrafficWorld
         var hiIas = Wind.Cas(Math.Max(110, at.GsMax - tail), f.AltFt);
         var floor = f.Kind == "departure" ? f.P.V2 + 10 : dth < 12 ? f.P.Vapp + 10 : f.P.Vapp + 30;
         // Normally the real median (× the planned scale for spacing), never faster than the limits already applied.
-        if (!double.IsNaN(at.GsMed) && dth > 8) targetIas = Math.Min(targetIas, Wind.Cas(Math.Max(110, at.GsMed * f.AirCoreScale - tail), f.AltFt));
+        // (Not while it's being sped up to stay ahead of the pilot catching it — 30 Dec, KLAX SWA1399: told 258 kt, held at 75%.)
+        if (!double.IsNaN(at.GsMed) && dth > 8 && !(Time < f.UserBoostUntil)) targetIas = Math.Min(targetIas, Wind.Cas(Math.Max(110, at.GsMed * f.AirCoreScale - tail), f.AltFt));
         // A departure flies the real departures' median speed there (29 Dec flight test, KEWR 22R: RPA3607 held at its initial
         // climb speed, the band's slowest, with the pilot taking off behind it on the same departure — 1.3 nm, 1,000 ft): no
         // slower than the median (91.117's 250 kt below 10,000 ft still holds).
@@ -412,6 +413,7 @@ public sealed partial class TrafficWorld
             var lo = AirCoreSlowest(band, w.Pts, tail);
             foreach (var sc in new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 })
             {
+                if (sc < 1 && Time < f.UserBoostUntil) continue;   // the pilot is catching it: not slowed
                 double score = Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40, minSep = double.MaxValue, minUser = double.MaxValue, minUserT = double.NaN, minUserNeed = 0; V2 minUserP = default; double minUserDir = 0;
                 double lands = 0;
                 for (var i = 1; i < w.Pts.Count; i++) lands += (cum[i] - cum[i - 1]) / nm / Math.Max(Math.Max(100, lo[i]), (double.IsNaN(w.Gs[i]) ? 200 : w.Gs[i]) * sc) * 3600;
