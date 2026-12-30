@@ -96,6 +96,9 @@ public sealed class FlightTestJob
                     coreLines.Add(r2.Line());
                     foreach (var f in r2.Failures.Take(25)) coreLines.Add($"    {f.Utc} (+{f.T / 60:0.0} min) {f.Check}: {f.Text}");
                     bandLines.Add(r2.BandLine());
+                    if (r2.Bands is not null)
+                        foreach (var t in r2.Bands.Values.Where(t => t.Outside + t.Low + t.High + t.Slow + t.Fast > 0).OrderByDescending(t => t.Outside + t.Low + t.High + t.Slow + t.Fast).Take(15))
+                            bandLines.Add($"    {t.Callsign} ({t.Kind} {t.Runway}): {t.Points - t.NoBand} points judged — outside side to side {t.Outside}, below {t.Low}, above {t.High} (worst {t.WorstAltFt:0} ft), slower {t.Slow}, faster {t.Fast} (worst {t.WorstKt:0} kt); first: {t.FirstOut}{(t.FirstVert.Length > 0 ? $" | first up/down: {t.FirstVert}" : "")}");
                     WriteDetail(r2);
                 }
                 catch (Exception ex) { coreLines.Add($"{c.Name} [air core]: the replay failed ({ex.GetType().Name}: {ex.Message})"); }

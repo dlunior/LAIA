@@ -174,6 +174,12 @@ public static class FlightReplay
             var when = DateTimeOffset.FromUnixTimeSeconds((long)now).UtcDateTime.ToString("HH:mm:ss");
             var where = $"{f.Pos.Length / Geo2.MPerNm:0} nm {Geo2.Norm(f.Pos.Bearing):000}° from the field, {f.AltFt:0} ft, {f.Gs:0} kt, heading {Geo2.Norm(f.Heading):000}";
             if (v.lateral) { t.Outside++; if (t.FirstOut.Length == 0) t.FirstOut = $"{when} outside side to side, {where}"; continue; }
+            if ((v.belowFt > 0 || v.aboveFt > 0) && t.FirstVert.Length == 0 && bands.For(f.Rwy.Ident, f.Kind == "arrival") is { } bnd)
+            {
+                var lk = RealBands.Look(bnd, f.Pos, f.Heading);
+                var ahead = f.AltLimits.Where(c => c.S >= f.S).Take(2).Select(c => $"{(c.S - f.S) / Geo2.MPerNm:0.0} nm on {c.Min:0}–{c.Max:0}");
+                t.FirstVert = $"{when} {(v.belowFt > 0 ? $"{v.belowFt:0} ft below" : $"{v.aboveFt:0} ft above")}, {where}; real there {lk.AltLo:0}/{lk.AltMed:0}/{lk.AltHi:0} ft; aiming {f.DbgWant:0} (plan {f.DbgPlan:0}, floor {f.DbgFloor:0}), {f.Vs:0} ft/min, {f.Ias:0} kt IAS; limits ahead: {string.Join(", ", ahead)}; {f.Route}";
+            }
             if (v.belowFt > 0) { t.Low++; t.WorstAltFt = Math.Max(t.WorstAltFt, v.belowFt); if (t.FirstOut.Length == 0) t.FirstOut = $"{when} {v.belowFt:0} ft below the lowest real, {where}"; }
             if (v.aboveFt > 0) { t.High++; t.WorstAltFt = Math.Max(t.WorstAltFt, v.aboveFt); if (t.FirstOut.Length == 0) t.FirstOut = $"{when} {v.aboveFt:0} ft above the highest real, {where}"; }
             if (v.slowKt > 0) { t.Slow++; t.WorstKt = Math.Max(t.WorstKt, v.slowKt); if (t.FirstOut.Length == 0) t.FirstOut = $"{when} {v.slowKt:0} kt slower than the real slowest − 15, {where}"; }

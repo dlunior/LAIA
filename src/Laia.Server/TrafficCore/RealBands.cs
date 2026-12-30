@@ -387,6 +387,8 @@ public sealed class RealBands
         public int NearPoints, NearOutside, NearLow, NearHigh, NearSlow, NearFast;
         public double WorstLateral, WorstAltFt, WorstKt;
         public string FirstOut = "";
+        /// <summary>The first time it was out up or down, with what it was aiming for then (air core diagnosis).</summary>
+        public string FirstVert = "";
     }
 
     /// <summary>
