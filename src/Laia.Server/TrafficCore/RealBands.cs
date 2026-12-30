@@ -167,7 +167,7 @@ public sealed class RealBands
         var dir = useLong ? longDir : nearDir;
         if (!Directory.Exists(dir)) return null;
         var files = Directory.GetFiles(dir, "*.json.gz");
-        var sig = $"b10:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{winds?.Hours ?? 0}";
+        var sig = $"b10:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{(winds is null ? 0 : 1)}";
         var cache = cacheDir is null ? null : Path.Combine(cacheDir, icao + ".json.gz");
         if (cache is not null && File.Exists(cache))
             try

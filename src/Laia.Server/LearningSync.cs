@@ -37,12 +37,58 @@ public sealed partial class LearningService
     private readonly SemaphoreSlim _reqGate = new(1, 1);
     private const string RoundFile = "last-round.txt";
 
+    /// <summary>
+    /// The real-traffic bands for every airport with real tracks here, not only those with a recorded flight (user, 30 Dec: "any field
+    /// that has ADSB data"): each built again when its tracks change, one after another while nobody flies, those without any
+    /// first; the Hub and World take them from here.
+    /// </summary>
+    private async Task BandsLoop(CancellationToken ct)
+    {
+        try { await Task.Delay(TimeSpan.FromMinutes(4), ct); } catch { return; }
+        while (!ct.IsCancellationRequested)
+        {
+            var built = 0; var none = 0; var sw = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                var longDir = Path.Combine(Root, "dataset-long");
+                var icaos = Directory.Exists(longDir) ? Directory.GetDirectories(longDir).Select(d => Path.GetFileName(d)!).ToList() : new();
+                using var http = NewHttp(TimeSpan.FromMinutes(2));
+                foreach (var icao in icaos.OrderBy(i => TrafficCore.BandStore.FileOf(i) is null ? 0 : 1).ThenBy(i => i, StringComparer.Ordinal))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    while (SomeoneFlying) await Task.Delay(TimeSpan.FromMinutes(1), ct);
+                    if (airports.Data(icao) is not { } d) { none++; continue; }
+                    var before = TrafficCore.BandStore.FileOf(icao) is { } f0 ? File.GetLastWriteTimeUtc(f0) : default;
+                    await Task.Run(() =>
+                    {
+                        Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                        try
+                        {
+                            var apt = new TrafficCore.AirportModel(d);
+                            var days = Directory.GetFiles(Path.Combine(longDir, icao), "*.json.gz").Select(f => Path.GetFileName(f)[..10]).ToList();
+                            var pw = TrafficCore.PastWinds.Load(icao, apt.Map.Lat0, apt.Map.Lon0, days, Path.Combine(Root, "winds-aloft"), http);
+                            TrafficCore.RealBands.ForAirport(icao, apt, Root, TrafficCore.BandStore.Dir, pw.Hours > 0 ? pw : null);
+                        }
+                        catch (Exception ex) { log.LogInformation("Bands: {icao} not built: {m}", icao, ex.Message); }
+                        finally { Thread.CurrentThread.Priority = ThreadPriority.Normal; }
+                    }, ct);
+                    if (TrafficCore.BandStore.FileOf(icao) is { } f1 && File.GetLastWriteTimeUtc(f1) != before) { built++; await Task.Delay(TimeSpan.FromSeconds(5), ct); }
+                }
+                if (built > 0) log.LogInformation("Bands: real-traffic bands built for {n} airports in {m:0} min ({have} have them now; {none} have no layout here yet)", built, sw.Elapsed.TotalMinutes, TrafficCore.BandStore.Files().Count, none);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogInformation("Bands: stopped ({m}); tried again in an hour", ex.Message); }
+            catch { return; }
+            try { await Task.Delay(TimeSpan.FromHours(1), ct); } catch { return; }
+        }
+    }
+
     private async Task LearningLoop(CancellationToken ct)
     {
         LinkStatus = "learning for the Hub";
         _ = Task.Run(() => RequestLoop(ct), ct);
         _ = Task.Run(() => UpdateLoop(ct), ct);
         _ = Task.Run(() => FlightTestLoop(ct), ct);   // the pilot's flights flown again (agreed 28 Dec)
+        _ = Task.Run(() => BandsLoop(ct), ct);
         try { await Task.Delay(TimeSpan.FromMinutes(2), ct); } catch { return; }
         var path = Path.Combine(Root, RoundFile);
         var last = File.Exists(path) ? (await File.ReadAllTextAsync(path, ct)).Trim() : "";
