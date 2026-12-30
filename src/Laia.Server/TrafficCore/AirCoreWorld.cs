@@ -71,11 +71,17 @@ public sealed partial class TrafficWorld
         f.AirCore = false; f.AirCoreWay = null; f.RealGoAround = true;
         f.LandingChecked = false; f.StableChecked = false;
         f.SpeedLimits.Clear(); f.AltLimits.Clear(); f.Checks.Clear(); f.Fixes.Clear(); f.FixEtas.Clear();
-        for (var i = 1; i < w.pts.Count; i++)
+        // Their heights only from where they'd climbed away (30 Dec, KATL DAL2979: the low part they were taken from, "800–1,600 ft",
+        // became ceilings, it came round at 500 ft 12 nm out and went around again, and again), and never under 1,500 ft above
+        // the field before its last 6 nm.
+        var up = w.alt.FindIndex(1, a => a > rwy.ElevationFt + 2000);
+        if (up < 0) up = w.pts.Count;
+        for (var i = up; i < w.pts.Count; i++)
         {
             var s = f.Path.PointS[i];
-            if (s < 5 * nm || s > f.ThrS - 5 * nm || f.AltLimits.Count > 0 && s - f.AltLimits[^1].S < 2 * nm) continue;
-            f.AltLimits.Add((s, Math.Round((w.alt[i] - 400) / 100) * 100, Math.Round((w.alt[i] + 400) / 100) * 100));
+            if (s < 5 * nm || s > f.ThrS - 6 * nm || f.AltLimits.Count > 0 && s - f.AltLimits[^1].S < 2 * nm) continue;
+            var a0 = Math.Max(w.alt[i], rwy.ElevationFt + 1900);
+            f.AltLimits.Add((s, Math.Round((a0 - 400) / 100) * 100, Math.Round((a0 + 400) / 100) * 100));
         }
         f.Route = $"a real go-around off {rwy.Ident}";
         RefreshEta(f);
