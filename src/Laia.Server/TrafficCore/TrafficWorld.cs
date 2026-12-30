@@ -5133,7 +5133,11 @@ public sealed partial class TrafficWorld
         // waits — for up to 2 minutes from when he got there, so one who sits at the hold line doesn't stop the airport.
         if (userEnd is null) _userNextSince = double.NaN; else if (double.IsNaN(_userNextSince)) _userNextSince = Time;
         var userNext = userEnd is not null && !userRolling && Time - _userNextSince < 120;
-        if (UserPos is { } up && (!UserOnGround || userRolling || userNext) && up.Length < 30 * nm && !LegalDepartingBeside(f, up))
+        // His way out as real departures off that runway to his destination fly it (30 Dec: KLAX KAI97 off 25R and KATL FFT3782 off
+        // 27R were released as if he'd fly straight out; he turned toward them): when known, it's looked at even for side by
+        // side departures, past the first 4 nm.
+        var userWay = UserPos is { } uw0 && (userEnd ?? (UserOnGround ? null : UserDepartedFrom(uw0))) is { } uEnd && uw0.Length < 12 * nm ? UserWayOut(uEnd, uw0) : null;
+        if (UserPos is { } up && (!UserOnGround || userRolling || userNext) && up.Length < 30 * nm && LegalDepartingBeside(f, up) is var beside && (!beside || userWay is not null))
         {
             var ground = userRolling || userNext;
             var uDir = ground ? userEnd!.Heading : UserTrack;
@@ -5152,7 +5156,9 @@ public sealed partial class TrafficWorld
                 // levelled near 4,000 and DAL3193 met him there).
                 if ((UserVs > 0 || ground) && !double.IsNaN(f.TopAltFt) && f.TopAltFt > 0) zu = Math.Min(zu, Math.Max(UserAltFt, f.TopAltFt));
                 if (zf > (double.IsNaN(f.TopAltFt) || f.TopAltFt <= 0 ? double.MaxValue : f.TopAltFt)) zf = f.TopAltFt;
-                if ((pf - (up + uv * tu)).Length < 3 * nm && Math.Abs(zf - zu) < 1000) return $"{UserCallsign} (you)";
+                var pu = userWay is { } way ? way(Math.Max(UserGs, ground ? 150 : 170) * Kt * tu) : up + uv * tu;
+                if (beside && pu.Length < 4 * nm) continue;
+                if ((pf - pu).Length < 3 * nm && Math.Abs(zf - zu) < 1000) return $"{UserCallsign} (you)";
             }
         }
         // The planned cross-check (user, 10 Dec): this airport's arrivals and missed approaches, the neighbouring fields'
@@ -14284,6 +14290,10 @@ public sealed partial class TrafficWorld
                 // Never below a published floor still ahead (user: "STAR altitude restrictions trump"; 20 Nov, KATL: DAL1285
                 // sent down early to 11,000 ft under another KATL arrival en route, then crossed CHPPR "at 13,000" low).
                 if (!double.IsNaN(f.SepCeiling)) want = Math.Min(want, double.IsNaN(floorAhead) ? f.SepCeiling : Math.Max(f.SepCeiling, floorAhead));
+                // Kept until they're really apart, not only for its three minutes (30 Dec flight tests: nine "899 ft" — the hold ran out
+                // with the pilot still beside it).
+                if (Time < f.UserSepUntil && UserPos is { } nearU && !UserOnGround && (nearU - f.Pos).Length < 5 * Geo2.MPerNm && Math.Abs(UserAltFt - f.AltFt) < 2000)
+                    f.UserSepUntil = Math.Max(f.UserSepUntil, Time + 30);
                 if (Time < f.UserSepUntil)
                 {
                     // Kept 1,000 ft below the pilot as the pilot descends (28 Dec flight test, KLAX: DAL508 told "1,000 ft below
@@ -14352,6 +14362,9 @@ public sealed partial class TrafficWorld
                 if (f.AirCore && dth > 40 && want > f.AltFt + 300 && !(Time < f.UserSepUntil && !double.IsNaN(f.UserSepCeil)))
                     vsTarget = Math.Min(1500, (want - f.AltFt) * 2);
                 // Told to climb to 1,000 ft above the pilot (separation, 28 Dec): it climbs — arrivals otherwise only descend.
+                // Coming down as fast as it takes to stay under a descending pilot (an airliner's 2,800 ft/min at most).
+                if (Time < f.UserSepUntil && !double.IsNaN(f.UserSepCeil) && f.AltFt > f.UserSepCeil + 50 && (double.IsNaN(floorAhead) || f.UserSepCeil > floorAhead) && dth > 3)
+                    vsTarget = Math.Min(vsTarget, -Math.Min(2800, (f.AltFt - f.UserSepCeil) * 5));
                 if (Time < f.UserSepUntil && !double.IsNaN(f.UserSepFloor) && f.UserSepFloor > f.AltFt + 50 && dth > 6)
                     vsTarget = Math.Min(1500, (f.UserSepFloor - f.AltFt) * 2);
                 f.Vs += Math.Clamp(vsTarget - f.Vs, -500 * dt, 500 * dt);

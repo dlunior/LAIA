@@ -272,6 +272,40 @@ public sealed partial class TrafficWorld
         return null;
     }
 
+    private (string key, List<V2>? pts) _userWayOut = ("", null);
+    /// <summary>The pilot's way out as real departures off his runway toward his destination fly it: where he'd be so many metres
+    /// on from here. Null without a band there, or when he's more than 1.5 nm off it.</summary>
+    private Func<double, V2>? UserWayOut(RunwayEnd rwy, V2 u)
+    {
+        if (!UseAirCore || Bands?.For(rwy.Ident, false) is not { } band || UserDestination is not { Length: > 0 } dest || BearingTo(dest) is not { } brg) return null;
+        var key = rwy.Ident + ">" + dest;
+        if (_userWayOut.key != key)
+            _userWayOut = (key, AirCore.Departure(band, rwy, brg, TailwindKt(3000, rwy.Heading)) is { } w ? new[] { rwy.Threshold }.Concat(w.Pts).ToList() : null);
+        if (_userWayOut.pts is not { Count: > 2 } pts) return null;
+        double best = double.MaxValue, s0 = 0, cum = 0;
+        for (var i = 1; i < pts.Count; i++)
+        {
+            var ab = pts[i] - pts[i - 1]; var len = ab.Length;
+            if (len < 1) continue;
+            var t = Math.Clamp(V2.Dot(u - pts[i - 1], ab) / (len * len), 0, 1);
+            var d = (pts[i - 1] + ab * t - u).Length;
+            if (d < best) { best = d; s0 = cum + t * len; }
+            cum += len;
+        }
+        if (best > 1.5 * Geo2.MPerNm) return null;
+        return m =>
+        {
+            var left = s0 + m;
+            for (var i = 1; i < pts.Count; i++)
+            {
+                var len = (pts[i] - pts[i - 1]).Length;
+                if (left <= len || i == pts.Count - 1) return pts[i - 1] + (pts[i] - pts[i - 1]) * (len < 1 ? 0 : left / len);
+                left -= len;
+            }
+            return pts[^1];
+        };
+    }
+
     /// <summary>
     /// A departure's way out from the band (air core): the real median way out toward its destination from the runway's end,
     /// gated, its heights kept near the real median (published SID limits first). Points after the take-off point, or null when
