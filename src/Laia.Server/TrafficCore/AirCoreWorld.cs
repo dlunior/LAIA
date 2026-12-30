@@ -246,6 +246,51 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>
+    /// The height an air-core arrival aims for, kept inside the real band where it is now (29 Dec flight tests, CYVR: the band's
+    /// heights were set on the way only when it was given, and lost when anything rebuilt the way — DAL3184 aimed for its old
+    /// descent profile 270 ft above every real arrival there and came down at 400 ft/min; ACA1049 aimed 900 ft under the lowest):
+    /// no more than 500 ft below the real median nor 300 ft above it (never outside the band), the ceiling 1–3 nm ahead brought
+    /// back at 300 ft per nm so it starts down in time. A published floor still ahead wins.
+    /// </summary>
+    private double AirCoreHeight(Flight f, double want, double floorAhead)
+    {
+        if (!f.AirCore || f.Path is not { } path || f.Rwy is not { } rwy || Bands?.For(rwy.Ident, true) is not { } band) return want;
+        var now = RealBands.Look(band, f.Pos, f.Heading);
+        if (!now.Inside || double.IsNaN(now.AltMed)) return want;
+        double Lo(RealBands.At a) => double.IsNaN(a.AltLo) ? a.AltMed - 500 : Math.Max(a.AltLo, a.AltMed - 500);
+        double Hi(RealBands.At a) => double.IsNaN(a.AltHi) ? a.AltMed + 300 : Math.Min(a.AltHi, a.AltMed + 300);
+        var lo = Lo(now); var hi = Hi(now);
+        for (var k = 1; k <= 3; k++)
+        {
+            var sA = f.S + k * Geo2.MPerNm;
+            if (sA >= f.ThrS) break;
+            var pa = path.At(sA);
+            var ah = RealBands.Look(band, pa.p, pa.dir);
+            if (ah.Inside && !double.IsNaN(ah.AltMed)) hi = Math.Min(hi, Hi(ah) + k * 300);
+        }
+        if (hi < lo) hi = lo;
+        var res = Math.Clamp(want, lo, hi);
+        if (!double.IsNaN(floorAhead)) res = Math.Max(res, floorAhead);
+        return res;
+    }
+
+    /// <summary>An air-core departure's climb: the rate that puts it at the real departures' median height 2 nm ahead, at the speed
+    /// it's flying; its best rate while it's under the lowest real departure where it is. (The old core's mile-by-mile reference
+    /// isn't there for air-core departures — they climbed at 70% of the table while speeding up, 114 ft under the band at CYVR.)</summary>
+    private void AirCoreClimbRate(Flight f, ref double targetVs)
+    {
+        if (!f.AirCore || f.Path is not { } path || f.Rwy is not { } rwy || Bands?.For(rwy.Ident, false) is not { } band) return;
+        var pa = path.At(Math.Min(path.Length, f.S + 2 * Geo2.MPerNm));
+        var ah = RealBands.Look(band, pa.p, pa.dir);
+        if (!ah.Inside || double.IsNaN(ah.AltMed)) return;
+        var minutes = 2 / Math.Max(120, f.Gs) * 60;
+        targetVs = Math.Clamp((ah.AltMed - f.AltFt) / minutes, 500, MaxClimbFpm(f));
+        var now = RealBands.Look(band, f.Pos, f.Heading);
+        if (now.Inside && !double.IsNaN(now.AltLo) && f.AltFt < now.AltLo + 100) targetVs = MaxClimbFpm(f);
+        f.RealClimbFollowed = true;
+    }
+
+    /// <summary>
     /// Planned clear to the runway (user, 29 Dec: "LAIA needs to scan ahead and make sure this doesn't happen to begin with"):
     /// of the real ways from where the arrival is (the median way, earlier turns in, longer downwinds) and its speeds inside the
     /// band (the real median, 5–15% slower, 5% faster), the one that keeps clear of every other aircraft's planned way and the

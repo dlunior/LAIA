@@ -173,6 +173,7 @@ public static class FlightReplay
             if (near) { t.NearPoints++; if (v.lateral) t.NearOutside++; else { if (v.belowFt > 0) t.NearLow++; if (v.aboveFt > 0) t.NearHigh++; if (v.slowKt > 0) t.NearSlow++; if (v.fastKt > 0) t.NearFast++; } }
             var when = DateTimeOffset.FromUnixTimeSeconds((long)now).UtcDateTime.ToString("HH:mm:ss");
             var where = $"{f.Pos.Length / Geo2.MPerNm:0} nm {Geo2.Norm(f.Pos.Bearing):000}° from the field, {f.AltFt:0} ft, {f.Gs:0} kt, heading {Geo2.Norm(f.Heading):000}";
+            if (v.lateral && near && t.FirstSideNear.Length == 0) t.FirstSideNear = $"{when} {where}; {(f.AirCore ? "air core" : "own rules")}, {f.Phase}, {(f.Path is { } fp0 ? $"{(fp0.At(Math.Clamp(f.S, 0, fp0.Length)).p - f.Pos).Length:0} m off its path" : "")}; {f.Route}";
             if (v.lateral) { t.Outside++; if (t.FirstOut.Length == 0) t.FirstOut = $"{when} outside side to side, {where}"; continue; }
             if ((v.belowFt > 0 || v.aboveFt > 0) && t.FirstVert.Length == 0 && bands.For(f.Rwy.Ident, f.Kind == "arrival") is { } bnd)
             {

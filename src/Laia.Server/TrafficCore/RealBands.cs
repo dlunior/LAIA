@@ -389,6 +389,8 @@ public sealed class RealBands
         public string FirstOut = "";
         /// <summary>The first time it was out up or down, with what it was aiming for then (air core diagnosis).</summary>
         public string FirstVert = "";
+        /// <summary>The first time it was out side to side within 45 nm (air core diagnosis).</summary>
+        public string FirstSideNear = "";
     }
 
     /// <summary>

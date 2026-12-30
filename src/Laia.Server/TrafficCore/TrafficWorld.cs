@@ -13100,6 +13100,7 @@ public sealed partial class TrafficWorld
                 f.RealClimbFollowed = true;
             }
         }
+        if (agl >= 800) AirCoreClimbRate(f, ref targetVs);
         if (needFpm > targetVs && agl > 400) targetVs = Math.Min(Math.Max(f.P.ClimbFpm * 1.35, f.RealClimbFollowed ? MaxClimbFpm(f) : 0), needFpm * 1.1);
         f.DbgWant = needFt; f.DbgFloor = needFt; f.DbgPlan = double.NaN;
         // The SID's "at or below" restrictions ahead: level off at them until the fix is passed.
@@ -14196,6 +14197,7 @@ public sealed partial class TrafficWorld
             {
                 var plan = f.CruiseFt > 0 ? Math.Min(Profile(rwy, dth), f.CruiseFt) : Profile(rwy, dth);
                 var want = Restricted(f, plan, out var floorAhead);
+                if (dth > 4) want = AirCoreHeight(f, want, floorAhead);
                 // A published floor ahead is held until its fix is passed, even if the way in is built again on the way
                 // (9 Dec, KSJC BRIXX4: five arrivals level at 12,000 for LUYTA "at 12,000" lost the floor 7 nm before it
                 // when their way in was rebuilt, sank 365 ft and crossed LUYTA at 11,635 — the same every time).
