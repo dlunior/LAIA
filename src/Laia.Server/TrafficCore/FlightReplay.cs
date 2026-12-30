@@ -23,6 +23,8 @@ public sealed class FlightResult
     /// <summary>Step 1 of the air core (29 Dec): every LAIA aircraft checked against the real bands every 10 s — measured, not
     /// failed yet. Null when the airport has no bands here.</summary>
     public Dictionary<string, RealBands.FlightTally>? Bands { get; set; }
+    /// <summary>Points judged and points outside side to side, by kind, air core or not, and distance from the field.</summary>
+    public Dictionary<string, (int pts, int side, int vert)> BandBins { get; } = new();
     /// <summary>One line: how much of LAIA's flying was outside the real bands.</summary>
     public string BandLine()
     {
@@ -34,7 +36,8 @@ public sealed class FlightResult
         string P(int n) => judged == 0 ? "0%" : $"{100.0 * n / judged:0.#}%";
         int np = all.Sum(t => t.NearPoints), nO = all.Sum(t => t.NearOutside), nL = all.Sum(t => t.NearLow), nH = all.Sum(t => t.NearHigh), nS = all.Sum(t => t.NearSlow), nF = all.Sum(t => t.NearFast);
         string Q(int n) => np == 0 ? "0%" : $"{100.0 * n / np:0.#}%";
-        return $"{Case}: real bands — {all.Count} of LAIA's aircraft, {judged:N0} points judged every 10 s ({nob:N0} with no band: LAIA's own rules); outside: side to side {outL:N0} ({P(outL)}), below {low:N0} ({P(low)}), above {high:N0} ({P(high)}), slower {slow:N0} ({P(slow)}), faster {fast:N0} ({P(fast)}); {bad} aircraft left the bands at some point. Within 45 nm ({np:N0} points): side to side {Q(nO)}, below {Q(nL)}, above {Q(nH)}, slower {Q(nS)}, faster {Q(nF)}";
+        var bins = string.Join("; ", BandBins.OrderBy(b => b.Key).Select(b => $"{b.Key} nm: {b.Value.pts} pts, side {100.0 * b.Value.side / Math.Max(1, b.Value.pts):0}%, height {100.0 * b.Value.vert / Math.Max(1, b.Value.pts):0}%"));
+        return $"{Case}: real bands [{bins}] — {all.Count} of LAIA's aircraft, {judged:N0} points judged every 10 s ({nob:N0} with no band: LAIA's own rules); outside: side to side {outL:N0} ({P(outL)}), below {low:N0} ({P(low)}), above {high:N0} ({P(high)}), slower {slow:N0} ({P(slow)}), faster {fast:N0} ({P(fast)}); {bad} aircraft left the bands at some point. Within 45 nm ({np:N0} points): side to side {Q(nO)}, below {Q(nL)}, above {Q(nH)}, slower {Q(nS)}, faster {Q(nF)}";
     }
     public string Line() => $"{Case}: {(Passed ? "PASS" : $"FAIL ({Failures.Count}: {string.Join(", ", Failures.GroupBy(f => f.Check).Select(g => $"{g.Key} {g.Count()}"))})")} — {Minutes:0} min replayed, {Brought} of LAIA's aircraft brought in{(Skipped > 0 ? $", {Skipped} not ({string.Join("; ", SkippedWhy.Take(3))})" : "")}{(Notes.Count > 0 ? $"; noted: {string.Join("; ", Notes.Take(3))}" : "")}";
 }
@@ -163,6 +166,10 @@ public static class FlightReplay
             var j = bands.Judge(f.Rwy.Ident, f.Kind == "arrival", f.Pos, f.Heading, f.AltFt, f.Gs, winds?.Along(now, f.AltFt, f.Heading) ?? double.NaN);
             if (j is not { } v) { t.NoBand++; continue; }
             var near = f.Pos.Length < 45 * Geo2.MPerNm;
+            var dnm = f.Pos.Length / Geo2.MPerNm;
+            var bin = $"{(f.Kind == "arrival" ? "arr" : "dep")}{(f.AirCore ? "+core" : "")} {(dnm < 10 ? "0-10" : dnm < 25 ? "10-25" : dnm < 45 ? "25-45" : dnm < 100 ? "45-100" : "100-200")}";
+            var bb = res.BandBins.GetValueOrDefault(bin);
+            res.BandBins[bin] = (bb.pts + 1, bb.side + (v.lateral ? 1 : 0), bb.vert + (!v.lateral && (v.belowFt > 0 || v.aboveFt > 0) ? 1 : 0));
             if (near) { t.NearPoints++; if (v.lateral) t.NearOutside++; else { if (v.belowFt > 0) t.NearLow++; if (v.aboveFt > 0) t.NearHigh++; if (v.slowKt > 0) t.NearSlow++; if (v.fastKt > 0) t.NearFast++; } }
             var when = DateTimeOffset.FromUnixTimeSeconds((long)now).UtcDateTime.ToString("HH:mm:ss");
             var where = $"{f.Pos.Length / Geo2.MPerNm:0} nm {Geo2.Norm(f.Pos.Bearing):000}° from the field, {f.AltFt:0} ft, {f.Gs:0} kt, heading {Geo2.Norm(f.Heading):000}";
