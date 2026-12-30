@@ -88,58 +88,69 @@ public static class AirCore
         var rS = (start - rwy.Threshold).Length / nm;
         if (rS > 190) { start = rwy.Threshold + (start - rwy.Threshold) * (190 / rS); startDir = (rwy.Threshold - start).Bearing; lead.Add(start); }
         var first = RealBands.Look(b, start, startDir, windKt);
-        if (!first.Inside)
-        {
-            if (JoinPoint(b, rwy, start, windKt, out var jd) is not { } jp) { LastWhy = "no part of the real band within 60 nm going a way it could join"; return null; }
-            lead.Add(jp);
-            first = RealBands.Look(b, jp, jd, windKt);
-            if (!first.Inside) { LastWhy = "the join wasn't inside the band"; return null; }
-        }
         static (int, int, double) Key(RealBands.At a) => ((int)Math.Round(a.Centre.X / 100), (int)Math.Round(a.Centre.Y / 100), Math.Round(double.IsNaN(a.Hdg) ? 0 : a.Hdg / 30));
-        var open = new PriorityQueue<(RealBands.At at, double dir, double g), double>();
-        var came = new Dictionary<(int, int, double), (RealBands.At at, (int, int, double)? prev, double g)>();
-        var k0 = Key(first);
-        came[k0] = (first, null, 0);
-        var d0 = double.IsNaN(first.Hdg) ? startDir : first.Hdg;
-        open.Enqueue((first, d0, 0), H(first));
         double H(RealBands.At a) => double.IsNaN(a.AlongNm) ? (a.Centre - rwy.Threshold).Length / nm : a.AlongNm;
         bool Goal(RealBands.At a, double dir) => (a.Centre - rwy.Threshold).Length / nm < 12 && rwy.Along(a.Centre) < 0
             && Math.Abs(rwy.Offset(a.Centre)) < 0.6 * nm && Math.Abs(Geo2.Diff(dir, rwy.Heading)) < 30;
-        (int, int, double)? goal = null; var expanded = 0;
-        while (open.Count > 0 && expanded < 30000)
+        Dictionary<(int, int, double), (RealBands.At at, (int, int, double)? prev, double g)> came = new();
+        var expanded = 0;
+        (int, int, double)? Run(IEnumerable<(RealBands.At at, double dir, double g)> seeds)
         {
-            var (cur, dir, g) = open.Dequeue();
-            var ck = Key(cur);
-            if (came.TryGetValue(ck, out var rec) && rec.g < g - 1e-6) continue;
-            expanded++;
-            if (Goal(cur, dir)) { goal = ck; break; }
-            var r = (cur.Centre - rwy.Threshold).Length / nm;
-            var step = (r < 10 ? 0.5 : r < 30 ? 1 : r < 80 ? 2 : 4) * nm;
-            foreach (var off in new[] { 0, -20, 20, -45, 45, -60, 60 })
+            came = new(); expanded = 0;
+            var open = new PriorityQueue<(RealBands.At at, double dir, double g), double>();
+            foreach (var sd in seeds)
             {
-                var d2 = Geo2.Norm(dir + off);
-                var q = cur.Centre + V2.FromBearing(d2) * step;
-                var nx = RealBands.Look(b, q, d2, windKt);
-                if (!nx.Inside) continue;
-                var nd = double.IsNaN(nx.Hdg) ? d2 : nx.Hdg;
-                // Real aircraft there were going about the way it would be going (not across or against it).
-                if (Math.Abs(Geo2.Diff(d2, nd)) > 60) continue;
-                var len = (nx.Centre - cur.Centre).Length / nm;
-                if (len < 0.1) continue;
-                // Inside too going the way the line between the spots runs (the gate judges each point by that).
-                if (!RealBands.Look(b, nx.Centre, (nx.Centre - cur.Centre).Bearing, windKt).Inside) continue;
-                var cost = len * (1 + 1.5 / Math.Log(nx.Aircraft + 1)) + Math.Abs(off) / 60.0 * 0.3;
-                var ng = g + cost;
-                var nk = Key(nx);
-                if (came.TryGetValue(nk, out var have) && have.g <= ng) continue;
-                came[nk] = (nx, ck, ng);
-                open.Enqueue((nx, nd, ng), ng + H(nx));
+                var sk = Key(sd.at);
+                if (came.TryGetValue(sk, out var h0) && h0.g <= sd.g) continue;
+                came[sk] = (sd.at, null, sd.g);
+                open.Enqueue(sd, sd.g + H(sd.at));
             }
+            while (open.Count > 0 && expanded < 30000)
+            {
+                var (cur, dir, g) = open.Dequeue();
+                var ck = Key(cur);
+                if (came.TryGetValue(ck, out var rec) && rec.g < g - 1e-6) continue;
+                expanded++;
+                if (Goal(cur, dir)) return ck;
+                var r = (cur.Centre - rwy.Threshold).Length / nm;
+                var step = (r < 10 ? 0.5 : r < 30 ? 1 : r < 80 ? 2 : 4) * nm;
+                foreach (var off in new[] { 0, -20, 20, -45, 45, -60, 60 })
+                {
+                    var d2 = Geo2.Norm(dir + off);
+                    var nx = RealBands.Look(b, cur.Centre + V2.FromBearing(d2) * step, d2, windKt);
+                    if (!nx.Inside) continue;
+                    var nd = double.IsNaN(nx.Hdg) ? d2 : nx.Hdg;
+                    // Real aircraft there were going about the way it would be going (not across or against it).
+                    if (Math.Abs(Geo2.Diff(d2, nd)) > 60) continue;
+                    var len = (nx.Centre - cur.Centre).Length / nm;
+                    if (len < 0.1) continue;
+                    // Inside too going the way the line between the spots runs (the gate judges each point by that).
+                    if (!RealBands.Look(b, nx.Centre, (nx.Centre - cur.Centre).Bearing, windKt).Inside) continue;
+                    var ng = g + len * (1 + 1.5 / Math.Log(nx.Aircraft + 1)) + Math.Abs(off) / 60.0 * 0.3;
+                    var nk = Key(nx);
+                    if (came.TryGetValue(nk, out var have) && have.g <= ng) continue;
+                    came[nk] = (nx, ck, ng);
+                    open.Enqueue((nx, nd, ng), ng + H(nx));
+                }
+            }
+            return null;
         }
-        if (goal is null) { LastWhy = $"no way through the real band to the final ({expanded} spots tried)"; return null; }
+        (int, int, double)? goal = null; var tried = 0;
+        if (first.Inside) { goal = Run(new[] { (first, double.IsNaN(first.Hdg) ? startDir : first.Hdg, 0.0) }); tried = expanded; }
+        // Outside the band — or its own spot leads nowhere (a stub of the band that real traffic left by another way): where
+        // to join it, from every spot within 60 nm real traffic flew going about the way it would fly there, the miles to it
+        // counted double (flown outside the band), the search then choosing the join with the fewest miles in all.
+        if (goal is null)
+        {
+            var seeds = JoinSeeds(b, rwy, start, windKt).Select(j => (j.at, j.at.Hdg, 2.0 * j.dNm)).ToList();
+            if (seeds.Count == 0 && !first.Inside) { LastWhy = "no part of the real band within 60 nm going a way it could join"; return null; }
+            goal = Run(seeds); tried += expanded;
+        }
+        if (goal is null) { LastWhy = $"no way through the real band to the final ({tried} spots tried)"; return null; }
         var chain = new List<RealBands.At>();
         for (var kk = goal; kk is { } kv; kk = came[kv].prev) chain.Add(came[kv].at);
         chain.Reverse();
+        var joined = !first.Inside || Key(chain[0]) != Key(first);
         var pts = new List<V2>(lead); var alt = Enumerable.Repeat(double.NaN, lead.Count).ToList(); var gs = Enumerable.Repeat(double.NaN, lead.Count).ToList();
         var minN = int.MaxValue;
         foreach (var a in chain) { pts.Add(a.Centre); alt.Add(a.AltMed); gs.Add(a.GsMed); minN = Math.Min(minN, a.Aircraft); }
@@ -153,7 +164,28 @@ public static class AirCore
         }
         pts.Add(rwy.Threshold); alt.Add(rwy.ElevationFt + 50); gs.Add(gs[^1]);
         double lenNm = 0; for (var i = 1; i < pts.Count; i++) lenNm += (pts[i] - pts[i - 1]).Length / nm;
-        return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, lead.Count > 1 ? "to the real band where real traffic joined it, then the real median way" : "the real median way", lead.Count);
+        return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, joined || lead.Count > 1 ? "to the real band where real traffic joined it, then the real median way" : "the real median way", lead.Count);
+    }
+
+    /// <summary>The spots within 60 nm an aircraft at <paramref name="p"/> could join the band at: 5 or more real aircraft there
+    /// going within 75° of the way it would fly to get there, not back the way it came (no more than 30 nm further to go).</summary>
+    private static List<(RealBands.At at, double dNm)> JoinSeeds(RealBands.Band b, RunwayEnd rwy, V2 p, double windKt)
+    {
+        var res = new Dictionary<(int, int, double), (RealBands.At, double)>();
+        var r0 = (p - rwy.Threshold).Length / Geo2.MPerNm;
+        for (var d = 1.0; d <= 60; d += d < 6 ? 1 : d < 20 ? 2 : 4)
+            for (var a = 0; a < 360; a += d < 20 ? 10 : 5)
+            {
+                var q = p + V2.FromBearing(a) * (d * Geo2.MPerNm);
+                var at = RealBands.Look(b, q, a, windKt);
+                if (!at.Inside || double.IsNaN(at.Hdg) || Math.Abs(Geo2.Diff(at.Hdg, a)) > 75) continue;
+                var toGo = double.IsNaN(at.AlongNm) ? (q - rwy.Threshold).Length / Geo2.MPerNm : at.AlongNm;
+                if (toGo > r0 + 30) continue;
+                var dd = (at.Centre - p).Length / Geo2.MPerNm;
+                var k = ((int)Math.Round(at.Centre.X / 100), (int)Math.Round(at.Centre.Y / 100), Math.Round(at.Hdg / 30));
+                if (!res.TryGetValue(k, out var have) || have.Item2 > dd) res[k] = (at, dd);
+            }
+        return res.Values.ToList();
     }
 
     /// <summary>The nearest spot of the band within 25 nm where real aircraft were going within 60° of the way to the field (5 or
@@ -329,6 +361,7 @@ public static class AirCore
                 if (Math.Abs(Geo2.Diff(d2, nd)) > 60) continue;
                 var len = (nx.Centre - cur.Centre).Length / nm;
                 if (len < 0.1) continue;
+                if (!RealBands.Look(b, nx.Centre, (nx.Centre - cur.Centre).Bearing, windKt).Inside) continue;
                 var toDest = r > 8 ? len * 0.6 * (1 - Math.Cos(Geo2.Diff(nd, destBearing) * Math.PI / 180)) : 0;
                 var ng = g + len * (1 + 1.5 / Math.Log(nx.Aircraft + 1)) + Math.Abs(off) / 60.0 * 0.3 + toDest;
                 var nk = Key(nx);
@@ -342,9 +375,9 @@ public static class AirCore
         var chain = new List<RealBands.At>();
         for (var kk = end; kk is { } kv; kk = came[kv].prev) chain.Add(came[kv].at);
         chain.Reverse();
-        var minN = int.MaxValue;
+        var minN = int.MaxValue; var join = pts.Count;
         foreach (var a in chain) { pts.Add(a.Centre); alt.Add(a.AltMed); gs.Add(a.GsMed); minN = Math.Min(minN, a.Aircraft); }
         double lenNm = 0; for (var i = 1; i < pts.Count; i++) lenNm += (pts[i] - pts[i - 1]).Length / nm;
-        return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, goal is null ? $"the real median way out, as far as the band goes ({farR:0} nm)" : "the real median way out");
+        return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, goal is null ? $"the real median way out, as far as the band goes ({farR:0} nm)" : "the real median way out", join);
     }
 }

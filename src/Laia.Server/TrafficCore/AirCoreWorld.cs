@@ -211,9 +211,11 @@ public sealed partial class TrafficWorld
         if (!UseAirCore || f.Test || Bands?.For(rwy.Ident, false) is not { } band) return null;
         var dest = BearingTo(f.Other) ?? rwy.Heading;
         var way = AirCore.Departure(band, rwy, dest, TailwindKt(3000, rwy.Heading));
-        if (way is null || AirCore.Gate(band, way.Pts) is not null)
+        var gateOut = way is null ? null : AirCore.Gate(band, way.Pts.Skip(way.Join).ToList());
+        if (way is null || gateOut is not null)
         {
-            if (_airCoreNoted.Add("nodep" + rwy.Ident)) Log($"{f.Callsign}: no real median way out from {rwy.Ident} toward {f.Other} ({AirCore.LastWhy ?? "it left the band"}) — LAIA's own rules for it");
+            var why = way is null ? AirCore.LastWhy ?? "no way found" : $"it left the band {gateOut:0.0} nm out";
+            if (_airCoreNoted.Add("nodep" + rwy.Ident)) Log($"{f.Callsign}: no real median way out from {rwy.Ident} toward {f.Other} ({why}) — LAIA's own rules for it");
             return null;
         }
         f.AirCoreWay = way;
