@@ -162,7 +162,7 @@ public sealed partial class TrafficWorld
         var tail = TailwindKt(f.AltFt, f.Heading);
         var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail);
         if (opts.Count < 2) { f.AirCoreLeft = addSec; return addSec; }
-        var nowSec = opts.First(o => o.How.StartsWith("the real median") || o.How.StartsWith("toward")).Seconds;
+        var nowSec = (opts.FirstOrDefault(o => !o.How.StartsWith("an earlier") && !o.How.StartsWith("the downwind")) ?? opts[0]).Seconds;
         var pick = opts.OrderBy(o => Math.Abs(o.Seconds - nowSec - addSec)).First();
         var got = pick.Seconds - nowSec;
         if (Math.Abs(got) < 10 || Math.Abs(addSec - got) >= Math.Abs(addSec)) { f.AirCoreLeft = addSec; return addSec; }

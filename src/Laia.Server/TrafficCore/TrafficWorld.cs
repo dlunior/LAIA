@@ -6070,6 +6070,19 @@ public sealed partial class TrafficWorld
             Log($"{f.Callsign}: no level-off at {f.TopAltFt:N0} ft under the arrivals — real departures here are at {drTop.AltLo[10]:N0} ft or more 10 nm out");
             f.TopAltFt = double.NaN; f.TopSource = "";
         }
+        // An air-core departure never levels off lower than any real departure there (29 Dec, SJC: held under the arrivals,
+        // a third of its points were below the real band): the level-off no lower than the band's lowest 10 nm out.
+        if (f.AirCore && !double.IsNaN(f.TopAltFt) && f.AirCoreWay is { } aw && Bands?.For(rwy.Ident, false) is { } dband)
+        {
+            double run = 0; V2 at10 = aw.Pts[^1]; var d10 = rwy.Heading;
+            for (var i = 1; i < aw.Pts.Count; i++) { run += (aw.Pts[i] - aw.Pts[i - 1]).Length / Geo2.MPerNm; if (run >= 10) { at10 = aw.Pts[i]; d10 = (aw.Pts[i] - aw.Pts[i - 1]).Bearing; break; } }
+            var lb = RealBands.Look(dband, at10, d10);
+            if (lb.Inside && !double.IsNaN(lb.AltLo) && lb.AltLo > f.TopAltFt + 300)
+            {
+                Log($"{f.Callsign}: no level-off at {f.TopAltFt:N0} ft ({f.TopSource}) — real departures here are at {lb.AltLo:N0} ft or more 10 nm out; {Math.Ceiling(lb.AltLo / 1000) * 1000:N0} ft instead");
+                f.TopAltFt = Math.Ceiling(lb.AltLo / 1000) * 1000;
+            }
+        }
         f.ClimbReleased = double.IsNaN(f.TopAltFt);
         // Keep going 30 nm past the last point so the path never runs out before the aircraft is removed.
         var last = pts[^1].P; var prev = pts[^2].P;
