@@ -158,6 +158,39 @@ public sealed partial class TrafficWorld
     /// fastest + 15 kt there (real flights with about today's wind), as airspeed for its height and today's wind; never below
     /// its approach speed + 10 inside 12 nm. Logged when the band cut a speed by 10 kt or more.
     /// </summary>
+    /// <summary>The band's slowest ground speed (real slowest − 15) at each point of a way; 0 where there's none.</summary>
+    private static double[] AirCoreSlowest(RealBands.Band band, IReadOnlyList<V2> pts, double tail)
+    {
+        var lo = new double[pts.Count];
+        for (var i = 1; i < pts.Count; i++)
+        {
+            var at = RealBands.Look(band, pts[i], (pts[i] - pts[i - 1]).Bearing, tail);
+            if (at.Inside && !double.IsNaN(at.GsLo)) lo[i] = at.GsMin;
+        }
+        return lo;
+    }
+
+    /// <summary>The ground speeds an air-core arrival really flies along its way, by nm to the threshold (30 Dec, KLAX FFT3308: its
+    /// landing time was worked out at LAIA's old speeds, it flew the real ones and landed 135 s sooner than planned): the
+    /// real median × its scale, no slower than the band. Null when it isn't on the air core.</summary>
+    private Func<double, double>? AirCoreEtaSpeeds(Flight f)
+    {
+        if (!f.AirCore || f.Kind != "arrival" || f.AirCoreWay is not { } w || f.Rwy is not { } r || Bands?.For(r.Ident, true) is not { } band || w.Pts.Count < 2) return null;
+        if (f.AirCoreLoFor != w)
+        {
+            f.AirCoreLo = AirCoreSlowest(band, w.Pts, TailwindKt(f.AltFt, f.Heading));
+            var go = new double[w.Pts.Count];
+            for (var i = w.Pts.Count - 2; i >= 0; i--) go[i] = go[i + 1] + (w.Pts[i + 1] - w.Pts[i]).Length / Geo2.MPerNm;
+            f.AirCoreGo = go; f.AirCoreLoFor = w;
+        }
+        var togo = f.AirCoreGo; var lo = f.AirCoreLo; var k = 1;
+        return d =>
+        {
+            while (k < togo.Length - 1 && togo[k] > d) k++;   // asked from far to near
+            return double.IsNaN(w.Gs[k]) ? double.NaN : Math.Max(lo[k], w.Gs[k] * f.AirCoreScale);
+        };
+    }
+
     private double AirCoreSpeed(Flight f, double targetIas, double dth)
     {
         if (!f.AirCore || Bands?.For(f.Rwy?.Ident ?? "", f.Kind != "departure") is not { } band || (f.Kind != "departure" && dth < 4)) return targetIas;
@@ -369,38 +402,51 @@ public sealed partial class TrafficWorld
         {
             var cum = new double[w.Pts.Count];
             for (var i = 1; i < w.Pts.Count; i++) cum[i] = cum[i - 1] + (w.Pts[i] - w.Pts[i - 1]).Length;
+            // The slowest it may fly at each point (the band's), so a speed it can't fly isn't counted as time lost.
+            var lo = AirCoreSlowest(band, w.Pts, tail);
             foreach (var sc in new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 })
             {
                 double score = Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40, minSep = double.MaxValue, minUser = double.MaxValue, minUserT = double.NaN, minUserNeed = 0; V2 minUserP = default; double minUserDir = 0;
-                if (!double.IsNaN(landNoSooner)) score += Math.Min(400, Math.Max(0, landNoSooner - w.Seconds / sc)) * 1.5;
-                var sAlong = 0.0; var k = 1; var tEnd = Math.Min(1200, w.Seconds / sc);
+                double lands = 0;
+                for (var i = 1; i < w.Pts.Count; i++) lands += (cum[i] - cum[i - 1]) / nm / Math.Max(Math.Max(100, lo[i]), (double.IsNaN(w.Gs[i]) ? 200 : w.Gs[i]) * sc) * 3600;
+                if (!double.IsNaN(landNoSooner)) score += Math.Min(400, Math.Max(0, landNoSooner - lands)) * 1.5;
+                var sAlong = 0.0; var k = 1; var tEnd = Math.Min(1200, lands);
                 for (var t = 15.0; t <= tEnd; t += 15)
                 {
                     // Along the candidate at its real median speeds × sc.
                     while (k < w.Pts.Count - 1 && cum[k] < sAlong) k++;
-                    var g = Math.Max(110, (double.IsNaN(w.Gs[k]) ? Math.Max(150, f.Gs) : w.Gs[k]) * sc);
+                    var g = Math.Max(Math.Max(110, lo[k]), (double.IsNaN(w.Gs[k]) ? Math.Max(150, f.Gs) : w.Gs[k]) * sc);
                     sAlong += g * Kt * 15;
                     while (k < w.Pts.Count - 1 && cum[k] < sAlong) k++;
                     var seg = cum[k] - cum[k - 1];
                     var p = seg < 1 ? w.Pts[k] : w.Pts[k - 1] + (w.Pts[k] - w.Pts[k - 1]) * Math.Clamp((sAlong - cum[k - 1]) / seg, 0, 1);
                     if (sAlong >= cum[^1]) break;
                     var floor = FloorNm(p, f.AltFt);
+                    var toGo = (cum[^1] - sAlong) / nm;
                     foreach (var o in others)
                     {
-                        var q = FlightAhead(o, t).p;
+                        var oa = FlightAhead(o, t);
+                        // Down by then: it's off the runway, not in the way (30 Dec, KLAX FFT3308 and KEWR ASA288: whoever was ahead
+                        // stood "at the threshold" for the rest of the look, so the sooner one got there behind it the better it
+                        // scored — both were sped up to 105% behind the pilot).
+                        var sameRwy = o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway;
+                        if (o.Kind == "arrival" && oa.toGoNm < 0.5) continue;
+                        var q = oa.p;
                         var d = (p - q).Length / nm;
                         // Same runway, one behind the other on the final: the landing sequence's spacing, not a conflict here.
                         if (d < minSep) minSep = d;
-                        var need = floor + 2;
+                        var need = sameRwy && toGo < 20 && oa.toGoNm < 20 ? floor : floor + 2;   // in trail to the same runway: the landing time looks after the rest
                         if (d < need) score += (need - d) * 25;
                     }
-                    if (userOn)
+                    var us = userOn ? UserS(t, uScale) : 0;
+                    var uToGo = userOn ? (_pwCum[^1] - us) / nm : 0;
+                    if (userOn && uToGo > 0.5)
                     {
-                        var q = PointOnUserWay(UserS(t, uScale));
+                        var q = PointOnUserWay(us);
                         var d = (p - q).Length / nm;
                         if (d < minSep) minSep = d;
                         if (d < minUser) { minUser = d; minUserT = t; minUserNeed = floor; minUserP = p; minUserDir = (w.Pts[k] - w.Pts[k - 1]).Bearing; }
-                        var need = floor + 4;
+                        var need = UserArr?.Rwy?.Runway == rwy.Runway && toGo < 20 && uToGo < 20 ? floor + 1 : floor + 4;
                         if (d < need) score += (need - d) * 40;
                     }
                 }

@@ -151,6 +151,7 @@ public sealed class Flight
     public double AirCoreScale = 1, AirCorePlannedAt = -1e9;
     public bool AirCoreUrgent;
     public string AirCoreHow = "", AirCorePlanNote = "";
+    public double[] AirCoreLo = Array.Empty<double>(), AirCoreGo = Array.Empty<double>(); public AirCore.Way? AirCoreLoFor;
     /// <summary>The ways in inside the real-data cone (shortest first), and how far inside the one flown is.</summary>
     internal List<TrafficWorld.ConeWay>? ConeWays;
     public double ConeInside = double.NaN;
@@ -9396,6 +9397,7 @@ public sealed partial class TrafficWorld
         double t = 0;
         const double step = 0.25;
         var mk = 0;
+        var real = AirCoreEtaSpeeds(f);
         for (var d = dth; d > 0; d -= step)
         {
             // Times at points on the way (marks: distances to the threshold, largest first).
@@ -9419,6 +9421,7 @@ public sealed partial class TrafficWorld
                 gs = WindAt(alt).Solve(dir, Wind.Tas(v, alt)).groundSpeed;
             }
             else gs = Wind.Tas(v, alt) - (d < 15 ? hw : hw * 0.5);
+            if (real is not null && d > 8 && real(d) is var rg && !double.IsNaN(rg)) gs = rg;
             t += Math.Min(step, d) / Math.Max(60, gs) * 3600;
         }
         while (marks is not null && mk < marks.Length) { at![mk] = t; mk++; }
@@ -13939,6 +13942,19 @@ public sealed partial class TrafficWorld
                         && CrossPairsSeen(cd, cl, (up0 - cl.Threshold).Length / Geo2.MPerNm + 0.5) >= 10) return true;
                     if (o.Kind == "arrival" && o.Rwy is { } ca && userDep2 is { } cu && Crossing(cu, ca) is not null && up0.Length < 4 * Geo2.MPerNm
                         && CrossPairsSeen(cu, ca, (o.Pos - ca.Threshold).Length / Geo2.MPerNm + 0.5) >= 10) return true;
+                }
+                // Departing beside an arrival to a runway that points away and doesn't cross (7110.65 5-8-5; 30 Dec, KMSP: the pilot
+                // off 17 with EDV5285 a mile out on 12L, 2.1 nm — how KMSP lands 12L/12R and departs 17 all day): the runways don't
+                // touch and point 15° or more apart, the departure heads 30° or more away from the missed approach, the ways out of
+                // the two don't meet, and the arrival is lined up on its final near the field.
+                {
+                    var landing = o.Kind == "arrival" && LinedUp(o) ? o.Rwy : o.Kind == "departure" ? UserArr?.Rwy ?? UserLinedUpOn() : null;
+                    var leaving = o.Kind == "arrival" ? UserDepartedFrom(up0) : o.Kind == "departure" ? o.Rwy : null;
+                    var course = o.Kind == "arrival" ? UserTrack : o.Heading;
+                    if (landing is { } lr && leaving is { } vr && lr.Runway != vr.Runway && Crossing(lr, vr) is null
+                        && Math.Abs(Geo2.Diff(lr.Heading, vr.Heading)) is >= 15 and < 120 && Math.Abs(Geo2.Diff(course, lr.Heading)) >= 30
+                        && up0.Length < 4 * Geo2.MPerNm && o.Pos.Length < 4 * Geo2.MPerNm
+                        && !SegmentsCross(vr.Threshold, vr.Threshold + vr.Dir * (8 * Geo2.MPerNm), lr.Threshold - lr.Dir * (0.5 * Geo2.MPerNm), lr.Threshold + lr.Dir * (8 * Geo2.MPerNm))) return true;
                 }
                 // Departing side by side (KK1, user, 14 Dec, KATL: DAL1348 off 27R and the user off 26L 2.8 nm apart; of real
                 // 26L/27R departures, 324 pairs came within 3 nm and 1,000 ft, half within 1.2 nm of the field): each off its
