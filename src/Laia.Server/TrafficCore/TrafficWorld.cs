@@ -147,6 +147,7 @@ public sealed class Flight
     /// <summary>Flown by the air core (step 2, 29 Dec): a real median way from the band, its speed and height kept inside it.</summary>
     public bool AirCore;
     public double AirCoreRetimeAt = -1e9, AirCoreLeft = double.NaN;
+    public AirCore.Way? AirCoreWay;
     /// <summary>The ways in inside the real-data cone (shortest first), and how far inside the one flown is.</summary>
     internal List<TrafficWorld.ConeWay>? ConeWays;
     public double ConeInside = double.NaN;
@@ -6051,7 +6052,10 @@ public sealed partial class TrafficWorld
         if (Math.Abs(rwy.Offset(f.Pos)) > 60 || rwy.Along(f.Pos) < -60 || rwy.Along(f.Pos) > rwy.LengthM * 0.6)
             Log($"{f.Callsign}: WARNING starting the take-off roll off runway {rwy.Ident}'s centreline ({rwy.Offset(f.Pos):0} m aside, {rwy.Along(f.Pos):0} m along)");
         var pts = new List<AirPoint> { new(f.Pos, "") };
-        pts.AddRange(f.DepPlan!);
+        // The air core's real median way out where the runway has a band (step 2, 29 Dec); else the plan below.
+        f.AirCore = false;
+        if (AirCoreDeparture(f, rwy) is { } acPts) { pts.AddRange(acPts); f.AirCore = true; f.DepRoute = (f.DepRoute.Length > 0 ? f.DepRoute + " " : "") + "(the real median way out)"; }
+        else pts.AddRange(f.DepPlan!);
         f.Route = f.DepRoute;
         (f.TopAltFt, f.TopSource) = TopAltitude(f.DepRoute);
         // The arrivals'-floor guess never holds a departure lower than real ones off this runway fly (agreed 27 Dec, KSJC:
@@ -6072,7 +6076,7 @@ public sealed partial class TrafficWorld
         // 312–612° in their first 25 nm and came back within 2–4.6 nm of the field at 7,500–10,700 ft; of 800 real 04L
         // departures the middle turned 195°, 90% under 318°, and 8% came back like that): turning more than 90% of them
         // do, it flies their typical path instead (logged); whichever turns less is kept.
-        if (f.DepRef is { } drb && !f.Test && DepTurnP90(drb) is var p90 && !double.IsNaN(p90))
+        if (!f.AirCore && f.DepRef is { } drb && !f.Test && DepTurnP90(drb) is var p90 && !double.IsNaN(p90))
         {
             var built = PathTurn(f.Path, 25);
             if (built > Math.Max(p90, 200))
@@ -6096,7 +6100,8 @@ public sealed partial class TrafficWorld
         }
         CheckLoops(f, "departure route");
         SetSpeedLimits(f, pts, depMap);
-        if (f.DepRef is { } dr2) RealClimbBand(f, rwy, dr2); else RealClimbCeilings(f, rwy);
+        if (f.AirCore) AirCoreClimbLimits(f, rwy);
+        else if (f.DepRef is { } dr2) RealClimbBand(f, rwy, dr2); else RealClimbCeilings(f, rwy);
         f.DepRefS0 = f.Path.Project(rwy.FarEnd);
         f.S = 0;
         f.Stops.Clear();
@@ -13054,6 +13059,7 @@ public sealed partial class TrafficWorld
             if (req > needFpm) { needFpm = req; needFt = c.Min; }
         }
         if (needFpm > f.P.ClimbFpm * 0.9 && agl > 1000) targetIas = Math.Min(targetIas, Math.Max(f.P.V2 + 20, 220));
+        if (agl > 1000) targetIas = AirCoreSpeed(f, targetIas, 99);
         f.Ias += targetIas > f.Ias ? Math.Max(0, Math.Min(Math.Min(targetIas, CurveCapIas(f)) - f.Ias, 1.6 * dt)) : Math.Max(targetIas - f.Ias, -1.0 * dt);
         var targetVs = agl < 1500 ? f.P.ClimbFpm : f.P.ClimbFpm * (f.Ias < targetIas - 5 ? 0.7 : 0.9);
         // Copy the real climb mile by mile (user, 13 Dec, KSEA–KIAD: departures were in the real departures' height band

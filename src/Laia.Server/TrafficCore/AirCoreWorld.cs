@@ -132,13 +132,13 @@ public sealed partial class TrafficWorld
     /// </summary>
     private double AirCoreSpeed(Flight f, double targetIas, double dth)
     {
-        if (!f.AirCore || Bands?.For(f.Rwy?.Ident ?? "", true) is not { } band || dth < 4) return targetIas;
+        if (!f.AirCore || Bands?.For(f.Rwy?.Ident ?? "", f.Kind != "departure") is not { } band || (f.Kind != "departure" && dth < 4)) return targetIas;
         var tail = TailwindKt(f.AltFt, f.Heading);
         var at = RealBands.Look(band, f.Pos, f.Heading, tail);
         if (!at.Inside || double.IsNaN(at.GsLo) || double.IsNaN(at.GsHi)) return targetIas;
         var loIas = Wind.Cas(Math.Max(100, at.GsMin - tail), f.AltFt);
         var hiIas = Wind.Cas(Math.Max(110, at.GsMax - tail), f.AltFt);
-        var floor = dth < 12 ? f.P.Vapp + 10 : f.P.Vapp + 30;
+        var floor = f.Kind == "departure" ? f.P.V2 + 10 : dth < 12 ? f.P.Vapp + 10 : f.P.Vapp + 30;
         var res = Math.Clamp(targetIas, Math.Max(floor, loIas), Math.Max(Math.Max(floor, loIas), hiIas));
         if (Math.Abs(res - targetIas) >= 10 && _airCoreNoted.Add($"spd{f.Callsign}{(res > targetIas ? "+" : "-")}"))
             Log($"{f.Callsign}: speed kept inside the real band — {targetIas:0} kt asked, {res:0} kt flown ({at.GsMin:0}–{at.GsMax:0} kt over the ground allowed there{(at.FromSimilarWind ? ", from real flights with about today's wind" : "")})");
@@ -191,5 +191,47 @@ public sealed partial class TrafficWorld
         foreach (var o in Others)
             if (o.AltFt > 500 && (o.Pos - p).Length < 10 * nm) return $"10 nm of {o.Callsign} ({o.Airport})";
         return null;
+    }
+
+    /// <summary>
+    /// A departure's way out from the band (air core): the real median way out toward its destination from the runway's end,
+    /// gated, its heights kept near the real median (published SID limits first). Points after the take-off point, or null when
+    /// there's no band or no way (LAIA's own rules then, logged once per runway).
+    /// </summary>
+    private List<AirPoint>? AirCoreDeparture(Flight f, RunwayEnd rwy)
+    {
+        if (!UseAirCore || f.Test || Bands?.For(rwy.Ident, false) is not { } band) return null;
+        var dest = BearingTo(f.Other) ?? rwy.Heading;
+        var way = AirCore.Departure(band, rwy, dest, TailwindKt(3000, rwy.Heading));
+        if (way is null || AirCore.Gate(band, way.Pts) is not null)
+        {
+            if (_airCoreNoted.Add("nodep" + rwy.Ident)) Log($"{f.Callsign}: no real median way out from {rwy.Ident} toward {f.Other} ({AirCore.LastWhy ?? "it left the band"}) — LAIA's own rules for it");
+            return null;
+        }
+        f.AirCoreWay = way;
+        return way.Pts.Select(q => new AirPoint(q, "")).ToList();
+    }
+
+    /// <summary>The real band's heights for an air-core departure every 2 nm, aimed at the median (no more than 500 ft below it nor
+    /// 300 ft above it, never outside the band), where no published limit is within 2 nm.</summary>
+    private void AirCoreClimbLimits(Flight f, RunwayEnd rwy)
+    {
+        if (f.Path is not { } path || Bands?.For(rwy.Ident, false) is not { } band) return;
+        var nm = Geo2.MPerNm;
+        var published = f.AltLimits.ToList();
+        var s0 = path.Project(rwy.FarEnd);
+        var n = 0;
+        for (var sR = s0 + 3 * nm; sR < path.Length - 31 * nm; sR += 2 * nm)
+        {
+            if (published.Any(c => Math.Abs(c.S - sR) < 2 * nm)) continue;
+            var at = path.At(sR);
+            var b = RealBands.Look(band, at.p, at.dir);
+            if (!b.Inside || double.IsNaN(b.AltMed)) continue;
+            var hi = double.IsNaN(b.AltHi) ? b.AltMed + 300 : Math.Min(b.AltHi, b.AltMed + 300);
+            var lo = double.IsNaN(b.AltLo) ? b.AltMed - 500 : Math.Max(b.AltLo, b.AltMed - 500);
+            if (hi > lo) { f.AltLimits.Add((sR, Math.Round(lo / 100) * 100, Math.Round(hi / 100) * 100)); n++; }
+        }
+        f.AltLimits.Sort((x, y) => x.S.CompareTo(y.S));
+        f.RealBandNote = $"air core: {n} real-band height limits aimed at the median";
     }
 }
