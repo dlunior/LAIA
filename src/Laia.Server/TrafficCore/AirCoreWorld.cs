@@ -15,6 +15,8 @@ public sealed partial class TrafficWorld
     public RealBands? Bands { get; set; }
     /// <summary>Fly arrivals with the air core where there's a band.</summary>
     public bool UseAirCore { get; set; }
+    /// <summary>Flying live (not a replay, whose result mustn't depend on how fast the machine is).</summary>
+    public bool LivePlanning { get; set; }
     private int _acPlans; private double _acMs, _acMax, _acSaidAt = double.NaN;
     /// <summary>What the air core is doing here now, for the admin page and the log.</summary>
     public string AirCoreSummary { get; private set; } = "";
@@ -24,6 +26,7 @@ public sealed partial class TrafficWorld
     public void SetAirCore(bool on, RealBands? bands)
     {
         if (bands is not null) Bands = bands;
+        LivePlanning = true;
         var use = on && Bands is not null;
         if (use == UseAirCore) { if (on && !use) AirCoreSummary = $"no real-traffic bands for {Apt.Icao} here yet — the current rules fly it"; return; }
         UseAirCore = use;
@@ -506,7 +509,7 @@ public sealed partial class TrafficWorld
     {
         if (!UseAirCore) return;
         AirCoreReport();
-        var n = 0;
+        var n = 0; var spent = 0.0;
         foreach (var f in Flights.Where(x => x.AirCore && x.Kind == "arrival" && !x.Done && !x.OnGround && x.Path is not null && x.Phase != "go-around" && !x.WentAround && (x.ThrS - x.S) / Geo2.MPerNm > 6)
                      .OrderByDescending(x => x.AirCoreUrgent).ThenBy(x => x.AirCorePlannedAt).ToList())
         {
@@ -515,6 +518,8 @@ public sealed partial class TrafficWorld
             var sw = System.Diagnostics.Stopwatch.StartNew();
             try { AirCorePlan(f, f.AirCoreUrgent ? "traffic predicted too close" : "the minute's look ahead"); } catch (Exception ex) { Log($"{f.Callsign}: planning clear failed: {ex.Message}"); }
             var ms = sw.Elapsed.TotalMilliseconds; _acPlans++; _acMs += ms; _acMax = Math.Max(_acMax, ms);
+            // One plan at least, and no more once this update has spent 40 ms on it: the rest go next time, 2 s on.
+            spent += ms; if (spent > 40 && LivePlanning) { break; }
             n++;
         }
     }
