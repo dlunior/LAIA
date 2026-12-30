@@ -148,6 +148,9 @@ public sealed class Flight
     public bool AirCore;
     public double AirCoreRetimeAt = -1e9, AirCoreLeft = double.NaN;
     public AirCore.Way? AirCoreWay;
+    public double AirCoreScale = 1, AirCorePlannedAt = -1e9;
+    public bool AirCoreUrgent;
+    public string AirCoreHow = "", AirCorePlanNote = "";
     /// <summary>The ways in inside the real-data cone (shortest first), and how far inside the one flown is.</summary>
     internal List<TrafficWorld.ConeWay>? ConeWays;
     public double ConeInside = double.NaN;
@@ -1572,7 +1575,7 @@ public sealed partial class TrafficWorld
         Mark("re-plans onto the real data");
         if (Time - _lastDepPredict >= 5) { _lastDepPredict = Time; try { PredictDepartures(); } catch { } }
         Mark("departure predictions");
-        if (Time - _lastSepWatch >= 2) { _lastSepWatch = Time; try { WatchSeparation(); } catch { } try { SeparateOwnArrivals(); } catch { } try { StreamSpacing(); } catch (Exception ex) { Log("Stream spacing failed: " + ex.Message); } try { UserSpacing(); } catch (Exception ex) { Log("Your traffic picture failed: " + ex.Message); } try { DepartingUserLookAhead(); } catch (Exception ex) { Log("Looking ahead of your climb-out failed: " + ex.Message); } try { DropUsersFlightCopy(); } catch { } try { KeepUserGateClear(); } catch (Exception ex) { Log("Keeping your gate clear failed: " + ex.Message); } }
+        if (Time - _lastSepWatch >= 2) { _lastSepWatch = Time; try { WatchSeparation(); } catch { } try { SeparateOwnArrivals(); } catch { } try { StreamSpacing(); } catch (Exception ex) { Log("Stream spacing failed: " + ex.Message); } try { UserSpacing(); } catch (Exception ex) { Log("Your traffic picture failed: " + ex.Message); } try { AirCoreReplan(); } catch (Exception ex) { Log("Air core planning failed: " + ex.Message); } try { DepartingUserLookAhead(); } catch (Exception ex) { Log("Looking ahead of your climb-out failed: " + ex.Message); } try { DropUsersFlightCopy(); } catch { } try { KeepUserGateClear(); } catch (Exception ex) { Log("Keeping your gate clear failed: " + ex.Message); } }
         // Landing order on each runway, by predicted time, and the arrival manager: each arrival's slot is the later of
         // its own unhindered time and the slot ahead plus the gap needed; the difference is the delay it should lose
         // far out with speed (cruise and descent slower), so it reaches the approach already spaced instead of holding.

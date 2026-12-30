@@ -274,6 +274,7 @@ public sealed partial class TrafficWorld
                     var minNm = FloorNm(o.Pos, Math.Max(o.AltFt, UserAltFt));
                     var toGo = (o.ThrS - o.S) / nm;
                     o.TrailKt = floor; o.TrailUntil = Time + 30;
+                    if (o.AirCore && n.MinNm < minNm + 1 && toGo > 8) { o.AirCoreUrgent = true; continue; }   // the air core plans it clear (a real way, inside the band)
                     if (o.Rwy is not null && n.MinNm < minNm + 1 && toGo > 12 && Time - o.LastVector > 60 && o.Phase is not ("final" or "approach" or "go-around"))
                     {
                         var turned = Vector(o, 60, $"spacing behind {UserCallsign} (you), at its slowest", rejoinNm: 15, maxOffDeg: 40, forUser: true);

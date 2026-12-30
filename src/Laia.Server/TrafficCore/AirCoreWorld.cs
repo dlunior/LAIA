@@ -56,6 +56,7 @@ public sealed partial class TrafficWorld
         SetAirCoreWay(f, rwy, band, lead.Prepend(start).Concat(way.Pts.Skip(1)).ToList(),
             Enumerable.Repeat(double.NaN, lead.Count + 1).Concat(way.Alt.Skip(1)).ToList(),
             Enumerable.Repeat(double.NaN, lead.Count + 1).Concat(way.Gs.Skip(1)).ToList(), way.How, way.MinAircraft);
+        f.AirCoreHow = way.How; f.AirCoreUrgent = true;   // planned clear at the next pass, with everyone in place
         return true;
     }
 
@@ -139,6 +140,8 @@ public sealed partial class TrafficWorld
         var loIas = Wind.Cas(Math.Max(100, at.GsMin - tail), f.AltFt);
         var hiIas = Wind.Cas(Math.Max(110, at.GsMax - tail), f.AltFt);
         var floor = f.Kind == "departure" ? f.P.V2 + 10 : dth < 12 ? f.P.Vapp + 10 : f.P.Vapp + 30;
+        // Normally the real median (× the planned scale for spacing), never faster than the limits already applied.
+        if (!double.IsNaN(at.GsMed) && dth > 8) targetIas = Math.Min(targetIas, Wind.Cas(Math.Max(110, at.GsMed * f.AirCoreScale - tail), f.AltFt));
         var res = Math.Clamp(targetIas, Math.Max(floor, loIas), Math.Max(Math.Max(floor, loIas), hiIas));
         if (Math.Abs(res - targetIas) >= 10 && _airCoreNoted.Add($"spd{f.Callsign}{(res > targetIas ? "+" : "-")}"))
             Log($"{f.Callsign}: speed kept inside the real band — {targetIas:0} kt asked, {res:0} kt flown ({at.GsMin:0}–{at.GsMax:0} kt over the ground allowed there{(at.FromSimilarWind ? ", from real flights with about today's wind" : "")})");
@@ -233,5 +236,98 @@ public sealed partial class TrafficWorld
         }
         f.AltLimits.Sort((x, y) => x.S.CompareTo(y.S));
         f.RealBandNote = $"air core: {n} real-band height limits aimed at the median";
+    }
+
+    /// <summary>
+    /// Planned clear to the runway (user, 29 Dec: "LAIA needs to scan ahead and make sure this doesn't happen to begin with"):
+    /// of the real ways from where the arrival is (the median way, earlier turns in, longer downwinds) and its speeds inside the
+    /// band (the real median, 5–15% slower, 5% faster), the one that keeps clear of every other aircraft's planned way and the
+    /// pilot's predicted way all the way to the runway — the FAA minimum plus room (2 nm; 4 nm from a pilot) — preferring the
+    /// median way at the median speed. Each aircraft t seconds on, every 15 s for up to 20 minutes.
+    /// </summary>
+    private void AirCorePlan(Flight f, string why)
+    {
+        if (!f.AirCore || f.Done || f.OnGround || f.Rwy is not { } rwy || Bands?.For(rwy.Ident, true) is not { } band) return;
+        f.AirCorePlannedAt = Time; f.AirCoreUrgent = false;
+        var nm = Geo2.MPerNm;
+        var tail = TailwindKt(f.AltFt, f.Heading);
+        var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, 6);
+        if (opts.Count == 0) return;
+        var median = opts.FirstOrDefault(o => !o.How.StartsWith("an earlier") && !o.How.StartsWith("the downwind")) ?? opts[0];
+        var others = Flights.Where(o => o != f && !o.Done && !o.OnGround && o.Path is not null && (o.Pos - f.Pos).Length < 80 * nm && Math.Abs(o.AltFt - f.AltFt) < 6000).ToList();
+        var userOn = UserArr is not null && UserPos is { } up0 && !UserOnGround && (up0 - f.Pos).Length < 80 * nm && Math.Abs(UserAltFt - f.AltFt) < 6000 && _pwCum.Length > 1;
+        double bestScore = double.MaxValue, bestMin = double.NaN; AirCore.Way? best = null; var bestSc = 1.0;
+        foreach (var w in opts)
+        {
+            var cum = new double[w.Pts.Count];
+            for (var i = 1; i < w.Pts.Count; i++) cum[i] = cum[i - 1] + (w.Pts[i] - w.Pts[i - 1]).Length;
+            foreach (var sc in new[] { 1.0, 0.95, 0.9, 1.05, 0.85 })
+            {
+                double score = Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40, minSep = double.MaxValue;
+                var sAlong = 0.0; var k = 1; var tEnd = Math.Min(1200, w.Seconds / sc);
+                for (var t = 15.0; t <= tEnd; t += 15)
+                {
+                    // Along the candidate at its real median speeds × sc.
+                    while (k < w.Pts.Count - 1 && cum[k] < sAlong) k++;
+                    var g = Math.Max(110, (double.IsNaN(w.Gs[k]) ? Math.Max(150, f.Gs) : w.Gs[k]) * sc);
+                    sAlong += g * Kt * 15;
+                    while (k < w.Pts.Count - 1 && cum[k] < sAlong) k++;
+                    var seg = cum[k] - cum[k - 1];
+                    var p = seg < 1 ? w.Pts[k] : w.Pts[k - 1] + (w.Pts[k] - w.Pts[k - 1]) * Math.Clamp((sAlong - cum[k - 1]) / seg, 0, 1);
+                    if (sAlong >= cum[^1]) break;
+                    var floor = FloorNm(p, f.AltFt);
+                    foreach (var o in others)
+                    {
+                        var q = FlightAhead(o, t).p;
+                        var d = (p - q).Length / nm;
+                        // Same runway, one behind the other on the final: the landing sequence's spacing, not a conflict here.
+                        if (d < minSep) minSep = d;
+                        var need = floor + 2;
+                        if (d < need) score += (need - d) * 25;
+                    }
+                    if (userOn)
+                    {
+                        var q = PointOnUserWay(UserS(t));
+                        var d = (p - q).Length / nm;
+                        if (d < minSep) minSep = d;
+                        var need = floor + 4;
+                        if (d < need) score += (need - d) * 40;
+                    }
+                }
+                if (score < bestScore) { bestScore = score; best = w; bestSc = sc; bestMin = minSep; }
+            }
+        }
+        if (best is null) return;
+        var change = Math.Abs(best.LengthNm - (f.ThrS - f.S) / nm) > 0.8 || best.How != f.AirCoreHow;
+        f.AirCoreScale = bestSc;
+        if (change)
+        {
+            SetAirCoreWay(f, rwy, band, best.Pts, best.Alt, best.Gs, best.How, best.MinAircraft);
+            f.S = 0; f.Frozen = false; f.EtaAt = -99;
+            RefreshEta(f);
+        }
+        f.AirCoreHow = best.How;
+        var key = $"{best.How}|{bestSc:0.00}";
+        if (key != f.AirCorePlanNote)
+        {
+            f.AirCorePlanNote = key;
+            Log($"{f.Callsign}: planned clear to the runway ({why}) — {best.How}, at {bestSc:0%} of the real median speeds; closest planned {(double.IsNaN(bestMin) || bestMin > 900 ? "—" : bestMin.ToString("0.0") + " nm")}{(bestScore > 50 ? " (the best of the real ways; still short of the room wanted)" : "")}");
+        }
+    }
+
+    /// <summary>Every 2 s: the air-core arrivals planned clear again — at once when flagged (a conflict seen), else each every
+    /// 60 s, at most three a pass.</summary>
+    private void AirCoreReplan()
+    {
+        if (!UseAirCore) return;
+        var n = 0;
+        foreach (var f in Flights.Where(x => x.AirCore && x.Kind == "arrival" && !x.Done && !x.OnGround && x.Path is not null && (x.ThrS - x.S) / Geo2.MPerNm > 6)
+                     .OrderByDescending(x => x.AirCoreUrgent).ThenBy(x => x.AirCorePlannedAt).ToList())
+        {
+            if (n >= 3) break;
+            if (!f.AirCoreUrgent && Time - f.AirCorePlannedAt < 60) continue;
+            try { AirCorePlan(f, f.AirCoreUrgent ? "traffic predicted too close" : "the minute's look ahead"); } catch (Exception ex) { Log($"{f.Callsign}: planning clear failed: {ex.Message}"); }
+            n++;
+        }
     }
 }
