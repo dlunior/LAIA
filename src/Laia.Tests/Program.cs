@@ -4696,7 +4696,7 @@ Console.WriteLine("== Real bands (29 Dec, the hard rule): where real arrivals fl
         var way = AirCore.Median(b.For("27", true)!, e27, e27.Threshold - e27.Dir * (18 * Geo2.MPerNm), e27.Heading);
         Check(way is not null && (way.Pts[^1] - e27.Threshold).Length < 10 && way.LengthNm is > 17 and < 19.5, $"the median way runs down the real final to the threshold ({way?.LengthNm:0.0} nm, {way?.How})");
         Check(way is not null && AirCore.Gate(b.For("27", true)!, way.Pts) is null && way.MinAircraft >= 5, $"it passes the gate: every point inside the band (fewest real aircraft at a spot: {way?.MinAircraft})");
-        Check(way is not null && way.Alt.Skip(2).Take(5).All(a => Math.Abs(a - (apt.ElevationFt + 318 * 17)) < 900), "at the real median heights");
+        Check(way is not null && Enumerable.Range(2, 5).All(i => Math.Abs(way.Alt[i] - (apt.ElevationFt + 318 * (way.Pts[i] - e27.Threshold).Length / Geo2.MPerNm)) < 900), "at the real median heights (each point at the real height for its distance out)");
         var side = AirCore.Gate(b.For("27", true)!, new List<V2> { on10, on10 + V2.FromBearing(e27.Heading + 90) * (5 * Geo2.MPerNm) });
         Check(side is not null, "a way 5 nm off to the side fails the gate");
         var again = RealBands.ForAirport("TEST", apt, dir, Path.Combine(dir, "bands"));
