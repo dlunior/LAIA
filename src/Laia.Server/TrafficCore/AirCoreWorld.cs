@@ -95,6 +95,7 @@ public sealed partial class TrafficWorld
     private void SetAirCoreWay(Flight f, RunwayEnd rwy, RealBands.Band band, List<V2> pts, List<double> alt, List<double> gs, string how, int minN)
     {
         var nm = Geo2.MPerNm;
+        f.AirCoreWay = new AirCore.Way(pts.ToList(), alt.ToList(), gs.ToList(), Enumerable.Range(1, pts.Count - 1).Sum(i => (pts[i] - pts[i - 1]).Length) / nm, minN, how);   // read by the landing-time estimate
         f.VectorRejoinS = double.NegativeInfinity; f.DetourSec = 0;
         var route = pts.ToList();
         // The threshold is the way's last point: route ends threshold, far end.
