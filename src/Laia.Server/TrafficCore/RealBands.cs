@@ -47,7 +47,8 @@ public sealed class RealBands
     public Dictionary<string, Band> Bands { get; set; } = new();
 
     /// <summary>One runway end's band for one kind: the spots, each [x, y, bucket, aircraft, altLo, altMed, altHi, gsLo, gsMed, gsHi]
-    /// (x, y in the airport's frame, nm ×10 of the spot's centre), then its size ring (0.5, 1, 2, 4 nm).</summary>
+    /// (x, y in the airport's frame, nm ×10 of the spot's centre), its size ring (0.5, 1, 2, 4 nm), the real aircraft's mean
+        /// direction there and their median flying nm to go (×10), then the speeds by wind [step, aircraft, slowest, fastest]….</summary>
     public sealed class Band
     {
         public int Tracks { get; set; }
@@ -60,7 +61,7 @@ public sealed class RealBands
             var d = new Dictionary<(int, int, int, int), int[]>();
             foreach (var s in Spots)
             {
-                if (s.Length < 11) continue;
+                if (s.Length < 13) continue;
                 var cs = RingNm(s[10]);
                 d[(s[10], Fl(s[0] / 10.0 * Geo2.MPerNm, cs), Fl(s[1] / 10.0 * Geo2.MPerNm, cs), s[2])] = s;
             }
@@ -69,7 +70,7 @@ public sealed class RealBands
     }
 
     /// <summary>What the band says at a point going a direction: the real aircraft there (0 = outside), and the limits.</summary>
-    public readonly record struct At(int Aircraft, double AltLo, double AltMed, double AltHi, double GsLo, double GsMed, double GsHi, int WindAircraft = 0)
+    public readonly record struct At(int Aircraft, double AltLo, double AltMed, double AltHi, double GsLo, double GsMed, double GsHi, int WindAircraft = 0, double Hdg = double.NaN, double AlongNm = double.NaN, V2 Centre = default)
     {
         /// <summary>The speed limits came from real flights with about today's wind there (that many of them); 0: all days.</summary>
         public bool FromSimilarWind => WindAircraft >= MinAircraft;
@@ -128,7 +129,7 @@ public sealed class RealBands
             for (var spread = 0; spread <= 1 && wn < MinAircraft; spread++)
             {
                 int n = 0; var lo = double.MaxValue; var hi = double.MinValue;
-                for (var q = 11; q + 3 < best.Length; q += 4)
+                for (var q = 13; q + 3 < best.Length; q += 4)
                 {
                     if (Math.Abs(best[q] - want) > spread) continue;
                     n += best[q + 1]; lo = Math.Min(lo, best[q + 2]); hi = Math.Max(hi, best[q + 3]);
@@ -136,7 +137,8 @@ public sealed class RealBands
                 if (n >= MinAircraft) { wn = n; gsLo = lo; gsHi = hi; gsMed = (lo + hi) / 2; }
             }
         }
-        return new At(best[3], N(best[4]), N(best[5]), N(best[6]), gsLo, gsMed, gsHi, wn);
+        var centre = new V2(best[0] / 10.0 * Geo2.MPerNm, best[1] / 10.0 * Geo2.MPerNm);
+        return new At(best[3], N(best[4]), N(best[5]), N(best[6]), gsLo, gsMed, gsHi, wn, best.Length > 12 ? best[11] : double.NaN, best.Length > 12 ? best[12] / 10.0 : double.NaN, centre);
     }
 
     /// <summary>The 20-kt step a wind along the track (kt, + tailwind) falls in: −120 to +200 kt, 0–15.</summary>
@@ -144,7 +146,7 @@ public sealed class RealBands
 
     // ------------------------------------------------------------------ building
 
-    private sealed class Sample { public int Track; public float Alt, Gs, Wc = float.NaN; public double D; }
+    private sealed class Sample { public int Track; public float Alt, Gs, Wc = float.NaN, Dir, Along; public double D; }
 
     /// <summary>
     /// Builds an airport's bands from the Learning PC's stored real tracks: dataset-long/ICAO (each arrival's last 200 nm and
@@ -159,7 +161,7 @@ public sealed class RealBands
         var dir = useLong ? longDir : nearDir;
         if (!Directory.Exists(dir)) return null;
         var files = Directory.GetFiles(dir, "*.json.gz");
-        var sig = $"b7:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{winds?.Hours ?? 0}";
+        var sig = $"b8:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{winds?.Hours ?? 0}";
         var cache = cacheDir is null ? null : Path.Combine(cacheDir, icao + ".json.gz");
         if (cache is not null && File.Exists(cache))
             try
@@ -223,12 +225,12 @@ public sealed class RealBands
         {
             res.Tracks[key] = list.Count;
             if (list.Count < MinTracks) continue;
-            res.Bands[key] = Build(list, winds);
+            res.Bands[key] = Build(list, winds, key.EndsWith('A'));
             // Checked against real flights it wasn't built from (29 Dec): built from three days in four, the fourth day's real
             // flights judged against it — how often a real airliner would itself be "outside".
             var test = list.Where(t => dayOf.GetValueOrDefault(t) % 4 == 3).ToList();
             var train = list.Where(t => dayOf.GetValueOrDefault(t) % 4 != 3).ToList();
-            if (test.Count >= 10 && train.Count >= MinTracks) res.Calibration[key] = Calibrate(Build(train, winds), test, winds);
+            if (test.Count >= 10 && train.Count >= MinTracks) res.Calibration[key] = Calibrate(Build(train, winds, key.EndsWith('A')), test, winds);
         }
         if (cache is not null)
             try
@@ -286,7 +288,7 @@ public sealed class RealBands
 
     /// <summary>One band from its real tracks: each track resampled every 0.25 nm (with its altitude and ground speed), one sample
     /// per track per spot and direction (the one nearest the spot's centre), then each spot's limits from its own samples.</summary>
-    private static Band Build(List<List<(double t, V2 p, double alt)>> list, PastWinds? winds)
+    private static Band Build(List<List<(double t, V2 p, double alt)>> list, PastWinds? winds, bool arrival)
     {
         var cells = new Dictionary<(int ring, int x, int y, int b), Dictionary<int, Sample>>();
         for (var ti = 0; ti < list.Count; ti++)
@@ -325,7 +327,9 @@ public sealed class RealBands
                     if (!byTrack.TryGetValue(ti, out var have) || dc < have.D)
                     {
                         var wc = winds is null ? double.NaN : winds.Along(tr[i - 1].t + (tr[i].t - tr[i - 1].t) * f, alt, dir);
-                        byTrack[ti] = new Sample { Track = ti, Alt = (float)alt, Gs = double.IsNaN(g) ? float.NaN : (float)g, D = dc, Wc = double.IsNaN(wc) ? float.NaN : (float)wc };
+                        var flown = cum[i - 1] + len * f;
+                        byTrack[ti] = new Sample { Track = ti, Alt = (float)alt, Gs = double.IsNaN(g) ? float.NaN : (float)g, D = dc, Wc = double.IsNaN(wc) ? float.NaN : (float)wc,
+                            Dir = (float)dir, Along = (float)((arrival ? cum[^1] - flown : flown) / Geo2.MPerNm) };
                     }
                 }
             }
@@ -345,7 +349,11 @@ public sealed class RealBands
             double Med(List<double> v) => v.Count == 0 ? double.NaN : v[v.Count / 2];
             static int R(double v) => double.IsNaN(v) ? int.MinValue : (int)Math.Round(v);
             var spot = new List<int> { (int)Math.Round(c.X / Geo2.MPerNm * 10), (int)Math.Round(c.Y / Geo2.MPerNm * 10), key.b, byTrack.Count,
-                R(Lo(alts)), R(Med(alts)), R(Hi(alts)), R(Lo(gss)), R(Med(gss)), R(Hi(gss)), key.ring };
+                R(Lo(alts)), R(Med(alts)), R(Hi(alts)), R(Lo(gss)), R(Med(gss)), R(Hi(gss)), key.ring,
+                // The way real aircraft went through it (their mean direction) and their median flying miles still to go (arrivals:
+                // to the runway; departures: flown from it), for the planner's median route.
+                (int)Math.Round(Geo2.Norm(Math.Atan2(byTrack.Values.Sum(m => Math.Sin(m.Dir * Math.PI / 180)), byTrack.Values.Sum(m => Math.Cos(m.Dir * Math.PI / 180))) * 180 / Math.PI)),
+                (int)Math.Round(Med(byTrack.Values.Select(m => (double)m.Along).OrderBy(x => x).ToList()) * 10) };
             // The speeds by the wind each real flight had along its track there (20-kt steps): [step, aircraft, slowest, fastest]…
             foreach (var g in byTrack.Values.Where(m => !float.IsNaN(m.Wc) && !float.IsNaN(m.Gs) && m.Gs is > 60 and < 700).GroupBy(m => WindBin(m.Wc)).OrderBy(g => g.Key))
             {

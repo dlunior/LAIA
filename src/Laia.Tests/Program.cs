@@ -4692,6 +4692,13 @@ Console.WriteLine("== Real bands (29 Dec, the hard rule): where real arrivals fl
         Check(b.Judge("27", true, on10, e27.Heading, at.AltMed, at.GsLo - 10) is { slowKt: 0 } && b.Judge("27", true, on10, e27.Heading, at.AltMed, at.GsLo - 30) is { slowKt: > 10 },
             "10 kt under the slowest is allowed (15 kt margin); 30 kt under is too slow");
         Check(b.Judge("27", false, on10, e27.Heading, at.AltMed, at.GsMed) is null, "no departure band (no real departures): LAIA's own rules there");
+        // The air core's median way (step 2): from 18 nm out on the final going its way, down the band to the threshold.
+        var way = AirCore.Median(b.For("27", true)!, e27, e27.Threshold - e27.Dir * (18 * Geo2.MPerNm), e27.Heading);
+        Check(way is not null && (way.Pts[^1] - e27.Threshold).Length < 10 && way.LengthNm is > 17 and < 19.5, $"the median way runs down the real final to the threshold ({way?.LengthNm:0.0} nm, {way?.How})");
+        Check(way is not null && AirCore.Gate(b.For("27", true)!, way.Pts) is null && way.MinAircraft >= 5, $"it passes the gate: every point inside the band (fewest real aircraft at a spot: {way?.MinAircraft})");
+        Check(way is not null && way.Alt.Skip(2).Take(5).All(a => Math.Abs(a - (apt.ElevationFt + 318 * 17)) < 900), "at the real median heights");
+        var side = AirCore.Gate(b.For("27", true)!, new List<V2> { on10, on10 + V2.FromBearing(e27.Heading + 90) * (5 * Geo2.MPerNm) });
+        Check(side is not null, "a way 5 nm off to the side fails the gate");
         var again = RealBands.ForAirport("TEST", apt, dir, Path.Combine(dir, "bands"));
         Check(again is not null && again.Signature == b.Signature && again.For("27", true)!.Spots.Count == b.For("27", true)!.Spots.Count, "kept and read back from the cache");
     }

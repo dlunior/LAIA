@@ -1,0 +1,188 @@
+namespace Laia.Server.TrafficCore;
+
+/// <summary>
+/// The air core in the traffic (step 2, agreed 29 Dec): where a runway has a real band, its arrivals fly the real median way
+/// (AirCore), their speed is kept inside the band (the real slowest − 15 kt to the fastest + 15, from real flights with about
+/// today's wind), their height aimed at the real median and kept inside the band, the published restrictions first — met at
+/// the point of the way abeam each fix. The old rescue tools (vectors off the way, the trombone, fans and cone picks, the
+/// re-plan "from where it is", the longer way to get down) are not used for them: spacing comes from speed inside the band
+/// and the other real ways (an earlier turn in, a longer downwind). A runway with no band keeps LAIA's own rules (logged).
+/// Off unless <see cref="UseAirCore"/> is set — the flight tests run both, side by side, until the new core beats the old.
+/// </summary>
+public sealed partial class TrafficWorld
+{
+    /// <summary>The real bands for this airport (RealBands), when known.</summary>
+    public RealBands? Bands { get; set; }
+    /// <summary>Fly arrivals with the air core where there's a band.</summary>
+    public bool UseAirCore { get; set; }
+    private readonly HashSet<string> _airCoreNoted = new();
+
+    private double TailwindKt(double altFt, double dirDeg) => -WindAt(altFt).Headwind(dirDeg);
+
+    /// <summary>
+    /// The arrival's way in from the band: from where it starts (after any en-route points still ahead of it that are outside
+    /// the band — its real route between the airports), the real median way to its runway. False when there's no band for
+    /// the runway or no median way could be made (LAIA's own rules then, logged once per runway).
+    /// </summary>
+    private bool TryAirCorePath(Flight f, RunwayEnd rwy, V2 start)
+    {
+        if (!UseAirCore || Bands?.For(rwy.Ident, true) is not { } band) return false;
+        var nm = Geo2.MPerNm;
+        var lead = new List<V2>();
+        var p0 = start;
+        // The real route between the airports first, until it meets the band.
+        if (f.Via is { Count: > 0 } via)
+            foreach (var v in via)
+            {
+                var dirV = (v - p0).Bearing;
+                if (RealBands.Look(band, p0, dirV).Inside) break;
+                lead.Add(v); p0 = v;
+            }
+        var dir0 = lead.Count > 0 ? (lead[^1] - (lead.Count > 1 ? lead[^2] : start)).Bearing
+                 : f.Path is not null && (f.Pos - start).Length < nm ? f.Heading : (rwy.Threshold - start).Bearing;
+        var way = AirCore.Median(band, rwy, p0, dir0, TailwindKt(Math.Max(f.AltFt, 3000), dir0));
+        if (way is null)
+        {
+            if (_airCoreNoted.Add("nomed" + rwy.Ident)) Log($"{f.Callsign}: no real median way to {rwy.Ident} from {(p0 - rwy.Threshold).Length / nm:0} nm out — LAIA's own rules for it (the air core needs it inside the real band)");
+            return false;
+        }
+        SetAirCoreWay(f, rwy, band, lead.Prepend(start).Concat(way.Pts.Skip(1)).ToList(),
+            Enumerable.Repeat(double.NaN, lead.Count + 1).Concat(way.Alt.Skip(1)).ToList(),
+            Enumerable.Repeat(double.NaN, lead.Count + 1).Concat(way.Gs.Skip(1)).ToList(), way.How, way.MinAircraft);
+        return true;
+    }
+
+    /// <summary>
+    /// Puts an air-core way on the flight: its path (to the threshold, then the runway), the published restrictions of its
+    /// STAR met at the point of the way abeam each fix (within 5 nm), and its height kept near the real median (no more than
+    /// 300 ft above it nor 500 ft below it, never outside the band) where no published restriction applies within 2 nm.
+    /// </summary>
+    private void SetAirCoreWay(Flight f, RunwayEnd rwy, RealBands.Band band, List<V2> pts, List<double> alt, List<double> gs, string how, int minN)
+    {
+        var nm = Geo2.MPerNm;
+        f.VectorRejoinS = double.NegativeInfinity; f.DetourSec = 0;
+        var route = pts.ToList();
+        // The threshold is the way's last point: route ends threshold, far end.
+        if ((route[^1] - rwy.Threshold).Length < 50) route.RemoveAt(route.Count - 1);
+        var thrIndex = route.Count;
+        route.Add(rwy.Threshold); route.Add(rwy.FarEnd);
+        double AltAt(int i) => i >= thrIndex ? 0 : i < alt.Count && !double.IsNaN(alt[i]) ? alt[i] : Math.Max(rwy.ElevationFt + 3000, f.AltFt);
+        var temp = AirPath(route, _ => 250, 6000);
+        var thrS0 = temp.PointS[thrIndex];
+        f.Path = AirPath(route, i =>
+        {
+            if (i >= thrIndex) return 1;
+            var g = i < gs.Count && !double.IsNaN(gs[i]) ? gs[i] : 250;
+            return Math.Clamp(g, 140, 320) * 1.05;
+        }, 6000, from: f, altAt: i => Math.Clamp(AltAt(i), rwy.ElevationFt + 1000, Math.Max(24000, f.CruiseFt > 0 ? f.CruiseFt : f.AltFt)));
+        f.ThrS = f.Path.PointS[thrIndex];
+        f.AppNm = f.ThrS / nm; f.StarNm = f.AppNm;
+        f.LandingChecked = false; f.StableChecked = false;
+        // The STAR's restrictions, at the point of the way abeam each fix.
+        var star = PickStar(f, rwy, out var legs);
+        var starPts = star is null ? new List<AirPoint>() : Apt.LegsToPoints(legs, route[0], 11000, out _);
+        f.SpeedLimits.Clear(); f.AltLimits.Clear(); f.Fixes.Clear(); f.FixEtas.Clear(); f.FixPred10.Clear();
+        var onRoute = new List<(double, AirPoint)>();
+        foreach (var c in starPts)
+        {
+            if (c.Fix.Length == 0) continue;
+            var best = -1; var bd = 5 * nm;
+            for (var i = 0; i < thrIndex; i++) { var d = (route[i] - c.P).Length; if (d < bd) { bd = d; best = i; } }
+            if (best < 0) continue;
+            var s = f.Path.PointS[best];
+            if (c.AltMinFt > 0 || c.AltMaxFt > 0) f.AltLimits.Add((s, c.AltMinFt, c.AltMaxFt));
+            if (c.SpeedKt is >= 100 and < 400) f.SpeedLimits.Add((s, c.SpeedKt));
+            if (!onRoute.Any(x => x.Item2.Fix == c.Fix)) onRoute.Add((s, c));
+            if (!f.Fixes.Any(x => x.Fix == c.Fix)) f.Fixes.Add((s, c.Fix));
+        }
+        f.Fixes.Sort((a, b) => a.S.CompareTo(b.S));
+        var published = f.AltLimits.ToList();
+        // The real band's heights every 2 nm, aimed at the median, where no published restriction is within 2 nm.
+        var bandLimits = 0;
+        for (var s = f.S; s < f.ThrS - 4 * nm; s += 2 * nm)
+        {
+            if (published.Any(c => Math.Abs(c.S - s) < 2 * nm)) continue;
+            var at = f.Path.At(s);
+            var b = RealBands.Look(band, at.p, at.dir);
+            if (!b.Inside || double.IsNaN(b.AltMed)) continue;
+            var hi = double.IsNaN(b.AltHi) ? b.AltMed + 300 : Math.Min(b.AltHi, b.AltMed + 300);
+            var lo = double.IsNaN(b.AltLo) ? b.AltMed - 500 : Math.Max(b.AltLo, b.AltMed - 500);
+            if (hi > lo) { f.AltLimits.Add((s, Math.Round(lo / 100) * 100, Math.Round(hi / 100) * 100)); bandLimits++; }
+        }
+        f.AltLimits.Sort((a, b) => a.S.CompareTo(b.S));
+        SetChecks(f, onRoute);
+        f.Route = $"{(star is null ? "" : star.Name + " → ")}{how} to {rwy.Ident} (every spot flown by {minN}+ real aircraft)";
+        f.AirCore = true;
+        CheckLoops(f, "arrival route");
+        if (_airCoreNoted.Add("way" + f.Callsign))
+            Log($"{f.Callsign}: air core — {how} to {rwy.Ident}, {f.ThrS / nm:0} nm; {published.Count} published restriction(s) met abeam their fixes, {bandLimits} real-band height limits aimed at the median");
+    }
+
+    /// <summary>
+    /// Speed inside the band for an air-core arrival: the planned speed held between the real slowest − 15 kt and the
+    /// fastest + 15 kt there (real flights with about today's wind), as airspeed for its height and today's wind; never below
+    /// its approach speed + 10 inside 12 nm. Logged when the band cut a speed by 10 kt or more.
+    /// </summary>
+    private double AirCoreSpeed(Flight f, double targetIas, double dth)
+    {
+        if (!f.AirCore || Bands?.For(f.Rwy?.Ident ?? "", true) is not { } band || dth < 4) return targetIas;
+        var tail = TailwindKt(f.AltFt, f.Heading);
+        var at = RealBands.Look(band, f.Pos, f.Heading, tail);
+        if (!at.Inside || double.IsNaN(at.GsLo) || double.IsNaN(at.GsHi)) return targetIas;
+        var loIas = Wind.Cas(Math.Max(100, at.GsMin - tail), f.AltFt);
+        var hiIas = Wind.Cas(Math.Max(110, at.GsMax - tail), f.AltFt);
+        var floor = dth < 12 ? f.P.Vapp + 10 : f.P.Vapp + 30;
+        var res = Math.Clamp(targetIas, Math.Max(floor, loIas), Math.Max(Math.Max(floor, loIas), hiIas));
+        if (Math.Abs(res - targetIas) >= 10 && _airCoreNoted.Add($"spd{f.Callsign}{(res > targetIas ? "+" : "-")}"))
+            Log($"{f.Callsign}: speed kept inside the real band — {targetIas:0} kt asked, {res:0} kt flown ({at.GsMin:0}–{at.GsMax:0} kt over the ground allowed there{(at.FromSimilarWind ? ", from real flights with about today's wind" : "")})");
+        return res;
+    }
+
+    /// <summary>
+    /// The final controller's tools for an air-core arrival (in place of the trombone, fans and cone picks): of the other real
+    /// ways from where it is — an earlier turn in, a longer downwind — the one whose time best gives the seconds wanted
+    /// (+ later, − sooner). Returns the seconds still to find (NaN when nothing fits), as the trombone does. At most every 20 s.
+    /// </summary>
+    private double AirCoreRetime(Flight f, double addSec, string why)
+    {
+        if (f.Rwy is not { } rwy || Bands?.For(rwy.Ident, true) is not { } band) return double.NaN;
+        if (Math.Abs(addSec) < 10) return 0;
+        if (Time - f.AirCoreRetimeAt < 20) return f.AirCoreLeft;
+        f.AirCoreRetimeAt = Time;
+        var tail = TailwindKt(f.AltFt, f.Heading);
+        var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail);
+        if (opts.Count < 2) { f.AirCoreLeft = addSec; return addSec; }
+        var nowSec = opts.First(o => o.How.StartsWith("the real median") || o.How.StartsWith("toward")).Seconds;
+        var pick = opts.OrderBy(o => Math.Abs(o.Seconds - nowSec - addSec)).First();
+        var got = pick.Seconds - nowSec;
+        if (Math.Abs(got) < 10 || Math.Abs(addSec - got) >= Math.Abs(addSec)) { f.AirCoreLeft = addSec; return addSec; }
+        var wasS = f.S;
+        SetAirCoreWay(f, rwy, band, pick.Pts, pick.Alt, pick.Gs, pick.How, pick.MinAircraft);
+        f.S = 0; f.Frozen = false; f.EtaAt = -99;
+        RefreshEta(f);
+        Log($"{f.Callsign}: {pick.How} — {got:+0;-0} s ({why}; {addSec:+0;-0} s wanted)");
+        _ = wasS;
+        f.AirCoreLeft = addSec - got;
+        return f.AirCoreLeft;
+    }
+
+    /// <summary>
+    /// The injection rule (user, 29 Dec): no aircraft brought into the airport's traffic closer than 10 nm to another in the air,
+    /// or 7 nm to one on the same STAR; it's brought in later instead, however late. The other aircraft's callsign and the
+    /// distance kept, else null.
+    /// </summary>
+    private string? InjectionClash(V2 p, string? star)
+    {
+        var nm = Geo2.MPerNm;
+        foreach (var x in Flights)
+        {
+            if (x.Done || x.OnGround) continue;
+            var need = star is { Length: > 0 } st && x.Route.Contains(st, StringComparison.OrdinalIgnoreCase) ? 7 : 10;
+            if ((x.Pos - p).Length < need * nm) return $"{need} nm of {x.Callsign}";
+        }
+        if (UserPos is { } u && !UserOnGround && (u - p).Length < 10 * nm) return $"10 nm of {UserCallsign} (you)";
+        foreach (var o in Others)
+            if (o.AltFt > 500 && (o.Pos - p).Length < 10 * nm) return $"10 nm of {o.Callsign} ({o.Airport})";
+        return null;
+    }
+}

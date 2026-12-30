@@ -59,6 +59,7 @@ public sealed class FlightTestJob
         // The real bands (step 1 of the air core, 29 Dec): built, and every LAIA aircraft measured against them.
         var (bands, winds) = BuildBands(Cases.Select(c => Path.GetFileNameWithoutExtension(c).Split('-')[0]).Distinct(StringComparer.OrdinalIgnoreCase));
         var bandLines = new List<string>();
+        var coreLines = new List<string>(); int coreRun = 0, corePassed = 0;
         foreach (var path in Cases)
         {
             if (keepGoing is not null && !keepGoing()) { lines.Add("stopped before the end (someone started flying)"); break; }
@@ -82,6 +83,23 @@ public sealed class FlightTestJob
             if (r.Passed) passed++;
             lines.Add(r.Line());
             foreach (var f in r.Failures) lines.Add($"    {f.Utc} (+{f.T / 60:0.0} min) {f.Check}: {f.Text}");
+            // The air core beside it (step 2, 29 Dec): the same case flown by the new core where there are bands.
+            if (bands.GetValueOrDefault(c.Airport) is { } cb)
+            {
+                try
+                {
+                    var data2 = JsonSerializer.Deserialize<AirportData>(File.ReadAllText(af), WebJson)!;
+                    var r2 = FlightReplay.Run(new AirportModel(data2), prof, c, Label, null, AtcAirports.Contains(c.Airport, StringComparer.OrdinalIgnoreCase) ? atc : null, tech, keepGoing,
+                        streams.GetValueOrDefault(c.Airport), cb, winds.GetValueOrDefault(c.Airport), airCore: true);
+                    if (r2.Passed) corePassed++;
+                    coreRun++;
+                    coreLines.Add(r2.Line());
+                    foreach (var f in r2.Failures.Take(25)) coreLines.Add($"    {f.Utc} (+{f.T / 60:0.0} min) {f.Check}: {f.Text}");
+                    bandLines.Add(r2.BandLine());
+                    WriteDetail(r2);
+                }
+                catch (Exception ex) { coreLines.Add($"{c.Name} [air core]: the replay failed ({ex.GetType().Name}: {ex.Message})"); }
+            }
             bandLines.Add(r.BandLine());
             if (r.Bands is not null)
                 foreach (var t in r.Bands.Values.Where(t => t.Outside + t.Low + t.High + t.Slow + t.Fast > 0).OrderByDescending(t => t.Outside + t.Low + t.High + t.Slow + t.Fast).Take(15))
@@ -89,6 +107,11 @@ public sealed class FlightTestJob
             WriteDetail(r);
         }
         lines.Insert(0, $"Flight tests — {Label}: {passed} of {Cases.Count - skipped} passed{(skipped > 0 ? $" ({skipped} left out)" : "")}");
+        if (coreRun > 0)
+        {
+            lines.Add($"AIR CORE (the new core, same cases where there are real bands): {corePassed} of {coreRun} passed");
+            lines.AddRange(coreLines);
+        }
         try
         {
             Directory.CreateDirectory(OutDir);

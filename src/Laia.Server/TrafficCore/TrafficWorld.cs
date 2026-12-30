@@ -144,6 +144,9 @@ public sealed class Flight
     public double RerouteTime = -999;
     public double LastOrbit = -999;
     public string Route = "";               // procedure names for the control page
+    /// <summary>Flown by the air core (step 2, 29 Dec): a real median way from the band, its speed and height kept inside it.</summary>
+    public bool AirCore;
+    public double AirCoreRetimeAt = -1e9, AirCoreLeft = double.NaN;
     /// <summary>The ways in inside the real-data cone (shortest first), and how far inside the one flown is.</summary>
     internal List<TrafficWorld.ConeWay>? ConeWays;
     public double ConeInside = double.NaN;
@@ -2269,6 +2272,9 @@ public sealed partial class TrafficWorld
         _takeWhy = "";
         if (np.AltFt < 3000 && Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon) > 25) { _takeWhy = $"only {np.AltFt:0} ft that far out"; return null; }
         var plan = RoutePlan(tkey) ?? PlanArrival(l.Dep, l.Type, l.Callsign);
+        // The injection rule (user, 29 Dec): never brought in within 10 nm of another aircraft (7 nm on the same STAR) — later.
+        if (UseAirCore && InjectionClash(Apt.Map.ToXY(np.Lat, np.Lon), plan.star is { } pst ? pst.p.Name : null) is { } ic)
+        { _takeWhy = $"within {ic} — brought in later (the injection rule)"; return null; }
         var f = SpawnArrival(0, false, l, plan, entry: (Apt.Map.ToXY(np.Lat, np.Lon), np.AltFt, np.CruiseFt), via: FiledAhead(l, np));
         // The whole sky flies every leg on its own, so two arrivals can be almost on top of each other when they're
         // taken over (most at the start, when everything within 200 nm appears at once). Far out the arrival manager
@@ -2552,7 +2558,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     private void RoomToDescend(Flight f)
     {
-        if (f.Rwy is not { } rwy || f.Path is null || f.Test) return;
+        if (f.Rwy is not { } rwy || f.Path is null || f.Test || f.AirCore) return;
         var nm = Geo2.MPerNm;
         var have = (f.ThrS - f.S) / nm;
         var need = Math.Max(0, f.AltFt - rwy.ElevationFt) / 300 + 2;
@@ -3431,7 +3437,7 @@ public sealed partial class TrafficWorld
                         {
                             Fault("cone", $"outside the real cone {rr:0} nm from {rc.Ident} ({(f.Mgr.Length > 0 ? f.Mgr : "on its way in")}; {f.Route})");
                             // Put back on the real data (once): re-planned onto the real-data path from where it is.
-                            if (!f.ConeReplanned && rr > 12 && f.Phase != "go-around") { f.ConeReplanned = true; lock (_par) _coneReplan.Add(f); }
+                            if (!f.ConeReplanned && !f.AirCore && rr > 12 && f.Phase != "go-around") { f.ConeReplanned = true; lock (_par) _coneReplan.Add(f); }
                         }
                     }
                 }
@@ -3538,7 +3544,7 @@ public sealed partial class TrafficWorld
         if (f.Kind != "arrival" || f.OnGround || f.Done || f.Rwy is not { } r || f.Path is not { } path || ReferenceEquals(f.InterceptCheckedPath, path)) return;
         f.InterceptCheckedPath = path;
         var vectored = f.Route.Contains("vectors") || f.BreakOffs > 0 || f.GoAroundCount > 0 || f.Mgr is "vectored" or "vectored around" or "downwind extended" or "base turn early";
-        if (!vectored || AssignedIntercept(f, r) is not { } ai) return;
+        if (f.AirCore || !vectored || AssignedIntercept(f, r) is not { } ai) return;
         var limit = ai.joinNm < 7 ? 20 : 30;
         if (ai.deg <= limit + 2 || ai.deg >= 135 || (f.ThrS - f.S) / Geo2.MPerNm < ai.joinNm + 2) return;
         bool queued; lock (_par) queued = _coneReplan.Contains(f);
@@ -6118,7 +6124,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     private void RealDescentBand(Flight f, RunwayEnd rwy, double fromS = double.NaN)
     {
-        if (Learned is not { Samples.Count: > 0 } || f.Path is null) return;
+        if (Learned is not { Samples.Count: > 0 } || f.Path is null || f.AirCore) return;
         var published = f.AltLimits.ToList();
         var nmR = Geo2.MPerNm;
         int ceilings = 0, floors = 0, pairUsed = 0;
@@ -7331,6 +7337,9 @@ public sealed partial class TrafficWorld
         var altFixes = new List<AirPoint>();
         var named = new List<AirPoint>();
         var rwy = f.Rwy!;
+        // The air core first where the runway has a real band (step 2, 29 Dec); else LAIA's own rules below.
+        if (UseAirCore && !f.Test && (from ?? entry) is { } acStart && TryAirCorePath(f, rwy, acStart)) return;
+        f.AirCore = false;
         var route = new List<V2>();
         var speeds = new List<double>();
         var names = new List<string>();
@@ -10339,6 +10348,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     private double FanPick(Flight f, double addSec, string why)
     {
+        if (f.AirCore) return double.NaN;
         if (f.Fan is not { Count: >= 3 } fan || f.Path is null || f.Rwy is null) return double.NaN;
         // Past the turn-off (within 3 nm of it, or beyond it towards the runway): nothing left to choose.
         double FromLeave(List<V2> pts) { double l = 0; for (var k = 1; k < pts.Count; k++) l += (pts[k] - pts[k - 1]).Length; return (l - f.Rwy.Along(pts[^1])) / Geo2.MPerNm; }
@@ -10394,6 +10404,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     private double ConePick(Flight f, double addSec, string why)
     {
+        if (f.AirCore) return double.NaN;
         if (f.ConeWays is null || f.Path is null || f.Rwy is null || Math.Abs(addSec) < 1) return double.NaN;
         var toGo = (f.ThrS - f.S) / Geo2.MPerNm;
         if (toGo < 25 || Time - f.FanAt < 20) return double.NaN;
@@ -10870,6 +10881,8 @@ public sealed partial class TrafficWorld
     /// the side away from the pilot, else the other side, and the real cone and turning budget don't stop it (logged).</param>
     private bool Vector(Flight f, double addSec, string why, double rejoinNm = 25, double maxOffDeg = 60, int smaller = 0, bool forUser = false, int side = 0)
     {
+        // Never off the real band (the hard rule, 29 Dec): an air-core arrival is spaced by speed and the other real ways.
+        if (f.AirCore) { if (_airCoreNoted.Add("novec" + f.Callsign)) Log($"{f.Callsign}: no vectors off its way ({why}) — the air core keeps it inside the real band; speed and the other real ways space it"); return false; }
         if (forUser && side == 0 && UserPos is { } up && f.Path is { } fp)
         {
             var at0 = fp.At(f.S);
@@ -11005,6 +11018,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     private double Trombone(Flight f, double addSec, string why)
     {
+        if (f.AirCore) return AirCoreRetime(f, addSec, why);
         var path = f.Path!; var rwy = f.Rwy!;
         var nm = Geo2.MPerNm;
         var pts0 = path.Points; var keptS = path.KeptS;
@@ -14137,6 +14151,7 @@ public sealed partial class TrafficWorld
                 }
                 if (!trombone && !leaderDetour && (tooClose || (short_ > 45 && OnFinal(f, dth))) && dth > 5 && dth <= 12 && Time - f.LastOrbit > 240) { BreakOff(f, $"{gapText}, {short_:0} s short at the runway"); return; }
             }
+            target = AirCoreSpeed(f, target, dth);
             if (f.Phase == "flare") target = f.P.Vapp - 5;
             // Energy: it slows only as fast as its configuration and descent allow (descend OR slow, not both).
             if (target < f.Ias) f.Ias -= Math.Min(f.Ias - target, DecelRate(f, target, agl) * dt);
