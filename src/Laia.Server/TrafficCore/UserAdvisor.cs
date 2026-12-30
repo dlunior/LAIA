@@ -932,7 +932,10 @@ public sealed partial class TrafficWorld
         // and the shortfall crossed 20 s and back): once given, the speed stays until the gap is met; given again only past 20 s.
         var shortSec = ahead is not null && !double.IsNaN(ahead.EtaSec) && !double.IsNaN(me.EtaSec) && ahead.Rwy?.Runway == me.Rwy?.Runway
             ? Math.Max(ThresholdGapNeeded(ahead, me, forDepartures: false), UserSideGapSec) - (me.EtaSec - ahead.EtaSec) : double.NegativeInfinity;
-        var shortNow = shortSec > (_shortWasFor == ahead?.Callsign ? 0 : 20);
+        // Only in the landing sequence (user, 29 Dec: "separation noticed is only for traffic directly ahead or behind me until we are
+        // closer to the approach"; "trying to plan landing orders that far out doesnt really happen irl"): further out the shared
+        // picture's notice about the traffic really ahead on his way is the only speed he's given.
+        var shortNow = onArrival && shortSec > (_shortWasFor == ahead?.Callsign ? 0 : 20);
         _shortWasFor = shortNow ? ahead?.Callsign : null;
         if (!onArrival && !shortNow)
         {
@@ -1524,6 +1527,9 @@ public sealed partial class TrafficWorld
             }
             // Closing on traffic ahead on the way in, whatever its STAR or runway (the shared picture, 28 Dec).
             if (_spaceAdvice is { } spa) list.Add(new Notice("space-" + spa.cs, spa.text, true));
+            // The restriction taken away is said (user, 29 Dec: "that stays in the notice untill its removed, and if its remove, a
+            // resume normal speed is shown").
+            else if (Time < _resumeUntil && Sequence?.InSeq != true) list.Add(new Notice("space-resume", $"Resume normal speed — clear of {_resumeFor}", false));
             // A departure ahead on the same way out that the user is catching (agreed 27 Dec, KSJC: SWA4387): it's speeding up.
             foreach (var o in Flights.Where(o => !o.Done && !o.OnGround && o.Kind == "departure" && !double.IsNaN(o.UserCatchIas)))
             {

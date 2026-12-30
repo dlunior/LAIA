@@ -29,6 +29,7 @@ public sealed partial class TrafficWorld
     public List<Neighbour> UserNeighbours { get; private set; } = new();
     private readonly Dictionary<string, double> _pictureLogged = new();
     private (string cs, string key, string text, double since)? _spaceAdvice;
+    private double _spaceGoneAt = double.NaN, _resumeUntil = -1; private string _resumeFor = "";
     private string? _spacePendKey; private double _spacePendSince;
 
     /// <summary>Floor (nm) where an aircraft is: 5 beyond 40 nm of the field or above FL180, else 3 (7110.65 5-5-4).</summary>
@@ -301,8 +302,25 @@ public sealed partial class TrafficWorld
             }
         }
         // One speed at a time, steady: a new one replaces the one given only when it's a different speed held 30 s.
-        if (advice is null) { _spaceAdvice = null; _spacePendKey = null; }
-        else if (_spaceAdvice is not { } sa || sa.cs != adviceFor) { _spaceAdvice = (adviceFor!, adviceKey!, advice, Time); _spacePendKey = null; }
+        // Only traffic near enough to matter to him now (30 Dec, KLAX: SAS931, 99 nm away, "ahead" for minutes): within 40 nm.
+        if (adviceFor is not null && !list.Any(x => x.F.Callsign == adviceFor && x.ApartNm <= 40)) advice = null;
+        // It stays until it's really over (20 s with nothing to slow for), then "resume normal speed" for a minute.
+        if (advice is null)
+        {
+            _spacePendKey = null;
+            if (_spaceAdvice is { } old)
+            {
+                if (double.IsNaN(_spaceGoneAt)) _spaceGoneAt = Time;
+                else if (Time - _spaceGoneAt >= 20)
+                {
+                    _spaceAdvice = null; _spaceGoneAt = double.NaN; _resumeFor = old.cs; _resumeUntil = Time + 60;
+                    Log($"{UserCallsign} (you): resume normal speed — clear of {old.cs}");
+                }
+            }
+            return;
+        }
+        _spaceGoneAt = double.NaN;
+        if (_spaceAdvice is not { } sa || sa.cs != adviceFor) { _spaceAdvice = (adviceFor!, adviceKey!, advice, Time); _spacePendKey = null; }
         else if (sa.key == adviceKey) _spaceAdvice = (sa.cs, sa.key, advice, sa.since);
         else if (_spacePendKey != adviceKey) { _spacePendKey = adviceKey; _spacePendSince = Time; }
         else if (Time - _spacePendSince >= 30) { _spaceAdvice = (adviceFor!, adviceKey!, advice, Time); _spacePendKey = null; }
