@@ -310,15 +310,15 @@ public sealed partial class TrafficWorld
         if (opts.Count == 0) return;
         var median = opts.FirstOrDefault(o => !o.How.StartsWith("an earlier") && !o.How.StartsWith("the downwind")) ?? opts[0];
         var others = Flights.Where(o => o != f && !o.Done && !o.OnGround && o.Path is not null && (o.Pos - f.Pos).Length < 80 * nm && Math.Abs(o.AltFt - f.AltFt) < 6000).ToList();
-        var userOn = UserArr is not null && UserPos is { } up0 && !UserOnGround && (up0 - f.Pos).Length < 80 * nm && Math.Abs(UserAltFt - f.AltFt) < 6000 && _pwCum.Length > 1;
-        double bestScore = double.MaxValue, bestMin = double.NaN, bestUser = double.MaxValue, bestUserT = double.NaN, bestUserNeed = 0; AirCore.Way? best = null; var bestSc = 1.0;
+        var userOn = UserArr is not null && UserPos is { } up0 && !UserOnGround && (up0 - f.Pos).Length < 80 * nm && Math.Abs(UserAltFt - f.AltFt) < 12000 && _pwCum.Length > 1;
+        double bestScore = double.MaxValue, bestMin = double.NaN, bestUser = double.MaxValue, bestUserT = double.NaN, bestUserNeed = 0; V2 bestUserP = default; double bestUserDir = 0; AirCore.Way? best = null; var bestSc = 1.0;
         foreach (var w in opts)
         {
             var cum = new double[w.Pts.Count];
             for (var i = 1; i < w.Pts.Count; i++) cum[i] = cum[i - 1] + (w.Pts[i] - w.Pts[i - 1]).Length;
             foreach (var sc in new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 })
             {
-                double score = Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40, minSep = double.MaxValue, minUser = double.MaxValue, minUserT = double.NaN, minUserNeed = 0;
+                double score = Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40, minSep = double.MaxValue, minUser = double.MaxValue, minUserT = double.NaN, minUserNeed = 0; V2 minUserP = default; double minUserDir = 0;
                 var sAlong = 0.0; var k = 1; var tEnd = Math.Min(1200, w.Seconds / sc);
                 for (var t = 15.0; t <= tEnd; t += 15)
                 {
@@ -345,12 +345,12 @@ public sealed partial class TrafficWorld
                         var q = PointOnUserWay(UserS(t, uScale));
                         var d = (p - q).Length / nm;
                         if (d < minSep) minSep = d;
-                        if (d < minUser) { minUser = d; minUserT = t; minUserNeed = floor; }
+                        if (d < minUser) { minUser = d; minUserT = t; minUserNeed = floor; minUserP = p; minUserDir = (w.Pts[k] - w.Pts[k - 1]).Bearing; }
                         var need = floor + 4;
                         if (d < need) score += (need - d) * 40;
                     }
                 }
-                if (score < bestScore) { bestScore = score; best = w; bestSc = sc; bestMin = minSep; bestUser = minUser; bestUserT = minUserT; bestUserNeed = minUserNeed; }
+                if (score < bestScore) { bestScore = score; best = w; bestSc = sc; bestMin = minSep; bestUser = minUser; bestUserT = minUserT; bestUserNeed = minUserNeed; bestUserP = minUserP; bestUserDir = minUserDir; }
             }
         }
         if (best is null) return;
@@ -367,9 +367,11 @@ public sealed partial class TrafficWorld
         // "closest 0.4 nm" crossing the pilot for a minute, then 0.7 nm / 975 ft): 1,000 ft from the pilot instead, planned
         // before they meet — below them when it's below, above when above — and only where real traffic flew that height
         // (inside the band at this spot); the separation watch's later steps stay as the last net.
-        if (userOn && bestUser < bestUserNeed + 1 && bestUserT <= 300 && Time >= f.UserSepUntil)
+        if (userOn && bestUser < bestUserNeed + 1 && bestUserT <= 480 && Time >= f.UserSepUntil)
         {
-            var lk = RealBands.Look(band, f.Pos, f.Heading, tail);
+            // The real heights where they'd meet (where it is now, when it's not yet inside the band).
+            var lk = RealBands.Look(band, bestUserP, bestUserDir, tail);
+            if (!lk.Inside) lk = RealBands.Look(band, f.Pos, f.Heading, tail);
             string? what = null;
             if (f.AltFt <= UserAltFt)
             {
