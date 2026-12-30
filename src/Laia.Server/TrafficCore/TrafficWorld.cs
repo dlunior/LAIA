@@ -4754,10 +4754,10 @@ public sealed partial class TrafficWorld
             }
             if (blocker is not null) break;
         }
-        // The pilot just off another runway (30 Dec flight tests, KMSP: DAL2558 off 12L into the pilot's climb-out, 2.1 nm and
+        // The pilot rolling on or just off another runway (30 Dec flight tests, KMSP: DAL2558 off 12L into the pilot's climb-out, 2.1 nm and
         // 19 ft ten seconds after lift-off; KLAX CMP408 0.8 nm): its first 3½ minutes checked against the pilot flying on at
         // their speed and track, climbing at 2,000 ft/min — no release into them.
-        if (blocker is null && UserPos is { } up && !UserOnGround && UserAltFt < rwy.ElevationFt + 8000 && (up - f.Pos).Length < 12 * Geo2.MPerNm)
+        if (blocker is null && UserPos is { } up && (!UserOnGround || UserGs > 60) && UserAltFt < rwy.ElevationFt + 8000 && (up - f.Pos).Length < 12 * Geo2.MPerNm)
         {
             var uv = V2.FromBearing(UserTrack) * (Math.Max(120, UserGs) * Geo2.MpsPerKt);
             for (var t = 0.0; t <= 210 && blocker is null; t += 10)
@@ -4766,7 +4766,7 @@ public sealed partial class TrafficWorld
                 if (air <= 0) continue;
                 var dist = 1500 + air * 170 * Geo2.MpsPerKt;
                 var dAlt = rwy.ElevationFt + air * 2500 / 60;
-                var uAlt = Math.Min(UserAltFt + 2000 * t / 60, UserAltFt + 10000);
+                var uAlt = Math.Min(UserAltFt + 2000 * Math.Max(0, t - (UserOnGround ? 25 : 0)) / 60, UserAltFt + 10000);   // rolling: airborne in about 25 s
                 if ((At(dist) - (up + uv * t)).Length < 3.5 * Geo2.MPerNm && Math.Abs(dAlt - uAlt) < 1000) blocker = $"{UserCallsign} (you)";
             }
         }
