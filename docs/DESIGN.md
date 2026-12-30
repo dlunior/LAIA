@@ -1001,3 +1001,12 @@ Also, whether or not it's on:
 - Notices: no runway-order speeds before the landing sequence; a speed for traffic ahead (within 40 nm) stays until it's over, then "Resume normal speed".
 - Real routes for all traffic: the real pair route, then real streams into and out of the airports, then the FAA preferred route, then the great circle. Collector keeps 60 days of pair paths. LAX arrivals no longer learned on the departure parallels (stored days re-read).
 Not yet: the final controller's landing order where real arrivals leave the STAR (only the swap rule); real go-around paths; holds only where real traffic held; taxi spins; "resume normal speed" inside the landing sequence; bands for airports without a recorded flight.
+
+**0.1.403 — no old rules where there are real tracks (user, 30 Dec: "completely remove the old rules as an option for any field that has ADSB data").** With the new air core on (still a switch on the admin page):
+- An arrival is never flown on LAIA's old rules to a runway with 30 or more real arrivals. The search first (five aircraft a spot now counted across the neighbouring 30° directions, two at least going that very way); when it finds nothing, a real flight's own way (up to 120 typical real flights kept per runway and kind); when none can be joined, the aircraft isn't brought in yet and is tried again.
+- Departures the same: a real departure's own way out nearest the destination when the search finds none.
+- Real go-arounds learned per runway (up to 20) and flown, clear of everyone for 4 minutes; heights only from where they had climbed away. Break-offs become a longer real way in, a real flight's longer way, or a real go-around inside 10 nm.
+- Still LAIA's: runways with under 30 real tracks; go-arounds where none has been seen; turning off for the pilot's separation; taxi and runway safety. Counted in the "New air core — …" line ("not on it so far: …").
+- Kept under a descending pilot at the pilot's own descent rate plus the shortfall (it trailed by about 400 ft).
+- The Learning PC builds bands for every airport it has real tracks for (BandsLoop), not only those with a recorded flight.
+- The old arrival and departure code is still there for the switch's Off and the cases above; it goes once live flights have proven the new core.

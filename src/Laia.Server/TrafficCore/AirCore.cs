@@ -218,10 +218,14 @@ public static class AirCore
     public static List<Way> FlownOptions(RealBands.Band b, RunwayEnd rwy, V2 start, double startDir)
     {
         var nm = Geo2.MPerNm; var byLen = new SortedDictionary<int, Way>();
-        foreach (var raw in b.Flown.Concat(b.GoArounds))
+        foreach (var (raw, around) in b.Flown.Select(x => (x, false)).Concat(b.GoArounds.Select(x => (x, true))))
         {
             var t = RealBands.Unpack(raw);
-            for (var i = 1; i < t.Count - 6; i++)
+            // A go-around's track starts at its lowest: only from where it had climbed away (30 Dec, KATL EDV5039: joined at 1,000 ft
+            // above the field, 35 nm to fly).
+            var i0 = around ? t.FindIndex(q => q.alt > rwy.ElevationFt + 2500) : 1;
+            if (i0 < 1) continue;
+            for (var i = i0; i < t.Count - 6; i++)
             {
                 var d = (t[i].p - start).Length / nm;
                 if (d > 12) continue;

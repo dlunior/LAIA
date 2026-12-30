@@ -109,14 +109,14 @@ public sealed partial class TrafficWorld
         // A real flight's longer way in from about here, the one nearest the time to lose that's clear of everyone.
         {
             var needS = Math.Max(60, EarliestSlot(rwy.Runway, Time + f.EtaSec, f) - (Time + f.EtaSec));
-            foreach (var w in AirCore.FlownOptions(band, rwy, f.Pos, f.Heading).Where(w => !double.IsNaN(f.EtaSec) && w.Seconds - f.EtaSec > needS * 0.6 && w.Seconds - f.EtaSec < needS + 600)
+            foreach (var w in AirCore.FlownOptions(band, rwy, f.Pos, f.Heading).Where(w => !double.IsNaN(f.EtaSec) && w.Seconds - f.EtaSec > needS * 0.6 && w.Seconds - f.EtaSec < needS * 2 + 90)
                          .OrderBy(w => Math.Abs(w.Seconds - f.EtaSec - needS)).Take(8))
             {
                 if (PlannedMeet(f, w.Pts) is not null) continue;
                 var more = w.Seconds - f.EtaSec;
                 SetAirCoreWay(f, rwy, band, w.Pts, w.Alt, w.Gs, w.How, w.MinAircraft);
                 f.S = 0; f.Frozen = false; f.Rejoin = true; f.AirCoreHow = w.How; f.AirCorePlannedAt = Time; f.LastVector = Time; f.LastTrombone = Time; f.BreakOffs++; _breakoffs++;
-                if (f.Phase == "final") f.SetPhase("approach", Time);
+                if (f.Phase is "final" or "approach") f.SetPhase(w.LengthNm > 12 ? "arriving" : "approach", Time);
                 RefreshEta(f);
                 Log($"{f.Callsign}: {w.How} — {more:+0} s ({why}; {needS:0} s wanted), {w.LengthNm:0} nm to land");
                 return true;

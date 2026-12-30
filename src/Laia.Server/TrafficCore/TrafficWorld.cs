@@ -14382,7 +14382,7 @@ public sealed partial class TrafficWorld
             f.AltFt += f.Vs / 60 * dt;
 
             // Stabilized approach (AIM 5-4): by 1,000 ft above the runway, gear down, at approach speed and on the glidepath.
-            if (!f.StableChecked && agl < 1000 && f.Phase is "final" or "approach")
+            if (!f.StableChecked && agl < 1000 && dth < 8 && f.Phase is "final" or "approach")
             {
                 f.StableChecked = true;
                 var off = f.AltFt - Profile(rwy, dth);
