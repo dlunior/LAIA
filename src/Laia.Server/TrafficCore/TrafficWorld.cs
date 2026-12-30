@@ -12750,7 +12750,8 @@ public sealed partial class TrafficWorld
     private readonly Dictionary<(int, int), bool> _joinSeen = new();
 
     /// <summary>The runway the user took off from: past its threshold, near its line and going its way (null if none fits).</summary>
-    internal RunwayEnd? UserDepartedFrom(V2 u) => Apt.Ends
+    internal RunwayEnd? UserDepartedFrom(V2 u) => _userDepOn && _userDepRwy is { } known && known.Along(u) > 0 && u.Length < 12 * Geo2.MPerNm ? known   // the one he really took off from
+        : Apt.Ends
         .Where(r => r.Along(u) > 0 && Math.Abs(Geo2.Diff(r.Heading, UserTrack)) < 45 && Math.Abs(r.Offset(u)) < 2 * Geo2.MPerNm)
         .OrderBy(r => Math.Abs(r.Offset(u))).FirstOrDefault();
 
@@ -13929,7 +13930,8 @@ public sealed partial class TrafficWorld
                         && o.Pos.Length < 4 * Geo2.MPerNm && up0.Length < 4 * Geo2.MPerNm && DepArrTogether(dr1, ul) && TurnsAwayFrom(o, ul)) return true;
                     if (o.Kind == "arrival" && o.Rwy is { } ar1 && userDep is { } ud && ud.Runway != ar1.Runway && Math.Abs(Geo2.Diff(ud.Heading, ar1.Heading)) < 10
                         && o.Pos.Length < 4 * Geo2.MPerNm && up0.Length < 4 * Geo2.MPerNm && DepArrTogether(ud, ar1)
-                        && Math.Abs(ar1.Offset(up0 + V2.FromBearing(UserTrack, 2 * Geo2.MPerNm))) >= Math.Abs(ar1.Offset(up0)) - 50) return true;
+                        // (Flying the runway heading, within 4°, counts as not turning toward it: KLAX, off 24L beside a landing on 24R.)
+                        && (Math.Abs(Geo2.Diff(UserTrack, ud.Heading)) <= 4 || Math.Abs(ar1.Offset(up0 + V2.FromBearing(UserTrack, 2 * Geo2.MPerNm))) >= Math.Abs(ar1.Offset(up0)) - 50)) return true;
                 }
                 // Crossing runways (user, 24 Dec, KLGA: RPA4433 lifted off 13 with the user at 646 ft, 2.3 nm out on 22 —
                 // "SEPARATION (you)"; real LGA does exactly this, half of its 13 departures lifting off with the 22 arrival

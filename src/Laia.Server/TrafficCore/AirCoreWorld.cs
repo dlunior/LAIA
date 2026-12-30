@@ -400,7 +400,9 @@ public sealed partial class TrafficWorld
         // judged by when it gets to the runway, and one that gets there too soon behind the one ahead costs by the second.
         var lead = f.Seq > 1 ? (UserArr is { } ua && ua.Rwy?.Runway == rwy.Runway && ua.Seq == f.Seq - 1 ? ua
             : Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.Seq == f.Seq - 1)) : null;
-        var landNoSooner = lead is not null && !double.IsNaN(lead.EtaSec) && lead.EtaSec > 0 ? lead.EtaSec + ThresholdGapNeeded(lead, f, forDepartures: false) + 10 : double.NaN;
+        // Only near the field (user, 29 Dec: an en route or feeder controller doesn't care about landing order, the final controller does;
+        // KLAX SWA1399 was slowed to 70% right ahead of the pilot 80 nm out for it): the last 40 flying miles.
+        var landNoSooner = lead is not null && median.LengthNm < 40 && !double.IsNaN(lead.EtaSec) && lead.EtaSec > 0 ? lead.EtaSec + ThresholdGapNeeded(lead, f, forDepartures: false) + 10 : double.NaN;
         double bestScore = double.MaxValue, bestMin = double.NaN, bestUser = double.MaxValue, bestUserT = double.NaN, bestUserNeed = 0; V2 bestUserP = default; double bestUserDir = 0; AirCore.Way? best = null; var bestSc = 1.0;
         foreach (var w in opts)
         {
