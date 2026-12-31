@@ -10778,7 +10778,10 @@ public sealed partial class TrafficWorld
             var frozen = d < FrozenNm || du < FrozenNm;
             // Far out, one that has drifted level with him gives way (no room for it in front).
             var other = behind ? eO < meEta - (Time - o.BehindUserAt < 900 ? 300 : 180) :   // behind stays behind: slowed for him, or held up by others, its own time says little (it went behind, ahead and behind again)
-                 eO > meEta + (InFront() ? 300 : d > 80 && du > 60 && sameRwy ? -30 : SwapBy);
+                 eO > meEta + (InFront() ? 300 : d > 80 && du > 60 && sameRwy ? -30
+                     // Coming together inside 60 miles with less than a minute and a half between them, from different sides: no room for it in front
+                     // of him (KSJC ASA839, 31 Dec: a longer way round for others, then 0.8 min ahead of him at the merge, 1.9 nm on the final).
+                     : UseAirCore && o.AirCore && sameRwy && !oFinal && du < 60 && d > 22 && !sameWay ? -90 : SwapBy);
             // One kept behind has been slowed for him: only on its own, undelayed, time does it ever go ahead again.
             if (!other || frozen) o.UserSwapSince = double.NaN;
             else if (double.IsNaN(o.UserSwapSince)) o.UserSwapSince = Time;
