@@ -244,3 +244,29 @@ public sealed partial class TrafficWorld
         UserTrack = Geo2.Norm(n.Bearing + UserTurnRate * 2);   // the leg's middle is 2 s ago
     }
 }
+
+public sealed partial class TrafficWorld
+{
+    /// <summary>The pilot's radar tag for the live map (31 Dec): his track over the ground, where he'll be in 1, 2 and 3 minutes if nothing
+    /// changes (the turn he's in goes on for up to half a minute), the way LAIA expects him to fly, how it knows, and the one he
+    /// follows: miles behind it and how fast that's closing.</summary>
+    public (double track, List<V2> trend, List<V2> way, string how, double miles, double etaSec, string? follow, double followNm, double closingKt)? UserTag()
+    {
+        if (UserPos is not { } u || UserOnGround || UserGs < 60) return null;
+        var trend = new List<V2>(); var p = u; var h = UserTrack;
+        for (var t = 1; t <= 180; t++)
+        {
+            if (t <= 30) h += Math.Abs(UserTurnRate) > 0.5 ? UserTurnRate : 0;
+            p += V2.FromBearing(h, UserGs * Kt);
+            if (t % 60 == 0) trend.Add(p);
+        }
+        if (UserArr is not { Rwy: { } r } me) return (UserTrack, trend, new(), "", double.NaN, double.NaN, null, double.NaN, double.NaN);
+        var lead = me.LeaderCs is { Length: > 0 } cs ? Flights.FirstOrDefault(o => o.Callsign == cs && !o.Done && !o.OnGround && o.Path is not null) : null;
+        var nm = me.ThrS / Geo2.MPerNm;
+        // Both on the final: the miles between them along it; otherwise as they are apart.
+        var gap = lead is null ? double.NaN : LinedUp(lead) && UserNmHow == "on the final" ? nm - (lead.ThrS - lead.S) / Geo2.MPerNm : (lead.Pos - u).Length / Geo2.MPerNm;
+        var closing = double.NaN;
+        if (lead is not null) { var v = lead.Pos - u; var d = V2.FromBearing(v.Bearing); closing = UserGs * V2.Dot(V2.FromBearing(UserTrack), d) - lead.Gs * V2.Dot(V2.FromBearing(lead.Heading), d); }
+        return (UserTrack, trend, _userWayPts.ToList(), UserNmHow, nm, me.EtaSec, lead?.Callsign, gap, closing);
+    }
+}

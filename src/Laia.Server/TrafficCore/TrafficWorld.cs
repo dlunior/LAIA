@@ -13858,6 +13858,16 @@ public sealed partial class TrafficWorld
     /// the live watch and the flight tests both use it (29 Dec: the flight tests had their own, shorter list and counted
     /// parallel-runway pairs at 140–700 ft above the field as losses).
     /// </summary>
+    /// <summary>Each on the centreline of its own parallel runway, one of them over it already (SKW5430 touching down on 16R with the pilot on the 16L
+    /// final, KDEN 30 Dec): not a loss.</summary>
+    internal bool OwnParallels(Flight o, V2 u)
+    {
+        if (o.Kind != "arrival" || o.Rwy is not { } a || UserArr?.Rwy is not { } b || a.Runway == b.Runway || Math.Abs(Geo2.Diff(a.Heading, b.Heading)) > 10) return false;
+        var close = 0.15 * Geo2.MPerNm;
+        return Math.Abs(a.Offset(o.Pos)) < close && Math.Abs(b.Offset(u)) < close && a.Along(o.Pos) > -5 * Geo2.MPerNm && b.Along(u) > -10 * Geo2.MPerNm
+            && Math.Abs(Geo2.Diff(o.Heading, a.Heading)) < 15 && Math.Abs(Geo2.Diff(UserTrack, b.Heading)) < 15 && ParallelFinalsAllowed(b, a);
+    }
+
     /// <summary>Departing side by side with the pilot off parallel runways 2,500 ft or more apart, diverging (the KK1 rule
     /// in <see cref="LegalBesideUser"/>), judged for a departure about to take off.</summary>
     private bool LegalDepartingBeside(Flight d, V2 up) =>

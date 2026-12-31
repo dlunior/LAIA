@@ -5,7 +5,7 @@ namespace Laia.Server.TrafficCore;
 /// through a 360 there on 1 December). Real flights that went round — a circle, a hold, a go-around — aren't ways in, and no way
 /// given to an aircraft may turn it through a full circle, at any distance, counting what it has just flown.
 /// </summary>
-internal static class LoopGuard
+public static class LoopGuard
 {
     /// <summary>The most turning one way along a line (degrees; left and right cancel), its points thinned to 0.8 nm.</summary>
     public static double Turning(IEnumerable<V2> pts, double startDir = double.NaN)

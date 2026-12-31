@@ -298,7 +298,7 @@ public sealed class FlightChecks
                 // arrival level at 3,800 ft (28 Dec flight tests, KBOS: ten "losses" at 940–1,000 ft) is separated. Checked at
                 // under 900 ft — stricter than that tolerance, so only a real squeeze fails.
                 const double vertMin = 900;
-                var parallel = (userLined is { } ul && _w.LinedUp(f) && f.Rwy is { } fr && fr.Runway != ul.Runway) || _w.LegalBesideUser(f, u);
+                var parallel = (userLined is { } ul && _w.LinedUp(f) && f.Rwy is { } fr && fr.Runway != ul.Runway) || _w.LegalBesideUser(f, u) || _w.OwnParallels(f, u);
                 // Already that close in the first two minutes, as the recording had it at the start: where LAIA placed it
                 // live then, not a decision of the version being tested — noted, not failed.
                 var inherited = _w.Time < 120 && _atStart.Contains(f.Callsign);

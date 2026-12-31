@@ -2059,6 +2059,14 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 user = live ? new { lat = sim!.Lat, lon = sim.Lon, hdg = Math.Round(sim.HeadingTrue), alt = Math.Round(sim.AltitudeFt), gs = Math.Round(sim.GroundSpeed), ground = sim.OnGround, callsign = sim.AtcId } : null,
                 userLands = Worlds().Where(x => (x == _world || x == _ahead) && x.UserArr is { } ua && ua.EtaSec > 0 && ua.Rwy is not null)
                     .Select(x => new { eta = Math.Round(x.UserArr!.EtaSec), runway = x.UserArr.Rwy!.Ident }).FirstOrDefault(),
+                // The pilot as LAIA sees him (user, 31 Dec): track, trend line, expected way in, who he follows.
+                userTag = Worlds().Where(x => x == _ahead || x == _world).OrderByDescending(x => x.UserArr is not null).Select(x => x.UserTag() is not { } g ? null : (object)new
+                {
+                    track = Math.Round(g.track), trend = g.trend.Select(q => LL(x, q)).ToList(), way = g.way.Select(q => LL(x, q)).ToList(), g.how,
+                    miles = double.IsNaN(g.miles) ? (double?)null : Math.Round(g.miles, 1), eta = double.IsNaN(g.etaSec) ? (double?)null : Math.Round(g.etaSec),
+                    g.follow, followNm = double.IsNaN(g.followNm) ? (double?)null : Math.Round(g.followNm, 1), closing = double.IsNaN(g.closingKt) ? (double?)null : Math.Round(g.closingKt),
+                    runway = x.UserArr?.Rwy?.Ident,
+                }).FirstOrDefault(g => g is not null),
                 userTaxi = w?.UserTaxi is { } ut ? new { pts = ut.pts, text = ut.text } : null,
                 drawRadiusNm = DrawRadiusNm,
                 level = LevelName,

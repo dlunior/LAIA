@@ -4781,6 +4781,17 @@ Console.WriteLine("== Real bands (29 Dec, the hard rule): where real arrivals fl
     try { Directory.Delete(dir, true); } catch { }
 }
 
+Console.WriteLine("== No full circles (31 Dec): real flights that went round aren't ways in, small circles cut out");
+{
+    var nm = Geo2.MPerNm; var line = Enumerable.Range(0, 40).Select(i => new V2(0, (-60 + i) * nm)).ToList();
+    var round = line.Take(20).Concat(Enumerable.Range(1, 11).Select(k => new V2(3 * nm, -41 * nm) + V2.FromBearing(270 + k * 30, 3 * nm))).Concat(line.Skip(19)).ToList();
+    Check(LoopGuard.Turning(line) < 5 && LoopGuard.Turning(round) >= LoopGuard.Circle, $"a 360 is seen ({LoopGuard.Turning(round):0} degrees of turning)");
+    var down = Enumerable.Range(0, 20).Select(i => new V2(5 * nm, i * nm)).Concat(Enumerable.Range(0, 20).Select(i => new V2(0, (19 - i) * nm))).ToList();
+    Check(LoopGuard.Turning(down) is > 150 and < 200, $"a downwind and base isn't one ({LoopGuard.Turning(down):0} degrees)");
+    var kept = LoopGuard.WithoutLoops(round, new V2(0, 0));
+    Check(LoopGuard.Turning(kept.Select(i => round[i])) < 90, $"the circle is left out of a way ({LoopGuard.Turning(kept.Select(i => round[i])):0} degrees after)");
+}
+
 Console.WriteLine("== Route library (31 Dec): real flights' own ways, changed only where they split");
 {
     var apt = new AirportModel(TestAirport.Build(false)); var e27 = apt.Ends.First(e => e.Ident == "27"); var nm = Geo2.MPerNm;

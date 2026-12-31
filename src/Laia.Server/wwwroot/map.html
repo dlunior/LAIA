@@ -109,7 +109,7 @@
       <label class="admin"><input type="checkbox" id="tAllPaths">All routes</label>
       <label><input type="checkbox" id="tFollow">Follow me</label>
       <label><input type="checkbox" id="tSky" checked>Whole sky</label>
-      <label title="Slot markers (a small circle where the aircraft would be if exactly on its landing time), J-rings (the spacing it needs, where it will turn onto the final) and ATPA cones (the spacing needed behind the one ahead on the final: blue holds, amber short soon, red act now)"><input type="checkbox" id="tTools" checked>Controller tools</label>
+      <label title="Slot markers (a small circle where the aircraft would be if exactly on its landing time), J-rings (the spacing it needs, where it will turn onto the final) and your own radar tag (where you'll be in 1, 2 and 3 minutes, the way in LAIA expects, who you follow), and ATPA cones (the spacing needed behind the one ahead on the final: blue holds, amber short soon, red act now)"><input type="checkbox" id="tTools" checked>Controller tools</label>
       <label title="Where real aircraft (ADS-B) fly in and out here — handy where you'll be vectored and don't know the airspace (user, 27 Dec)"><input type="checkbox" id="tReal">Real tracks</label>
       <label title="Satellite fields' real tracks: arrivals amber, departures pink"><input type="checkbox" id="tRealSat" checked>…satellites too</label>
       <label class="admin" title="The planned direction of each one-way stretch of taxiway: violet arrivals, teal departures, white both; solid from real taxi tracks, dashed worked out from the layout"><input type="checkbox" id="tFlow">Taxi flow</label>
@@ -729,6 +729,20 @@ function drawTools(list) {
   }
 }
 
+// Your own radar tag (user, 31 Dec): where LAIA sees you going in 1, 2 and 3 minutes, the way in it expects, who you follow.
+function drawUserTag(u, t) {
+  if (!u || u.ground || !t || !$("tTools").checked) return;
+  const g = COLORS.user, at = [u.lat, u.lon];
+  if (t.way.length > 1) L.polyline(t.way, { color: g, weight: 2, opacity: .35, dashArray: "6 6", interactive: false }).addTo(layers.tools);
+  L.polyline([at, ...t.trend], { color: g, weight: 2, opacity: .9, interactive: false }).addTo(layers.tools);
+  t.trend.forEach((p, i) => L.circleMarker(p, { radius: 3, color: g, weight: 1.5, fill: true, fillOpacity: .9 }).bindTooltip(`You in ${i + 1} min`, { className: "ac-label" }).addTo(layers.tools));
+  const l = [];
+  if (t.follow) l.push(`Following ${escH(t.follow)}: ${t.followNm} nm${t.closing == null ? "" : t.closing > 5 ? `, closing ${t.closing} kt` : t.closing < -5 ? `, opening ${-t.closing} kt` : ", steady"}`);
+  if (t.miles != null) l.push(`${t.miles} nm to ${escH(t.runway || "land")}, ${Math.max(0, Math.round((t.eta || 0) / 60))} min`);
+  if (t.how) l.push(`LAIA sees you: ${escH(t.how)}`);
+  if (l.length) L.marker(at, { interactive: false, icon: L.divIcon({ className: "", iconSize: [0, 0], html: `<div style="position:absolute;left:18px;top:14px;white-space:nowrap;font:11px/1.35 system-ui;color:${g};background:rgba(10,14,26,.72);padding:3px 6px;border-radius:4px">${l.join("<br>")}</div>` }) }).addTo(layers.tools);
+}
+
 // The timeline (user, 31 Dec): one per runway, the next 30 minutes, everyone at their landing time, you in gold.
 function timelineHtml(r, list, you) {
   const H = 200, MAX = 1800, y = e => H - Math.min(e, MAX) / MAX * (H - 14) - 4;
@@ -908,6 +922,7 @@ function render() {
   updateRing(data);
   updateAircraft(data.flights);
   drawTools(data.flights);
+  drawUserTag(data.user, data.userTag);
   updateUser(data.user);
   updatePilots(data.pilots);
   const motd = data.motd || "";
