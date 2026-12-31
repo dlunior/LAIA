@@ -316,7 +316,7 @@ public sealed partial class TrafficWorld
     /// <summary>The ground speeds an air-core arrival really flies along its way, by nm to the threshold (30 Dec, KLAX FFT3308: its
     /// landing time was worked out at LAIA's old speeds, it flew the real ones and landed 135 s sooner than planned): the
     /// real median × its scale, no slower than the band. Null when it isn't on the air core.</summary>
-    private Func<double, double>? AirCoreEtaSpeeds(Flight f)
+    private Func<double, (double gs, double lo)>? AirCoreEtaSpeeds(Flight f)
     {
         if (!f.AirCore || f.Kind != "arrival" || f.AirCoreWay is not { } w || f.Rwy is not { } r || Bands?.For(r.Ident, true) is not { } band || w.Pts.Count < 2) return null;
         if (f.AirCoreLoFor != w)
@@ -330,7 +330,7 @@ public sealed partial class TrafficWorld
         return d =>
         {
             while (k < togo.Length - 1 && togo[k] > d) k++;   // asked from far to near
-            return double.IsNaN(w.Gs[k]) ? double.NaN : Math.Max(lo[k], w.Gs[k] * f.AirCoreScale);
+            return double.IsNaN(w.Gs[k]) ? (double.NaN, 0) : (Math.Max(lo[k], w.Gs[k] * f.AirCoreScale), lo[k]);
         };
     }
 
@@ -586,6 +586,9 @@ public sealed partial class TrafficWorld
                     new[] { cw.Gs[from] }.Concat(cw.Gs.Skip(from)).ToList(), rem, cw.MinAircraft, cw.How);
         }
         if ((f.Pos - rwy.Threshold).Length < 60 * nm) opts = opts.Where(o => WayProblem(f, rwy, o.Pts) is null).ToList();
+        // One already on a real way isn't sent straight across to another (30 Dec, KDEN replays: SWA3511 and SWA2354, on a real flight's
+        // own way in, were taken off it for a straight line to the final, up to 10 nm from where anyone flies).
+        if (current is not null) opts = opts.Where(o => !o.How.StartsWith("to the real band")).ToList();
         if (current is not null) opts = new[] { current }.Concat(opts).ToList();
         if (opts.Count == 0) return;   // it keeps the way it has
         var others = Flights.Where(o => o != f && !o.Done && !o.OnGround && o.Path is not null && (o.Pos - f.Pos).Length < 80 * nm && Math.Abs(o.AltFt - f.AltFt) < 6000).ToList();
@@ -604,20 +607,31 @@ public sealed partial class TrafficWorld
         var landNoSooner = lead is not null && (far || median.LengthNm < 40) && !double.IsNaN(lead.EtaSec) && lead.EtaSec > 0 ? lead.EtaSec + ThresholdGapNeeded(lead, f, forDepartures: false) + (far ? 20 : 10) : double.NaN;
         var landNoLater = far && UserArr is { } ub && ub != lead && ub.Rwy?.Runway == rwy.Runway && ub.EtaSec > f.EtaSec ? ub.EtaSec - ThresholdGapNeeded(f, ub, forDepartures: false) - 10 : double.NaN;
         double bestScore = double.MaxValue, bestMin = double.NaN, bestUser = double.MaxValue, bestUserT = double.NaN, bestUserNeed = 0; V2 bestUserP = default; double bestUserDir = 0; AirCore.Way? best = null; var bestSc = 1.0;
+        // What's wrong with carrying on as planned (first in the loop): another plan has to be clearly better than that, as a controller
+        // leaves an instruction alone once it's given (30 Dec: replanned from scratch each minute, the new core missed its landing
+        // times by 32 s ten minutes out against 6 for the old — no spacing by time can work on that).
+        var asPlanned = double.NaN;
+        // Its landing time as it's really flown (procedure limits, slowing down) against the plain medians used here.
+        var bias = 0.0;
         foreach (var w in opts)
         {
             var cum = new double[w.Pts.Count];
             for (var i = 1; i < w.Pts.Count; i++) cum[i] = cum[i - 1] + (w.Pts[i] - w.Pts[i - 1]).Length;
             // The slowest it may fly at each point (the band's), so a speed it can't fly isn't counted as time lost.
             var lo = AirCoreSlowest(band, w.Pts, tail);
-            foreach (var sc in new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 })
+            var scales = new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 };
+            foreach (var sc in ReferenceEquals(w, current) ? scales.OrderBy(x => Math.Abs(x - f.AirCoreScale) < 0.001 ? 0 : 1).ToArray() : scales)
             {
+                var same = ReferenceEquals(w, current) && Math.Abs(sc - f.AirCoreScale) < 0.001;
                 if (sc < 1 && Time < f.UserBoostUntil) continue;   // the pilot is catching it: not slowed
                 double score = (ReferenceEquals(w, current) ? -25 : 0) + Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40
                     + (current is null ? 0 : Math.Abs(sc - f.AirCoreScale) * 60),   // steady: speeds went 70% → 105% → 80% minute by minute (KDEN)
                     minSep = double.MaxValue, minUser = double.MaxValue, minUserT = double.NaN, minUserNeed = 0; V2 minUserP = default; double minUserDir = 0;
                 double lands = 0;
                 for (var i = 1; i < w.Pts.Count; i++) lands += (cum[i] - cum[i - 1]) / nm / Math.Max(Math.Max(100, lo[i]), (double.IsNaN(w.Gs[i]) ? 200 : w.Gs[i]) * sc) * 3600;
+                if (same && f.EtaSec > 0) bias = Math.Clamp(f.EtaSec - lands, -120, 120);
+                lands += bias;
+                var plain = score;
                 if (!double.IsNaN(landNoLater)) score += Math.Min(400, Math.Max(0, lands - landNoLater)) * 1.5;
                 if (!double.IsNaN(landNoSooner)) score += Math.Min(400, Math.Max(0, landNoSooner - lands)) * 1.5;
                 var sAlong = 0.0; var k = 1; var tEnd = Math.Min(1200, lands);
@@ -660,6 +674,8 @@ public sealed partial class TrafficWorld
                         if (d < need) score += (need - d) * 40;
                     }
                 }
+                if (same) asPlanned = score - plain;
+                else if (!double.IsNaN(asPlanned)) score += 15 + 0.25 * asPlanned;
                 if (score < bestScore) { bestScore = score; best = w; bestSc = sc; bestMin = minSep; bestUser = minUser; bestUserT = minUserT; bestUserNeed = minUserNeed; bestUserP = minUserP; bestUserDir = minUserDir; }
             }
         }
@@ -726,7 +742,6 @@ public sealed partial class TrafficWorld
         && f.EtaSec - a.EtaSec < ThresholdGapNeeded(a, f, forDepartures: false) + 20;
 
     private readonly Dictionary<Flight, double> _gateAt = new();
-    private readonly Dictionary<(int rwy, int nm), (double t, string cs)> _gateLast = new();
     private readonly Dictionary<int, List<double>> _gateGaps = new();
     /// <summary>The gap between arrivals for the same runway as they pass 200, 100 and 40 nm from the field (agreed 30 Dec), logged for the
     /// flight tests and the reviews, on either core.</summary>
@@ -735,19 +750,21 @@ public sealed partial class TrafficWorld
         void One(Flight f, string who)
         {
             if (f.Rwy is not { } r) return;
-            var d = (f.Pos - r.Threshold).Length / Geo2.MPerNm;
+            // By miles to fly and landing times (the straight 40 nm first used said "8 s apart" for one coming straight in and one still
+            // to go round the downwind).
+            if (f == UserArr || f.Path is null) return;
+            var d = (f.ThrS - f.S) / Geo2.MPerNm;
             if (_gateAt.TryGetValue(f, out var was))
                 foreach (var g in new[] { 200, 100, 40 })
                     if (was > g && d <= g)
                     {
-                        if (_gateLast.TryGetValue((r.Runway, g), out var last))
+                        if (AheadByTime(f, r) is { } last)
                         {
-                            var gap = Time - last.t;
+                            var gap = f.EtaSec - last.EtaSec;
                             if (!_gateGaps.TryGetValue(g, out var l)) _gateGaps[g] = l = new();
                             l.Add(gap);
-                            Log($"{who}: passes {g} nm for {r.Ident}, {gap:0} s behind {last.cs}{(gap < 95 ? " — closer than the runway takes" : "")}");
+                            Log($"{who}: passes {g} nm to fly for {r.Ident}, lands {gap:0} s behind {last.Callsign} as planned{(gap < ThresholdGapNeeded(last, f, forDepartures: false) - 5 ? " — closer than the runway takes" : "")}");
                         }
-                        _gateLast[(r.Runway, g)] = (Time, who);
                     }
             _gateAt[f] = d;
         }

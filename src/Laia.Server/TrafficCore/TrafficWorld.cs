@@ -9461,7 +9461,9 @@ public sealed partial class TrafficWorld
                 gs = WindAt(alt).Solve(dir, Wind.Tas(v, alt)).groundSpeed;
             }
             else gs = Wind.Tas(v, alt) - (d < 15 ? hw : hw * 0.5);
-            if (real is not null && d > 8 && real(d) is var rg && !double.IsNaN(rg)) gs = rg;
+            // As it's flown (AirCoreSpeed): the real speed there, or what the procedure and its own slowing down allow when that's less, never
+            // under the band's slowest (30 Dec: the real speed alone had them landing 17–20 s late, ten minutes out).
+            if (real is not null && d > 8 && real(d) is var (rg, rlo) && !double.IsNaN(rg)) gs = Math.Max(rlo, Math.Min(gs, rg));
             t += Math.Min(step, d) / Math.Max(60, gs) * 3600;
         }
         while (marks is not null && mk < marks.Length) { at![mk] = t; mk++; }

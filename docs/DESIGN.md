@@ -1034,3 +1034,5 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - The whole sky acts when two would come within 7 nm (5 nm / 1,000 ft stays the minimum).
 - The gap at 200, 100 and 40 nm logged for every arrival ("passes 40 nm for 16L, 36 s behind …").
 - The route search takes the way most real aircraft fly, not a shorter one a handful did.
+- A plan is left alone unless another is clearly better (it was made afresh every minute: landing times missed by 32 s ten minutes out against 6 s on the old core); an aircraft on a real way isn't sent straight across to another; its landing time counts the procedure's limits.
+- The gap log goes by miles to fly and planned landing times, not the straight distance.
