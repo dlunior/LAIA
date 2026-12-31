@@ -142,7 +142,10 @@ public static class AirCore
         // counted double (flown outside the band), the search then choosing the join with the fewest miles in all.
         if (goal is null)
         {
-            var seeds = JoinSeeds(b, rwy, start, windKt).Select(j => (j.at, j.at.Hdg, 2.0 * j.dNm)).ToList();
+            // Within 60 nm four times: back to the nearest real track, not across the corner (30 Dec, KDEN 16R from the southwest: SWA3511
+            // and FFT4766 cut 10–15 nm inside the real way in, 17–60% of their last 40 nm inside the real tracks).
+            var outside = (start - rwy.Threshold).Length < 60 * nm ? 4.0 : 2.0;
+            var seeds = JoinSeeds(b, rwy, start, windKt).Select(j => (j.at, j.at.Hdg, outside * j.dNm)).ToList();
             if (seeds.Count > 0) goal = Run(seeds); tried += expanded;
         }
         if (goal is null)
@@ -190,11 +193,12 @@ public static class AirCore
             {
                 go += (t[i + 1].p - t[i].p).Length / nm;
                 var d = (t[i].p - start).Length / nm;
-                if (d > reach || go < 6 || go > r0 * 1.5 + 40 || 2 * d + go >= bs) continue;
+                var cost = (r0 < 60 ? 4 : 2) * d + go;
+                if (d > reach || go < 6 || go > r0 * 1.5 + 40 || cost >= bs) continue;
                 var dir = (t[i + 1].p - t[i].p).Bearing;
                 if (Math.Abs(Geo2.Diff(dir, d < 2 ? startDir : (t[i].p - start).Bearing)) > 75) continue;
                 if (d >= 2 && r0 < 100 && Math.Abs(Geo2.Diff(startDir, (t[i].p - start).Bearing)) > 120) continue;   // not straight back
-                bs = 2 * d + go; best = t; bi = i;
+                bs = cost; best = t; bi = i;
             }
         }
         if (best is null) return null;

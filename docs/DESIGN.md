@@ -1025,3 +1025,4 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - Up to 16 real ways tried (was 6) when it has more than 30 s to lose behind the one ahead.
 - The speed share steady from look to look (it went 70% to 105% and back each minute).
 - Arrivals already flying when the core comes on are moved to it, two every 2 s, more than 30 flying miles out.
+- One outside the real tracks within 60 nm goes back to the nearest of them, not across the corner (KDEN 16R from the southwest).
