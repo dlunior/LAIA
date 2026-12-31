@@ -378,7 +378,12 @@ public sealed class FlightChecks
         }
     }
 
-    public void Finish() { }
+    public void Finish()
+    {
+        // A full circle by any of LAIA's aircraft fails the test (31 Dec: seven were missed in the summary).
+        foreach (var l in _r.Log.Where(x => x.Contains("UNREALISTIC") && x.Contains("a loop: turned")).ToList())
+            Fail(_c.StartT + (double.TryParse(l.AsSpan(0, Math.Min(6, l.Length)), out var t) ? t : 0), "full circle", l.Split(':')[0].Trim(), l.Trim());
+    }
 
     private static bool Warns(string t) =>
         new[] { "reduce", "slow", "Mach", "catching", "closing", "go around", "speed" }.Any(w => t.Contains(w, StringComparison.OrdinalIgnoreCase));

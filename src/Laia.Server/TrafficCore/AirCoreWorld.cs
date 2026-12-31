@@ -237,6 +237,13 @@ public sealed partial class TrafficWorld
     private void SetAirCoreWay(Flight f, RunwayEnd rwy, RealBands.Band band, List<V2> pts, List<double> alt, List<double> gs, string how, int minN)
     {
         var nm = Geo2.MPerNm;
+        // A small circle in it (two real ways joined, a real flight's hold) is left out.
+        var kept = LoopGuard.WithoutLoops(pts, rwy.Threshold);
+        if (kept.Count < pts.Count)
+        {
+            Log($"{f.Callsign}: a circle left out of its way to {rwy.Ident} ({how})");
+            pts = kept.Select(i => pts[i]).ToList(); alt = kept.Select(i => alt[i]).ToList(); gs = kept.Select(i => gs[i]).ToList();
+        }
         f.AirCoreWay = new AirCore.Way(pts.ToList(), alt.ToList(), gs.ToList(), Enumerable.Range(1, pts.Count - 1).Sum(i => (pts[i] - pts[i - 1]).Length) / nm, minN, how);   // read by the landing-time estimate
         f.VectorRejoinS = double.NegativeInfinity; f.DetourSec = 0;
         var route = pts.ToList();
@@ -386,7 +393,7 @@ public sealed partial class TrafficWorld
         var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, 16);
         if (opts.Count < 2) { f.AirCoreLeft = addSec; return addSec; }
         var nowSec = (opts.FirstOrDefault(o => !o.How.StartsWith("an earlier") && !o.How.StartsWith("the downwind")) ?? opts[0]).Seconds;
-        opts = opts.Where(o => WayProblem(f, rwy, o.Pts) is null).ToList();
+        opts = opts.Where(o => WayProblem(f, rwy, o.Pts) is null && !WouldCircle(f, o.Pts)).ToList();
         if (f.Rejoin || Time - f.LastOrbit < 300) opts = opts.Where(o => o.LengthNm > (f.ThrS - f.S) / Geo2.MPerNm - 1).ToList();
         if (opts.Count == 0) { f.AirCoreLeft = addSec; return addSec; }
         var pick = opts.OrderBy(o => Math.Abs(o.Seconds - nowSec - addSec)).First();
@@ -601,7 +608,7 @@ public sealed partial class TrafficWorld
                 current = new AirCore.Way(new[] { f.Pos }.Concat(cw.Pts.Skip(from)).ToList(), new[] { double.NaN }.Concat(cw.Alt.Skip(from)).ToList(),
                     new[] { cw.Gs[from] }.Concat(cw.Gs.Skip(from)).ToList(), rem, cw.MinAircraft, cw.How);
         }
-        if ((f.Pos - rwy.Threshold).Length < 60 * nm) opts = opts.Where(o => WayProblem(f, rwy, o.Pts) is null).ToList();
+        opts = opts.Where(o => !WouldCircle(f, o.Pts) && ((f.Pos - rwy.Threshold).Length >= 60 * nm || WayProblem(f, rwy, o.Pts) is null)).ToList();
         // One already on a real way isn't sent straight across to another (30 Dec, KDEN replays: SWA3511 and SWA2354, on a real flight's
         // own way in, were taken off it for a straight line to the final, up to 10 nm from where anyone flies).
         if (current is not null) opts = opts.Where(o => !o.How.StartsWith("to the real band")).ToList();

@@ -253,7 +253,7 @@ public static class AirCore
                 var at = RealBands.Look(b, q.p, (q.p - pts[^1]).Bearing, windKt);
                 pts.Add(q.p); alt.Add(at.Inside && !double.IsNaN(at.AltMed) ? at.AltMed : q.alt); gs.Add(at.Inside && !double.IsNaN(at.GsMed) ? at.GsMed : q.gs);
             }
-            if (pts.Count < 4 || Math.Abs(rwy.Offset(pts[^1])) > 0.8 * nm) return null;
+            if (pts.Count < 4 || Math.Abs(rwy.Offset(pts[^1])) > 0.8 * nm || LoopGuard.Turning(pts, startDir) >= LoopGuard.Circle) return null;
             // Along the last miles on the runway's own centreline.
             for (var j = pts.Count - 1; j > 1 && (pts[j] - rwy.Threshold).Length < 6 * nm && Math.Abs(rwy.Offset(pts[j])) < 0.3 * nm; j--) pts[j] = rwy.Threshold + rwy.Dir * rwy.Along(pts[j]);
             pts.Add(rwy.Threshold); alt.Add(rwy.ElevationFt + 50); gs.Add(gs[^1]);
@@ -261,7 +261,7 @@ public static class AirCore
             var share = byLen.Where(x => Math.Abs(x.len - h.len) < 1.5).Sum(x => x.t.N);
             return new Way(pts, alt, gs, len, Math.Max(1, (int)Math.Round(share)), how, 1);
         }
-        foreach (var h in hits.OrderBy(h => Math.Abs(h.len - usual) + h.d * 3).Take(5)) if (Make(h, FlownHow) is { } w) { res.Add(w); break; }
+        foreach (var h in hits.OrderBy(h => Math.Abs(h.len - usual) + h.d * 3).Take(25)) if (Make(h, FlownHow) is { } w) { res.Add(w); break; }
         if (res.Count == 0 || max <= 1) return res;
         var had = new HashSet<int> { 0 };
         foreach (var h in hits.OrderBy(h => Math.Abs(h.len - usual)).ThenBy(h => h.d))

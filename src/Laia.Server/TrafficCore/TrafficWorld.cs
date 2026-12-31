@@ -10715,7 +10715,7 @@ public sealed partial class TrafficWorld
                 continue;
             }
             // In front of him on his own way, near: it stays ahead whatever the times say (KORD–KSEA, 13 Dec).
-            bool InFront() { var v = o.Pos - me.Pos; return v.Length < 30 * Geo2.MPerNm && V2.Dot(v, ux) > 2 * Geo2.MPerNm && Math.Abs(v.X * ux.Y - v.Y * ux.X) < 3 * Geo2.MPerNm && Math.Abs(Geo2.Diff(o.Heading, me.Heading)) < 30; }
+            bool InFront() { var v = o.Pos - me.Pos; return v.Length < 30 * Geo2.MPerNm && V2.Dot(v, ux) > 2 * Geo2.MPerNm && Math.Abs(v.X * ux.Y - v.Y * ux.X) < 8 * Geo2.MPerNm && Math.Abs(Geo2.Diff(o.Heading, me.Heading)) < 60; }
             var behind = o.BehindUser;
             void Behind(string why)
             {
@@ -10778,7 +10778,7 @@ public sealed partial class TrafficWorld
             var frozen = d < FrozenNm || du < FrozenNm;
             // Far out, one that has drifted level with him gives way (no room for it in front).
             var other = behind ? eO < meEta - (Time - o.BehindUserAt < 900 ? 300 : 180) :   // behind stays behind: slowed for him, or held up by others, its own time says little (it went behind, ahead and behind again)
-                 eO > meEta + (d > 80 && du > 60 && sameRwy && !InFront() ? -30 : SwapBy);
+                 eO > meEta + (InFront() ? 300 : d > 80 && du > 60 && sameRwy ? -30 : SwapBy);
             // One kept behind has been slowed for him: only on its own, undelayed, time does it ever go ahead again.
             if (!other || frozen) o.UserSwapSince = double.NaN;
             else if (double.IsNaN(o.UserSwapSince)) o.UserSwapSince = Time;
@@ -11417,7 +11417,7 @@ public sealed partial class TrafficWorld
         return Math.Max(0, (wantNm - dNm) * 2 * nm / gs);
     }
 
-    private int _vectors, _speedAssigns, _holds, _orbits, _breakoffs;
+    private int _vectors, _speedAssigns, _breakoffs;
     private readonly Dictionary<int, (Flight f, double t)> _lastLanding = new();
     private readonly List<double> _gapExcess = new();
     private int _gapsShort;
@@ -11514,89 +11514,6 @@ public sealed partial class TrafficWorld
             var acts = $"{_speedAssigns} speed reductions, {_trombones} downwind changes, {_rwySwitches} runway moves, {_vectors} vectors, {_breakoffs} break-offs";
             return gaps.Length == 0 && _speedAssigns + _vectors + _trombones + _rwySwitches + _breakoffs == 0 ? null : (gaps.Length > 0 ? gaps + "; " : "") + acts + (SlotSummary is { } ss ? "; " + ss : "");
         }
-    }
-
-    private void Orbit(Flight f, string why)
-    {
-        Log($"{f.Callsign}: making a 360 for spacing ({why})");
-        _orbits++; f.Mgr = "360"; f.Frozen = false;
-        f.LastOrbit = Time;
-        var path = f.Path!;
-        var (p, dir, _) = path.At(f.S);
-        var v = Wind.Tas(f.Ias, f.AltFt) * Kt;
-        var r = Math.Max(1500, v * v / (G * Math.Tan(25 * Math.PI / 180)));
-        // Turn away from the airport side.
-        var right = V2.Cross(V2.FromBearing(dir), f.Rwy!.Threshold - p) > 0;
-        var perp = V2.FromBearing(dir).Perp * (right ? 1 : -1);
-        var c = p + perp * r;
-        var phi0 = (p - c).Bearing;
-        var pts = new List<V2> { p };
-        for (var k = 1; k < 8; k++) pts.Add(c + V2.FromBearing(phi0 + (right ? 45 : -45) * k, r));
-        pts.Add(p + V2.FromBearing(dir, 200));
-        // Remaining route points (the kept points after the current distance).
-        var remaining = new List<V2>();
-        var keptS = path.KeptS;
-        for (var i = 0; i < path.Points.Count; i++) if (keptS[i] > f.S + 300) remaining.Add(path.Points[i]);
-        pts.AddRange(remaining);
-        var oldLimits = f.SpeedLimits.Where(l => l.S > f.S + 300).Select(l => (off: l.S - f.S, l.Kt)).ToList();
-        var thrIndex = pts.Count - 2;
-        f.Path = AirPath(pts, i => i >= thrIndex ? 1 : i <= 8 ? f.Ias : 180, f.AltFt, from: f);
-        f.ThrS = f.Path.PointS[thrIndex];
-        var added = f.Path.PointS[Math.Min(8, f.Path.PointS.Length - 1)];
-        f.SpeedLimits = oldLimits.Select(l => (added + l.off, l.Kt)).ToList();
-        ShiftRestrictions(f, f.S, added);
-        f.S = 0;
-        ReapplyRealBand(f, added);   // the real heights afresh for the rest of the way in (13 Dec)
-    }
-
-    /// <summary>
-    /// A holding pattern (AIM 5-3-8): from where the aircraft is (or the named fix just ahead), standard right turns,
-    /// one-minute legs, at holding speed (200 kt up to 6,000 ft, 230 kt above), then back onto the route.
-    /// Far from the airport this replaces 360s when the arrival flow is full.
-    /// </summary>
-    private void Hold(Flight f, string why)
-    {
-        var path = f.Path!;
-        var (p, dir, _) = path.At(f.S);
-        _holds++; f.Mgr = "holding"; f.Frozen = false;
-        Log($"{f.Callsign}: holding for spacing ({why}), {(f.Ias > 0 ? Math.Min(f.Ias, f.AltFt <= 6000 ? 200 : f.AltFt <= 14000 ? 230 : 265) : 200):0} kt, right turns");
-        f.LastHold = Time;
-        f.LastOrbit = Time;
-        var holdKt = Math.Min(f.Ias, f.AltFt <= 6000 ? 200 : f.AltFt <= 14000 ? 230 : 265);
-        var v = Wind.Tas(holdKt, f.AltFt) * Kt;
-        var r = Math.Max(1500, v * v / (G * Math.Tan(25 * Math.PI / 180)));
-        var leg = Math.Max(2 * Geo2.MPerNm, v * (f.AltFt <= 14000 ? 60 : 90));   // 1-minute legs at or below 14,000 ft, 1.5 above
-        var c = V2.FromBearing(dir);
-        var right = V2.FromBearing(dir + 90);
-        var pts = new List<V2> { p };
-        // Turn right onto the outbound leg.
-        var c1 = p + right * r;
-        var a1 = (p - c1).Bearing;
-        for (var k = 1; k <= 4; k++) pts.Add(c1 + V2.FromBearing(a1 + 45 * k, r));
-        var outEnd = p + right * (2 * r) - c * leg;
-        pts.Add(outEnd);
-        // Turn right back to the inbound leg, and fly it to the holding fix.
-        var c2 = outEnd - right * r;
-        var a2 = (outEnd - c2).Bearing;
-        for (var k = 1; k <= 4; k++) pts.Add(c2 + V2.FromBearing(a2 + 45 * k, r));
-        pts.Add(p);
-        pts.Add(p + c * 200);
-        var holdCount = pts.Count;
-        var remaining = new List<V2>();
-        var keptS = path.KeptS;
-        for (var i = 0; i < path.Points.Count; i++) if (keptS[i] > f.S + 300) remaining.Add(path.Points[i]);
-        var oldLimits = f.SpeedLimits.Where(l => l.S > f.S).Select(l => (off: l.S - f.S, l.Kt)).ToList();
-        pts.AddRange(remaining);
-        var thrIndex = pts.Count - 2;
-        f.Path = AirPath(pts, i => i >= thrIndex ? 1 : i < holdCount ? holdKt : 180, f.AltFt, from: f);
-        f.ThrS = f.Path.PointS[thrIndex];
-        // The procedure's speed limits move with the route (they come after the hold now).
-        var added = f.Path.PointS[holdCount - 1];
-        f.SpeedLimits = oldLimits.Select(l => (added + l.off, l.Kt)).ToList();
-        f.SpeedLimits.Add((f.Path.PointS[1], holdKt));
-        ShiftRestrictions(f, f.S, added);
-        f.S = 0;
-        ReapplyRealBand(f, added);   // the real heights afresh for the rest of the way in (13 Dec)
     }
 
     /// <summary>Departures waiting to go: at the hold line for a while, or lined up and kept waiting.</summary>

@@ -191,7 +191,7 @@ public sealed class RealBands
         var dir = useLong ? longDir : nearDir;
         if (!Directory.Exists(dir)) return null;
         var files = Directory.GetFiles(dir, "*.json.gz");
-        var sig = $"b13:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{(winds is null ? 0 : 1)}";
+        var sig = $"b14:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{(winds is null ? 0 : 1)}";
         var cache = cacheDir is null ? null : Path.Combine(cacheDir, icao + ".json.gz");
         var kept = new Dictionary<string, List<RouteFlight>>();
         if (cache is not null && File.Exists(cache))
@@ -484,10 +484,11 @@ public sealed class RealBands
         bool Whole(List<(double t, V2 p, double alt)> t)
         {
             for (var i = 1; i < t.Count; i++) if ((t[i].p - t[i - 1].p).Length > 8 * Geo2.MPerNm && t[i].p.Length < 60 * Geo2.MPerNm || (t[i].p - t[i - 1].p).Length > 15 * Geo2.MPerNm) return false;
-            return t[0].p.Length > 40 * Geo2.MPerNm;
+            // Not one that circled, held or went around (LoopGuard).
+            return t[0].p.Length > 40 * Geo2.MPerNm && LoopGuard.Turning(t.Select(q => q.p)) < LoopGuard.Circle;
         }
         var all = new Dictionary<(int day, int x, int y, int n), RouteFlight>();
-        foreach (var k in kept ?? new()) if (k.P.Length >= 24) all[(k.Day, k.P[0], k.P[1], k.P.Length)] = k;
+        foreach (var k in kept ?? new()) if (k.P.Length >= 24 && LoopGuard.Turning(Unpack(k.P).Select(q => q.p)) < LoopGuard.Circle) all[(k.Day, k.P[0], k.P[1], k.P.Length)] = k;
         foreach (var t in list)
         {
             if (!Whole(t)) continue;
@@ -583,7 +584,7 @@ public sealed class RealBands
         bool Whole(List<(double t, V2 p, double alt)> t)
         {
             for (var i = 1; i < t.Count; i++) if ((t[i].p - t[i - 1].p).Length > 15 * Geo2.MPerNm) return false;   // no holes in it
-            return (arrival ? t[0].p : t[^1].p).Length > 25 * Geo2.MPerNm;
+            return (arrival ? t[0].p : t[^1].p).Length > 25 * Geo2.MPerNm && LoopGuard.Turning(t.Select(q => q.p)) < LoopGuard.Circle;
         }
         var queues = list.Where(Whole).GroupBy(t => (int)((arrival ? t[0].p : t[^1].p).Bearing / 15)).Select(g =>
         {
