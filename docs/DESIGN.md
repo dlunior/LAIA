@@ -1027,7 +1027,7 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - Arrivals already flying when the core comes on are moved to it, two every 2 s, more than 30 flying miles out.
 - One outside the real tracks within 60 nm goes back to the nearest of them, not across the corner (KDEN 16R from the southwest).
 
-**0.1.406 — one arrival plan, shared by World and Controlled (agreed with the user, 30 Dec; project doc "LAIA shared arrival plan").**
+*Same release: one arrival plan, shared by World and Controlled (agreed with the user, 30 Dec; project doc "LAIA shared arrival plan").*
 - ArrivalPlan: a time at its own runway for every inbound flight (110 s apart), 80 s in the same stream (about 10 nm, height not counted), around the airport's own arrivals and the pilot; later when there's no room, never sooner. The whole sky flies to it (departure delay, up to 15% slower). It was spaced for the airport as a whole.
 - The destination is prepared from sign-in at the gate, once the departure field is ready; its own traffic still starts within 300 nm.
 - The new core spaces its arrivals before the landing sequence too: behind whoever gets to the runway just before (the pilot included), not slowed into a pilot behind; the older 40-kt step no longer slows the same aircraft as well; one held back isn't told to speed up for the pilot.
@@ -1036,3 +1036,12 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - The route search takes the way most real aircraft fly, not a shorter one a handful did.
 - A plan is left alone unless another is clearly better (it was made afresh every minute: landing times missed by 32 s ten minutes out against 6 s on the old core); an aircraft on a real way isn't sent straight across to another; its landing time counts the procedure's limits.
 - The gap log goes by miles to fly and planned landing times, not the straight distance.
+
+*Same release: the four parts agreed on 31 Dec (project docs "LAIA controller tools", "LAIA real route library").*
+- The pilot's place: from sign-in, by landing time; one he has passed goes behind him within 5 s; he is never told to follow one behind him (one on the final while he is still to turn in is said to be). A slow pilot with traffic catching up is told to speed up first; the traffic is moved after about a minute. One planned behind him is slowed, never sped up to merge ahead (KEWR UAL1079).
+- World to Controlled: grounded flights wait at their gate until there is a place (no lateness limit, none dropped); each field's own real landing gap (95 s KATL, 134 s KSAN; kept between 100 and 140). A test runs both together.
+- ControllerTools.cs. J-ring: where each arrival will roll onto the final, the miles needed there (wake, 4 behind the pilot) and what three in four real pairs at that field lose to compression; short: a later real turn-in. ATPA: the miles behind the one ahead as it lands against the miles wanted, and the speed that makes it, down to 5 miles out.
+- Route library (RealBands.Library): up to 700 real arrivals per runway end, grouped by the 15° they come from and each 2 nm of extra length, by the square root of how many flew it; newest first, older than 56 days give way, a group unflown for 180 days dropped; kept when the raw days are deleted. Arrivals fly these; the spot search is only for where none can be joined.
+- Changes like a controller's: as it is when that works, then speed, then another real way from where it is (not within 3 minutes of the last, each needing a better reason); after the base turn, speed only. The count is on each landing's line (more than 4 is flagged).
+- Not under its glidepath on a short base (KDEN 17R).
+- Map: a landing timeline per runway, slot markers, J-rings, ATPA cones ("Controller tools").
