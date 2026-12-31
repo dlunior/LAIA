@@ -1364,7 +1364,14 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         foreach (var st in Seats())
         {
             var p = st.Plan ?? (st.ServerPlan ? simBrief.Plan : null);
-            if (p?.Destination is not { } d || !d.Equals(w.Apt.Icao, StringComparison.OrdinalIgnoreCase) || st.Sim is not { Connected: true, OnGround: false } sim || sim.GroundSpeed < 200) continue;
+            if (p?.Destination is not { } d || !d.Equals(w.Apt.Icao, StringComparison.OrdinalIgnoreCase) || st.Sim is not { Connected: true } sim) continue;
+            // At the gate or taxiing: a place kept from sign-in, about 25 minutes to get airborne and the flight at 440 kt.
+            if (sim.OnGround || sim.GroundSpeed < 200)
+            {
+                var nm0 = Geo2.DistanceNm(sim.Lat, sim.Lon, w.Apt.Data.Lat, w.Apt.Data.Lon);
+                if (nm0 > 30) yield return (w.ArrivalRunwayFor(p.Origin)?.Ident, 25 + nm0 * 1.08 / 440 * 60 + 12);
+                continue;
+            }
             yield return (w.ExpectedRunway ?? w.ArrivalRunwayFor(p.Origin)?.Ident, Geo2.DistanceNm(sim.Lat, sim.Lon, w.Apt.Data.Lat, w.Apt.Data.Lon) * 1.08 / sim.GroundSpeed * 60 + 6);
         }
     }
@@ -1375,41 +1382,14 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         foreach (var w in Worlds().ToList())
         {
             if (w.RunwayOnly || w.ArrRwys.Count == 0 || w.Level == TrafficLevel.Off) continue;
-            var mine = w.Flights.Where(f => f.Kind == "arrival" && !f.OnGround && !f.Done).Select(f => f.Reg).Where(r => r.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            // The shared arrival plan (user, 30 Dec): a time at its own runway for each — 110 s apart there, 80 s (about 10 nm) in the same
-            // stream — around those the airport already has and the pilot.
-            var plan = new ArrivalPlan(110.0 / 60, 80.0 / 60);
-            foreach (var f in w.Flights) if (f.Kind == "arrival" && !f.OnGround && !f.Done && f.Rwy is { } fr && f.EtaSec > 0) plan.Fix(fr.Ident, null, clock + f.EtaSec / 60);
-            foreach (var (rwyU, etaU) in PilotsInbound(w)) plan.Fix(rwyU, null, clock + etaU);
-            var legs = new List<(NetLeg l, double eta)>();
-            foreach (var l in network.ArrivingAt(w.Apt.Icao))
-            {
-                if (mine.Contains(l.Reg) || TrafficWorld.IsCargo(l.Airline) || TrafficWorld.IsCargo(l.Operator) || Perf.For(l.Type).Family == "turboprop") continue;
-                if (!TrafficWorld.KeepAtLevel(w.Level, l.Reg.Length > 0 ? l.Reg : l.Callsign)) continue;
-                var rel = ((NetworkModel.LandingMin(l) - clock) % 10080 + 10080) % 10080;
-                // Landed (late as metered) a while ago: its metering is done.
-                if (l.MeterMin != 0 && ((NetworkModel.LandingMin(l) + l.MeterMin - clock) % 10080 + 10080) % 10080 > 9000) { l.MeterMin = 0; l.MeterTarget = 0; }
-                if (rel + l.MeterMin < 30 || rel > 180) continue;   // inside 30 minutes it's (about to be) the airport's own
-                legs.Add((l, clock + rel));
-            }
-            double total = 0; var n = 0; var maxD = 0.0;
-            foreach (var (l, eta) in legs.OrderBy(x => x.eta))
-            {
-                var (rw, star) = w.PlannedArrival(l);
-                var slot = plan.Take(rw?.Ident, star, eta);
-                var target = Math.Min(25, slot - eta);
-                var airborne = NetworkModel.At(l, clock) is not null;
-                var departed = ((clock - l.MeterMin - l.DepMin) % 10080 + 10080) % 10080 < l.BlockMin;
-                if (!departed) l.MeterMin = target;
-                else if (airborne) l.MeterMin += Math.Clamp(target - l.MeterMin, -0.10, 0.075);   // per 30 s: at most 15% slower
-                l.MeterTarget = target;
-                total += l.MeterMin; n++; maxD = Math.Max(maxD, l.MeterMin);
-            }
+            var near = Seats().Where(st => st.Sim is { Connected: true }).Select(st => (st.Sim!.Lat, st.Sim!.Lon)).ToList();
+            var (n, total, maxD, held) = ArrivalPlanner.Plan(w, network.ArrivingAt(w.Apt.Icao), clock, PilotsInbound(w).ToList(),
+                (lat, lon) => near.Any(q => Geo2.DistanceNm(q.Lat, q.Lon, lat, lon) < 80));
             if (_meterAt - _meterLogAt > 900 && (w == _world || (_world is null && w == _ahead)) && n > 0)
             {
                 _meterLogAt = _meterAt;
-                log.LogInformation("Arrival plan for {icao}: {n} flights landing in the next 3 hours, each with a time at one of {runways} landing runways — average {avg:0.0} min late, most {max:0} min (departure delays at their origins, slower cruise once flying)",
-                    w.Apt.Icao, n, w.ArrRwys.Count, total / n, maxD);
+                log.LogInformation("Arrival plan for {icao}: {n} flights landing in the next 3 hours, each with a time at one of {runways} landing runways — average {avg:0.0} min after the timetable, most {max:0} min; {held} waiting at their gates for a gap (the timetable is only a guide: spacing comes first)",
+                    w.Apt.Icao, n, w.ArrRwys.Count, total / n, maxD, held);
             }
         }
     }

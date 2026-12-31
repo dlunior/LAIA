@@ -24,7 +24,8 @@ public sealed class ArrivalPlan
     }
 
     /// <summary>The first time at or after <paramref name="eta"/> with the gap on both sides, on its runway and in its stream; taken.</summary>
-    public double Take(string? runway, string? stream, double eta)
+    /// <param name="latest">The latest it can be: past that it keeps the time in reach with the most room round it.</param>
+    public double Take(string? runway, string? stream, double eta, double latest = double.PositiveInfinity)
     {
         var lines = new List<(List<double> l, double gap)>();
         if (runway is { Length: > 0 }) lines.Add((Line("R" + runway), _runwayGap));
@@ -38,7 +39,22 @@ public sealed class ArrivalPlan
                     if (Math.Abs(x - t) < gap - 1e-9) { t = x + gap; moved = true; }
             if (!moved) break;
         }
+        if (t > latest)
+        {
+            double Room(double x) => lines.Count == 0 ? 1 : lines.Min(q => q.l.Count == 0 ? 1 : q.l.Min(y => Math.Abs(y - x)) / q.gap);
+            double best = eta, br = Room(eta);
+            for (var x = eta; x <= latest + 1e-9; x += Math.Max(0.1, (latest - eta) / 40)) if (Room(x) > br + 0.01) { br = Room(x); best = x; }
+            t = best;
+        }
         foreach (var (l, _) in lines) l.Add(t);
         return t;
+    }
+
+    /// <summary>Gives a taken time back and takes the first free one from <paramref name="eta"/> on, with no limit.</summary>
+    public double Move(string? runway, string? stream, double had, double eta)
+    {
+        if (runway is { Length: > 0 }) Line("R" + runway).Remove(had);
+        if (stream is { Length: > 0 }) Line("S" + stream).Remove(had);
+        return Take(runway, stream, eta);
     }
 }

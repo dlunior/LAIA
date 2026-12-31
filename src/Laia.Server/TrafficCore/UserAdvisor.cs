@@ -68,7 +68,10 @@ public sealed partial class TrafficWorld
         // the arrival manager slows the traffic behind in good time (user, 16 Nov, KGPI: "LAIA should be able to read
         // my groundspeed and slow the other plane in time without having it to do a loop or hold" — the user joined
         // the sequence at 80 nm, 45 s ahead of AAL1842's slot, which then got a loop and a hold).
-        if (UserDestination is { Length: > 0 } d) return nm <= 200 && d.Equals(Apt.Icao, StringComparison.OrdinalIgnoreCase);
+        if (UserDestination is { Length: > 0 } d)
+            // From as soon as he's flying here (user, 31 Dec: a place before anyone else is given a time; KDEN, 30 Dec: 11 minutes of
+        // traffic lined up without him, until 200 nm).
+            return (nm <= 200 || UserGs > 150) && d.Equals(Apt.Icao, StringComparison.OrdinalIgnoreCase);
         if (nm > 80 || UserGs < 60) return false;   // not moving (paused or slewing): not in the sequence
         // No plan: within 40 nm, below 15,000 ft above the field and coming closer.
         var toApt = (new V2(0, 0) - u).Bearing;
@@ -869,6 +872,16 @@ public sealed partial class TrafficWorld
         if (i < 0) return;
         var ahead = i > 0 ? ordered[i - 1] : null;
         var behind = i + 1 < ordered.Count ? ordered[i + 1] : null;
+        // Never told to follow one that isn't in front of him (user, 31 Dec): near the field, one behind his wings is skipped for the
+        // next one that is in front, or nobody; the order itself catches up within seconds (UserAmongArrivals).
+        if (me.ThrS / Geo2.MPerNm < 45)
+            for (var k = i - 1; ahead is not null; k--)
+            {
+                var v0 = ahead.Pos - u;
+                var onFinalAhead = ahead.Rwy is { } afr && Math.Abs(afr.Offset(ahead.Pos)) < 0.6 * Geo2.MPerNm && afr.Along(ahead.Pos) > afr.Along(u) && Math.Abs(Geo2.Diff(ahead.Heading, afr.Heading)) < 30;
+                if (onFinalAhead || Math.Abs(Geo2.Diff(v0.Bearing, UserTrack)) < 95 || v0.Length < 0.1 * Geo2.MPerNm) break;
+                ahead = k > 0 ? ordered[k - 1] : null;
+            }
         string? Where(Flight o)
         {
             var v = o.Pos - u;
@@ -1038,6 +1051,25 @@ public sealed partial class TrafficWorld
         // a new aircraft to follow starts afresh.
         if (advice is not null && advKey is not null && ahead is not null) advice = SteadyAdvice(advKey, advice, ahead.Callsign);
         else if (ahead is null) _stKey = null;
+        // Slower than real traffic flies there with one catching up behind: asked to speed up first (user, 31 Dec); the traffic is moved
+        // for him after a minute without it, or at once when it's already close (_userFasterSlack: the time the traffic is still
+        // planned on, below).
+        _userFasterSlack = 0;
+        {
+            var room = ahead is null || ahead.Rwy?.Runway != me.Rwy?.Runway || double.IsNaN(ahead.EtaSec) || me.EtaSec - ahead.EtaSec > ThresholdGapNeeded(ahead, me, forDepartures: false) + 30;
+            var iasMe = Wind.Cas(Math.Max(120, UserGs + WindAt(UserAltFt).Headwind(UserTrack)), UserAltFt);
+            var usual = toGoNm > 30 ? 250.0 : toGoNm > 18 ? 220 : toGoNm > 10 ? 180 : 0;
+            var short1 = behind is not null && behind.Rwy?.Runway == me.Rwy?.Runway && !double.IsNaN(behind.EtaSec) ? me.EtaSec + ThresholdGapNeeded(me, behind, forDepartures: false) - behind.EtaSec : 0;
+            var apart = behind is null ? 99 : (behind.Pos - u).Length / Geo2.MPerNm;
+            var slow = onArrival && usual > 0 && room && iasMe < usual - 20 && short1 > 15 && apart < 15;
+            if (!slow) _userSlowSince = double.NaN;
+            else
+            {
+                if (double.IsNaN(_userSlowSince)) { _userSlowSince = Time; Log($"{me.Callsign} (you): {iasMe:0} kt where {usual:0} is usual, {behind!.Callsign} {short1:0} s too close behind — asked to speed up first"); }
+                if (Time - _userSlowSince < 90) advice = $"increase speed to {usual:0} knots if able — {behind!.Callsign} is catching you, {apart:0} nm behind; otherwise LAIA slows it";
+                if (Time - _userSlowSince < 60 && apart > 5) _userFasterSlack = Math.Min(short1, 60);
+            }
+        }
         // Tight on the final (user, 10 Dec): the aircraft ahead under 4 nm away on the same runway, inside 15 nm and the
         // distance shrinking — slow to the approach speed now, and go around if it gets under 3 nm.
         if (onArrival && ahead is not null && ahead.Rwy?.Runway == me.Rwy?.Runway && toGoNm < 15)
@@ -1090,6 +1122,9 @@ public sealed partial class TrafficWorld
     /// <summary>Seconds the user will lose flying the speed just asked of them (until they're flying it): the traffic behind
     /// them is given that much more room.</summary>
     private double _userSlowSlack;
+    /// <summary>Seconds he'd gain at the speed just asked of him: the traffic behind isn't moved for them yet (a minute).</summary>
+    private double _userFasterSlack;
+    private double _userSlowSince = double.NaN;
 
     private string? _stKey, _stText, _stFor, _stPendKey; private double _stPendSince;
     private string SteadyAdvice(string key, string text, string ahead)

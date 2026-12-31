@@ -2942,6 +2942,69 @@ Console.WriteLine("== Hand-over: a scheduled arrival taken over from the whole s
     Check(world.PredictionSummary?.Contains("STAR/approach fixes") == true, "times at the STAR and approach fixes are predicted and measured");
 }
 
+Console.WriteLine("== World and Controlled together: a bunched timetable is handed over already spaced (user, 31 Dec)");
+{
+    var nm = Geo2.MPerNm;
+    // 18 flights due in bunches (three at the same minute), one runway: about 27 minutes' worth of landings due within 50.
+    (List<double> lands, List<double> gaps, int arounds, int offs, int held, double most) Fly(bool planned)
+    {
+        var data = TestAirport.Build(false);
+        var map = new LocalMap(data.Lat, data.Lon);
+        var from = new Dictionary<string, (double lat, double lon)> { ["KFAA"] = map.ToLatLon(new V2(780 * nm, 160 * nm)), ["KFAB"] = map.ToLatLon(new V2(640 * nm, -330 * nm)), ["KFAC"] = map.ToLatLon(new V2(420 * nm, 90 * nm)) };
+        var sched = new Laia.Common.Airports.ScheduleData { Airport = "TEST", Source = "AIG" };
+        var net = new List<NetLeg>();
+        for (var i = 0; i < 18; i++)
+        {
+            var dep = new[] { "KFAA", "KFAB", "KFAC" }[i % 3];
+            var o = from[dep];
+            var block = dep == "KFAA" ? 132 : dep == "KFAB" ? 122 : 85;
+            var arr = 2000 + 62 + i / 3 * 9;
+            sched.Legs.Add(new() { Airline = "DAL", Operator = "DAL", Type = "B738", Reg = $"N{i + 10}WC", Flight = $"{700 + i}", Dep = dep, Arr = "TEST", DepMin = arr - block, ArrMin = arr });
+            var l = new NetLeg { Airline = "DAL", Operator = "DAL", Type = "B738", Reg = $"N{i + 10}WC", Flight = $"{700 + i}", Dep = dep, Arr = "TEST", DepMin = arr - block, ArrMin = arr,
+                DepLat = o.lat, DepLon = o.lon, ArrLat = data.Lat, ArrLon = data.Lon, Located = true };
+            l.DistNm = Geo2.DistanceNm(o.lat, o.lon, data.Lat, data.Lon);
+            net.Add(l);
+        }
+        var clock = 2000.0;
+        var log = new List<string>();
+        var w = new TrafficWorld(new AirportModel(data), new TestSource(), seed: 6)
+        {
+            Level = TrafficLevel.RealWorld, Wind = new Wind(270, 10), WeekMinute = 2000, ClockFrom = () => clock,
+            Locate = c => from.TryGetValue(c, out var v) ? v : null, Schedule = sched,
+        };
+        w.Log = l => log.Add($"{w.Time:0} {l}");
+        w.MeterOf = l => net.FirstOrDefault(x => x.Flight == l.Flight)?.MeterMin ?? 0;
+        w.SelectRunways(true);
+        var held = 0; var most = 0.0; var lands = new List<double>(); var gaps = new List<double>();
+        for (var t = 0.0; t < 165 * 60; t += 0.5)
+        {
+            clock = 2000 + t / 60; w.WeekMinute = clock;
+            if (planned && t % 30 == 0)
+            {
+                var r = ArrivalPlanner.Plan(w, net, clock, new List<(string?, double)>(), (_, _) => false);
+                held = Math.Max(held, r.held); most = Math.Max(most, r.most);
+            }
+            w.Step(0.5);
+        }
+        foreach (var l in log)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(l, @"^(\d+) \w+: landed runway");
+            if (m.Success) lands.Add(double.Parse(m.Groups[1].Value));
+            m = System.Text.RegularExpressions.Regex.Match(l, @"passes 100 nm to fly for \S+, planned to land (-?\d+) s after");
+            if (m.Success) gaps.Add(double.Parse(m.Groups[1].Value));
+        }
+        return (lands, gaps, log.Count(l => l.Contains(": going around")), log.Count(l => l.Contains("breaking off")), held, most);
+    }
+    var on = Fly(true); var off = Fly(false);
+    string D((List<double> lands, List<double> gaps, int arounds, int offs, int held, double most) r) =>
+        $"{r.lands.Count} landed; 100 nm to fly: {r.gaps.Count} gaps, {r.gaps.Count(g => g < 90)} under 90 s (shortest {(r.gaps.Count > 0 ? r.gaps.Min() : double.NaN):0}); {r.arounds} go-arounds, {r.offs} broken off; most held at the gate at once {r.held}, latest {r.most:0} min after the timetable";
+    Console.WriteLine("  with the plan:    " + D(on)); Console.WriteLine("  without the plan: " + D(off));
+    Check(on.lands.Count == 18, "every flight lands, however late");
+    Check(on.gaps.Count >= 12 && on.gaps.Count(g => g < 85) <= 1, "handed over spaced: at 100 nm to fly the gaps are there already");
+    Check(on.gaps.Count(g => g < 90) < off.gaps.Count(g => g < 90), "better spaced than the timetable alone");
+    Check(on.arounds == 0 && on.offs == 0, "no go-arounds or break-offs");
+}
+
 Console.WriteLine("== Hand-over of a short flight: one departing a field inside the 200 nm ring is taken over once climbed, not at take-off");
 {
     var nm = Geo2.MPerNm;

@@ -9608,7 +9608,7 @@ public sealed partial class TrafficWorld
         if (f == UserArr) return Math.Max(need, UserSideGapSec);
         // And never planned closer than 4 nm behind the user at its approach speed (user, 13 Dec, KORD–KSEA: QXE2016 was
         // vectored to 2.5 nm behind him).
-        if (leader == UserArr) return Math.Max(need + 20 + _userSlowSlack, 4.0 / gs * 3600);
+        if (leader == UserArr) return Math.Max(need + 20 + _userSlowSlack - _userFasterSlack, 4.0 / gs * 3600);
         return need;
     }
 
@@ -10674,13 +10674,20 @@ public sealed partial class TrafficWorld
         // than 5 nm further out, behind; a tie stays as the order already had it. From then on it changes only when the miles clearly say
         // the other side — more than 10 nm — for a whole minute, and never once either is within 20 nm of the runway
         // (speed and, in a real conflict, the break-off then). Each change logged with its distances.
-        const double TieNm = 5, SwapNm = 10, SwapSec = 60, FrozenNm = 20;
+        // By time, not miles (user, 31 Dec: "The order goes by landing time, never miles"; KDEN, 30 Dec: SWA1863, 12 miles nearer but
+        // landing 9 minutes later, was kept ahead of him for 12 minutes and told to speed up). The time is when LAIA expects each to
+        // land, its delay included — never the timetable. The pilot's place comes first and is protected: within 40 nm of either's
+        // landing it changes only for what's plain to see — one he has passed, one in front of him on the final — or a go-around.
+        const double TieSec = 45, SwapBy = 90, SwapSec = 60, FrozenNm = 40;
+        var ux = V2.FromBearing(me.Heading);
+        var meFinal = me.Rwy is { } mfr && du < 25 && Math.Abs(mfr.Offset(me.Pos)) < 0.6 * Geo2.MPerNm && mfr.Along(me.Pos) < 0 && Math.Abs(Geo2.Diff(me.Heading, mfr.Heading)) < 30;
         foreach (var o in g)
         {
             if (o == me || o.Path is null) continue;
             var d = (o.ThrS - o.S) / Geo2.MPerNm;
             var own = Math.Max(o.EtaNominal - Time, double.IsNaN(o.EtaSec) ? 0 : o.EtaSec);
-            var oFinal = d < 15 && o.Rwy is { } orw && Math.Abs(orw.Offset(o.Pos)) < 0.6 * Geo2.MPerNm && orw.Along(o.Pos) < 0;
+            var eO = double.IsNaN(o.EtaSec) || o.EtaSec <= 0 ? own : o.EtaSec;
+            var oFinal = d < 25 && o.Rwy is { } orw && Math.Abs(orw.Offset(o.Pos)) < 0.6 * Geo2.MPerNm && orw.Along(o.Pos) < 0 && Math.Abs(Geo2.Diff(o.Heading, orw.Heading)) < 30;
             if (o.Rejoin || o.WentAround)
             {
                 if (o.BehindUser && o.Rejoin)
@@ -10688,104 +10695,78 @@ public sealed partial class TrafficWorld
                     o.BehindUser = false; o.OrderKey = o.EtaNominal; o.BehindUserReleased = Time;
                     Log($"{o.Callsign}: no longer kept behind {me.Callsign} (you) — coming back round");
                 }
+                // One that went round has lost its place: never ahead of the pilot unless it would really land a minute or more before.
                 o.UserSideKnown = false; o.UserSwapSince = double.NaN;
+                if (!o.BehindUser && eO > meEta - 60 && me.Rwy?.Runway == o.Rwy?.Runway)
+                {
+                    o.UserSideKnown = true; o.BehindUser = true; o.BehindUserAt = Time; o.KeepSpeedTo5 = false; o.OrderKey = Math.Max(o.OrderKey, me.OrderKey + 1);
+                    Log($"{o.Callsign}: behind {me.Callsign} (you) for {me.Rwy?.Ident} — it's coming back round");
+                }
                 continue;
             }
             var behind = o.BehindUser;
+            void Behind(string why)
+            {
+                o.UserSwapSince = double.NaN; o.UserPlainSince = double.NaN; if (o.UserSideKnown) o.UserSwaps++;
+                o.UserSideKnown = true; o.BehindUser = true; o.BehindUserAt = Time; o.KeepSpeedTo5 = false; o.OrderKey = Math.Max(o.OrderKey, me.OrderKey + 1);
+                Log($"{o.Callsign}: now behind {me.Callsign} (you) for {me.Rwy?.Ident} — {why}");
+            }
+            void Ahead(string why)
+            {
+                o.UserSwapSince = double.NaN; o.UserPlainSince = double.NaN; if (o.UserSideKnown) o.UserSwaps++;
+                if (o.BehindUser) o.BehindUserReleased = Time;
+                o.UserSideKnown = true; o.BehindUser = false; o.OrderKey = Math.Min(o.OrderKey, me.OrderKey - 0.5);
+                Log($"{o.Callsign}: ahead of {me.Callsign} (you) for {me.Rwy?.Ident} — {why}");
+            }
+            string T(double sec) => $"{sec / 60:0.0} min";
             if (!o.UserSideKnown)
             {
-                o.UserSideKnown = true;
-                // A true tie: whoever was already ahead in the order stays ahead (user, 13 Dec — QXE2016 and the user both
-                // 56 flying nm out, merging from different directions, had been flipped into a "tie goes to you").
-                var wantBehind = !oFinal && (d > du + TieNm || (Math.Abs(d - du) <= TieNm && o.OrderKey > me.OrderKey));
-                if (wantBehind)
-                {
-                    o.OrderKey = Math.Max(o.OrderKey, me.OrderKey + 1); o.BehindUser = true; o.BehindUserAt = Time; o.KeepSpeedTo5 = false;
-                    Log($"{o.Callsign}: now behind {me.Callsign} (you) for {me.Rwy?.Ident} — {(d > du + TieNm ? "you're closer to the runway" : "a tie within 5 flying nm — you were already ahead of it")} ({du:0} against {d:0} flying nm), it takes {Math.Max(0, meEta + ThresholdGapNeeded(me, o, forDepartures: false) - own):0} s");
-                }
-                else
-                {
-                    o.BehindUser = false;
-                    Log($"{o.Callsign}: ahead of {me.Callsign} (you) for {me.Rwy?.Ident} — {(d < du - TieNm ? $"it's {du - d:0} flying nm closer to the runway" : oFinal ? "already on its final" : "a tie within 5 flying nm — it was already ahead of you")} ({d:0} against {du:0} flying nm)");
-                }
+                // A tie at the runway: whoever was already ahead in the order stays ahead (user, 13 Dec).
+                if (!oFinal && (eO > meEta + TieSec || (Math.Abs(eO - meEta) <= TieSec && o.OrderKey > me.OrderKey)))
+                    Behind($"it lands in {T(eO)}, you in {T(meEta)}; it takes {Math.Max(0, meEta + ThresholdGapNeeded(me, o, forDepartures: false) - own):0} s");
+                else Ahead(oFinal ? "already on its final" : $"it lands in {T(eO)}, you in {T(meEta)}");
                 continue;
             }
-            // Plainly behind you on the same path (user, 15 Dec, KLAX: UAL2368 was turned in 2–2.6 nm behind the user on
-            // the same final, 2,000 ft below — "it was given a good turn behind me... all it had to do was slow down" — but
-            // stayed "ahead" for 3 minutes under the 10 nm / 20 nm rule: "follow UAL2368 … don't speed up", then a 2.0 nm
-            // loss, a go-around and two break-offs): behind you along your way, within 1.5 nm of your line, going your way
-            // and further from the runway by flying miles, for 15 s — it's put behind you at once, whatever the distance.
-            if (!behind && !oFinal && me.Rwy is { } mr && o.Rwy is { } orr && mr.Runway == orr.Runway)
+            var sameRwy = me.Rwy is { } mr && o.Rwy is { } orr && mr.Runway == orr.Runway;
+            var rel = o.Pos - me.Pos;
+            var along = V2.Dot(rel, ux) / Geo2.MPerNm;
+            var side = Math.Abs(rel.X * ux.Y - rel.Y * ux.X) / Geo2.MPerNm;
+            var sameWay = Math.Abs(Geo2.Diff(o.Heading, me.Heading)) < 30;
+            // One he has passed is behind him, at once (user, 31 Dec: "told to follow planes behind me still"; KDEN: "follow SKW5430" with
+            // it at his 7 o'clock, "follow UAL566" at his 6 o'clock, 4 nm): not on the final in front of him, and behind his wings
+            // near the field, or simply not on the final when he is and further out than he is.
+            if (!behind && sameRwy && du < 45 && d > 3)
             {
-                var ax = V2.FromBearing(me.Heading);
-                var rel = o.Pos - me.Pos;
-                var along = V2.Dot(rel, ax) / Geo2.MPerNm;
-                var side = Math.Abs(rel.X * ax.Y - rel.Y * ax.X) / Geo2.MPerNm;
-                var plain = along < -1 && side < 1.5 && Math.Abs(Geo2.Diff(o.Heading, me.Heading)) < 30 && d > du + 1 && du < 45;
-                if (plain)
+                var inFront = oFinal && me.Rwy!.Along(o.Pos) > me.Rwy!.Along(me.Pos);
+                var passed = !inFront && ((along < -0.5 && (sameWay && side < 3 || meFinal || du < 25)) || (meFinal && !oFinal && d > du + 2));
+                if (!passed) o.UserPlainSince = double.NaN;
+                else if (double.IsNaN(o.UserPlainSince)) o.UserPlainSince = Time;
+                else if (Time - o.UserPlainSince >= 5)
                 {
-                    if (double.IsNaN(o.UserPlainSince)) o.UserPlainSince = Time;
-                    else if (Time - o.UserPlainSince >= 15)
-                    {
-                        o.UserPlainSince = double.NaN; o.UserSwapSince = double.NaN; o.UserSwaps++;
-                        o.BehindUser = true; o.BehindUserAt = Time; o.KeepSpeedTo5 = false; o.OrderKey = me.OrderKey + 1;
-                        Log($"{o.Callsign}: moved behind {me.Callsign} (you) — it's {-along:0.0} nm behind you on your way ({d:0} against {du:0} flying nm); change {o.UserSwaps} for it");
-                        continue;
-                    }
+                    Behind(along < 0 ? $"you've passed it: it's {rel.Length / Geo2.MPerNm:0.0} nm behind you" : $"you're on the final and it isn't ({d:0} flying nm against {du:0})");
+                    continue;
                 }
-                else o.UserPlainSince = double.NaN;
             }
-            // Plainly AHEAD of you on the same path, the mirror of the rule above (30 Dec flight test, KEWR: ASA288 2 nm ahead of
-            // the pilot on his way in, kept "behind you" because the pilot was faster, then broken off "94 s short" and rebuilt
-            // across his path): ahead along your way by more than 1 nm, within 1.5 nm of your line, going your way, fewer flying
-            // miles to go, for 15 s — it's put ahead of you and you're told to follow it.
-            if (behind && me.Rwy is { } mr2 && o.Rwy is { } orr2 && mr2.Runway == orr2.Runway && du < 45)
+            // The mirror: plainly in front of him on his own way, or on the final in front of him.
+            if (behind && sameRwy && du < 45)
             {
-                var ax2 = V2.FromBearing(me.Heading);
-                var rel2 = o.Pos - me.Pos;
-                var along2 = V2.Dot(rel2, ax2) / Geo2.MPerNm;
-                var side2 = Math.Abs(rel2.X * ax2.Y - rel2.Y * ax2.X) / Geo2.MPerNm;
-                if (along2 > 1 && side2 < 1.5 && Math.Abs(Geo2.Diff(o.Heading, me.Heading)) < 30 && d < du - 0.5)
+                var plain = along > 1 && ((side < 1.5 && sameWay && d < du - 0.5) || (oFinal && d < du - 3)) || (oFinal && d < 15 && eO < meEta - 30 && !meFinal);
+                if (!plain) o.UserPlainSince = double.NaN;
+                else if (double.IsNaN(o.UserPlainSince)) o.UserPlainSince = Time;
+                else if (Time - o.UserPlainSince >= 15)
                 {
-                    if (double.IsNaN(o.UserPlainSince)) o.UserPlainSince = Time;
-                    else if (Time - o.UserPlainSince >= 15)
-                    {
-                        o.UserPlainSince = double.NaN; o.UserSwapSince = double.NaN; o.UserSwaps++;
-                        o.BehindUser = false; o.BehindUserReleased = Time; o.OrderKey = Math.Min(o.EtaNominal, me.OrderKey - 0.5);
-                        Log($"{o.Callsign}: ahead of {me.Callsign} (you) — it's {along2:0.0} nm in front of you on your way ({d:0} against {du:0} flying nm); you follow it — change {o.UserSwaps} for it");
-                        continue;
-                    }
+                    Ahead($"it's {rel.Length / Geo2.MPerNm:0.0} nm in front of you ({d:0} flying nm against {du:0}); you follow it");
+                    continue;
                 }
-                else o.UserPlainSince = double.NaN;
-            }
-            // Behind you on paper but landing first (user, 24 Dec, KFLL: JBU579 was "behind you" — the 20 nm freeze kept it
-            // so — while it flew in 1.5 minutes ahead of him, and he was told "Number 1, nobody ahead" until he landed):
-            // more than 3 flying nm closer to the runway than you, on its final or inside 15 nm, it can no longer be kept
-            // behind — it's put ahead of you, and you're told to follow it.
-            if (behind && d < du - 3 && (oFinal || d < 15))
-            {
-                o.UserSwapSince = double.NaN; o.UserPlainSince = double.NaN; o.UserSwaps++;
-                o.BehindUser = false; o.BehindUserReleased = Time; o.OrderKey = Math.Min(o.EtaNominal, me.OrderKey - 0.5);
-                Log($"{o.Callsign}: ahead of {me.Callsign} (you) after all — {(oFinal ? "on its final" : "")}{(oFinal ? ", " : "")}{du - d:0} flying nm closer to the runway ({d:0} against {du:0}); you follow it — change {o.UserSwaps} for it");
-                continue;
             }
             var frozen = d < FrozenNm || du < FrozenNm;
-            var other = behind ? d < du - SwapNm : d > du + SwapNm;
+            var other = behind ? eO < meEta - SwapBy : eO > meEta + SwapBy;
+            // One kept behind has been slowed for him: only on its own, undelayed, time does it ever go ahead again.
             if (!other || frozen) o.UserSwapSince = double.NaN;
             else if (double.IsNaN(o.UserSwapSince)) o.UserSwapSince = Time;
             else if (Time - o.UserSwapSince >= SwapSec)
             {
-                o.UserSwapSince = double.NaN; o.UserSwaps++;
-                if (behind)
-                {
-                    o.BehindUser = false; o.BehindUserReleased = Time; o.OrderKey = Math.Min(o.EtaNominal, me.OrderKey - 0.5);
-                    Log($"{o.Callsign}: moved ahead of {me.Callsign} (you) — {du - d:0} flying nm closer to the runway for a minute ({d:0} against {du:0}); change {o.UserSwaps} for it");
-                }
-                else
-                {
-                    o.BehindUser = true; o.BehindUserAt = Time; o.KeepSpeedTo5 = false; o.OrderKey = me.OrderKey + 1;
-                    Log($"{o.Callsign}: moved behind {me.Callsign} (you) — {d - du:0} flying nm further out for a minute ({d:0} against {du:0}); change {o.UserSwaps} for it");
-                }
+                if (behind) Ahead($"it lands in {T(eO)}, you in {T(meEta)}, for a minute"); else Behind($"it lands in {T(eO)}, you in {T(meEta)}, for a minute");
             }
         }
         // The order follows the decisions: the user behind every one decided ahead, every one decided behind after the user.
