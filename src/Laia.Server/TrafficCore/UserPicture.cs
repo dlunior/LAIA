@@ -186,6 +186,9 @@ public sealed partial class TrafficWorld
             if (c.joins)
             {
                 var ahead = c.joinGapNm > 0;
+                // Its place in the plan decides, not who'd get to the merge first (31 Dec flight test, KEWR: UAL1079, planned behind the pilot,
+                // was sped up "merging ahead of" him and flew the final 0.3 nm from him): planned behind him, it's slowed.
+                if (ahead && o.BehindUser && o.Rwy?.Runway == UserArr.Rwy?.Runway) { ahead = false; o.UserBoostUntil = Math.Min(o.UserBoostUntil, Time); }
                 rel = c.onNow ? (ahead ? Relation.AheadSameWay : Relation.BehindSameWay) : (ahead ? Relation.MergingAhead : Relation.MergingBehind);
             }
             // Crossing judged on both ways as they'll be flown, not only straight on (29 Dec flight test, KLAX: UAL1221 turning

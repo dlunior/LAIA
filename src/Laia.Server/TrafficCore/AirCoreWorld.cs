@@ -618,6 +618,12 @@ public sealed partial class TrafficWorld
         if (far) lead = AheadByTime(f, rwy);
         var landNoSooner = lead is not null && (far || median.LengthNm < 40) && !double.IsNaN(lead.EtaSec) && lead.EtaSec > 0 ? lead.EtaSec + ThresholdGapNeeded(lead, f, forDepartures: false) + (far ? 20 : 10) : double.NaN;
         var landNoLater = far && UserArr is { } ub && ub != lead && ub.Rwy?.Runway == rwy.Runway && ub.EtaSec > f.EtaSec ? ub.EtaSec - ThresholdGapNeeded(f, ub, forDepartures: false) - 10 : double.NaN;
+        // Planned behind the pilot: never landing sooner than the room behind him, whoever would get there first as things stand.
+        if (f.BehindUser && UserArr is { } uf && uf.Rwy?.Runway == rwy.Runway && uf.EtaSec > 0)
+        {
+            var after = uf.EtaSec + ThresholdGapNeeded(uf, f, forDepartures: false) + (far ? 20 : 10);
+            landNoSooner = double.IsNaN(landNoSooner) ? after : Math.Max(landNoSooner, after); landNoLater = double.NaN;
+        }
         double bestScore = double.MaxValue, bestMin = double.NaN, bestUser = double.MaxValue, bestUserT = double.NaN, bestUserNeed = 0; V2 bestUserP = default; double bestUserDir = 0; AirCore.Way? best = null; var bestSc = 1.0;
         // What's wrong with carrying on as planned (first in the loop): another plan has to be clearly better than that, as a controller
         // leaves an instruction alone once it's given (30 Dec: replanned from scratch each minute, the new core missed its landing
