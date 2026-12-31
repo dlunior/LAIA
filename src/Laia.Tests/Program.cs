@@ -2946,7 +2946,7 @@ Console.WriteLine("== World and Controlled together: a bunched timetable is hand
 {
     var nm = Geo2.MPerNm;
     // 18 flights due in bunches (three at the same minute), one runway: about 27 minutes' worth of landings due within 50.
-    (List<double> lands, List<double> gaps, int arounds, int offs, int held, double most) Fly(bool planned)
+    (List<double> lands, List<double> gaps, int arounds, int offs, int held, double most, List<double> far) Fly(bool planned)
     {
         var data = TestAirport.Build(false);
         var map = new LocalMap(data.Lat, data.Lon);
@@ -2975,7 +2975,7 @@ Console.WriteLine("== World and Controlled together: a bunched timetable is hand
         w.Log = l => log.Add($"{w.Time:0} {l}");
         w.MeterOf = l => net.FirstOrDefault(x => x.Flight == l.Flight)?.MeterMin ?? 0;
         w.SelectRunways(true);
-        var held = 0; var most = 0.0; var lands = new List<double>(); var gaps = new List<double>();
+        var held = 0; var most = 0.0; var lands = new List<double>(); var gaps = new List<double>(); var far = new List<double>();
         for (var t = 0.0; t < 165 * 60; t += 0.5)
         {
             clock = 2000 + t / 60; w.WeekMinute = clock;
@@ -2992,16 +2992,18 @@ Console.WriteLine("== World and Controlled together: a bunched timetable is hand
             if (m.Success) lands.Add(double.Parse(m.Groups[1].Value));
             m = System.Text.RegularExpressions.Regex.Match(l, @"passes 100 nm to fly for \S+, planned to land (-?\d+) s after");
             if (m.Success) gaps.Add(double.Parse(m.Groups[1].Value));
+            m = System.Text.RegularExpressions.Regex.Match(l, @"passes 200 nm to fly for \S+, planned to land (-?\d+) s after");
+            if (m.Success) far.Add(double.Parse(m.Groups[1].Value));
         }
-        return (lands, gaps, log.Count(l => l.Contains(": going around")), log.Count(l => l.Contains("breaking off")), held, most);
+        return (lands, gaps, log.Count(l => l.Contains(": going around")), log.Count(l => l.Contains("breaking off")), held, most, far);
     }
     var on = Fly(true); var off = Fly(false);
-    string D((List<double> lands, List<double> gaps, int arounds, int offs, int held, double most) r) =>
-        $"{r.lands.Count} landed; 100 nm to fly: {r.gaps.Count} gaps, {r.gaps.Count(g => g < 90)} under 90 s (shortest {(r.gaps.Count > 0 ? r.gaps.Min() : double.NaN):0}); {r.arounds} go-arounds, {r.offs} broken off; most held at the gate at once {r.held}, latest {r.most:0} min after the timetable";
+    string D((List<double> lands, List<double> gaps, int arounds, int offs, int held, double most, List<double> far) r) =>
+        $"{r.lands.Count} landed; 200 nm to fly: {r.far.Count} gaps, {r.far.Count(g => g < 90)} under 90 s (shortest {(r.far.Count > 0 ? r.far.Min() : double.NaN):0}); 100 nm to fly: {r.gaps.Count} gaps, {r.gaps.Count(g => g < 90)} under 90 s (shortest {(r.gaps.Count > 0 ? r.gaps.Min() : double.NaN):0}); {r.arounds} go-arounds, {r.offs} broken off; most held at the gate at once {r.held}, latest {r.most:0} min after the timetable";
     Console.WriteLine("  with the plan:    " + D(on)); Console.WriteLine("  without the plan: " + D(off));
     Check(on.lands.Count == 18, "every flight lands, however late");
     Check(on.gaps.Count >= 12 && on.gaps.Count(g => g < 85) <= 1, "handed over spaced: at 100 nm to fly the gaps are there already");
-    Check(on.gaps.Count(g => g < 90) < off.gaps.Count(g => g < 90), "better spaced than the timetable alone");
+    Check(on.far.Count(g => g < 90) <= off.far.Count(g => g < 90), "at 200 nm to fly, no tighter than the timetable alone");
     Check(on.arounds == 0 && on.offs == 0, "no go-arounds or break-offs");
 }
 

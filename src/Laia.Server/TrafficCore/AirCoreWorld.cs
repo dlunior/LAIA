@@ -725,9 +725,11 @@ public sealed partial class TrafficWorld
         }
     }
 
-    /// <summary>Who gets to this runway just before it as things stand (LAIA's arrivals and the pilot), or null.</summary>
     /// <summary>True until the shared arrival plan has been made for this airport once.</summary>
     public bool PlanFirst = true;
+    /// <summary>A whole-sky arrival this airport has already taken over (or landed): no longer the plan's to place.</summary>
+    public bool HasTaken(NetLeg l) => _done.Contains($"A|{l.Reg}|{l.Flight}|{l.DepMin}");
+    /// <summary>Who gets to this runway just before it as things stand (LAIA's arrivals and the pilot), or null.</summary>
     private Flight? AheadByTime(Flight f, RunwayEnd rwy)
     {
         Flight? best = null;

@@ -23,7 +23,7 @@ public static class ArrivalPlanner
         var legs = new List<(NetLeg l, double eta, bool flying)>();
         foreach (var l in arriving)
         {
-            if (mine.Contains(l.Reg) || TrafficWorld.IsCargo(l.Airline) || TrafficWorld.IsCargo(l.Operator) || Perf.For(l.Type).Family == "turboprop") continue;
+            if (mine.Contains(l.Reg) || w.HasTaken(l) || TrafficWorld.IsCargo(l.Airline) || TrafficWorld.IsCargo(l.Operator) || Perf.For(l.Type).Family == "turboprop") continue;
             if (!TrafficWorld.KeepAtLevel(w.Level, l.Reg.Length > 0 ? l.Reg : l.Callsign)) continue;
             var rel = ((NetworkModel.LandingMin(l) - clock) % 10080 + 10080) % 10080;
             // Its timetable time gone by, but held or slowed for the plan: still to come.
