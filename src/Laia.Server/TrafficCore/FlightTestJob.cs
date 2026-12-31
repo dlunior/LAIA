@@ -219,6 +219,7 @@ public sealed class FlightTestJob
             all.Add(""); all.Add("THE AIRPORT'S LOG (seconds into the replay):");
             all.AddRange(r.Log.Take(25000));
             File.WriteAllLines(Path.Combine(OutDir, $"flighttest-{safe}.log"), all);
+            if (r.Tracks.Count > 0) File.WriteAllLines(Path.Combine(OutDir, $"fttracks-{safe}.log"), r.Tracks);
         }
         catch { }
     }

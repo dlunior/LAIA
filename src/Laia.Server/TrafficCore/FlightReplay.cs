@@ -17,6 +17,8 @@ public sealed class FlightResult
     public double Minutes { get; set; }
     public List<string> Log { get; } = new();
     public List<string> NoticesShown { get; } = new();
+    /// <summary>Every arrival within 60 nm and the pilot, every 10 s: seconds, callsign, runway, core, nm east, nm north, feet (for the pictures).</summary>
+    public List<string> Tracks { get; } = new();
     /// <summary>What was noted but not failed (e.g. too close at the start as the recording had it).</summary>
     public List<string> Notes { get; } = new();
     public bool Passed => Failures.Count == 0;
@@ -144,6 +146,14 @@ public static class FlightReplay
             w.Step(0.5);
             checks.Step(now);
             // Against the real bands every 10 s (step 1: measuring only).
+            if ((int)Math.Round(w.Time * 2) % 20 == 0 && res.Tracks.Count < 60000)
+            {
+                foreach (var f in w.Flights)
+                    if (f.Kind == "arrival" && !f.Done && !f.OnGround && f.Pos.Length < 60 * Geo2.MPerNm)
+                        res.Tracks.Add(FormattableString.Invariant($"{w.Time:0},{f.Callsign},{f.Rwy?.Ident},{(f.AirCore || f.RealGoAround ? "new" : "old")},{f.Pos.X / Geo2.MPerNm:0.00},{f.Pos.Y / Geo2.MPerNm:0.00},{f.AltFt:0}"));
+                if (w.UserPos is { } tup && !w.UserOnGround && tup.Length < 60 * Geo2.MPerNm)
+                    res.Tracks.Add(FormattableString.Invariant($"{w.Time:0},{c.UserCallsign},,you,{tup.X / Geo2.MPerNm:0.00},{tup.Y / Geo2.MPerNm:0.00},{w.UserAltFt:0}"));
+            }
             if (bands is not null && (int)Math.Round(w.Time * 2) % 20 == 0) BandStep(w, bands, res, now, winds);
             // What the pilot was shown, as it changed (for the review).
             foreach (var n in w.Notices)
