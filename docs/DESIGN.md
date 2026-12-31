@@ -1050,3 +1050,11 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - Order around the pilot: a tie far out goes behind him; one's own delay behind others counts beyond 80 nm; one put behind him stays there unless it would land 3–5 minutes sooner; no rule speeds it up past him.
 - Library tracks that end at the other end of the runway aren't used; compression and landing gaps are measured to the threshold.
 
+
+**After 0.1.405 — the pilot seen like radar, approach worked live, no full circles (agreed with the user, 31 Dec).**
+- The pilot (UserChart.cs): the true track from positions, not the nose; on his filed STAR, transition and approach the miles left are the chart's, with its speeds and limits, his own measured speeds and the wind. Off it, the real flights from where he is, as before. A STAR that ends in vectors (KEWR FLOSI) is only as good as the vectors.
+- Who is in front of him is who is physically in front, by angle; one there is moved behind only when it would land 5 minutes later.
+- Approach live (ApproachControl.cs), inside 45 flying miles: no landing time. Every 4 s each arrival still to turn in is asked how much room it would have as it rolls onto the final behind the one ahead (the J-ring): enough, it turns; short, it goes on to a later real turn; short by more than speed can take, a longer real way now; plenty of room and one waiting behind, an earlier real turn, once. ATPA speeds from 45 miles. The planner is used in there only for a conflict coming. Outside, slots as in 0.1.405.
+- LoopGuard.cs: real flights that turned 325° or more one way aren't in the library; no way given may do it, counting what was just flown; small circles in a joined way are cut out. The old hold and 360 code is deleted. A flight test with a full circle fails.
+- Live map: the pilot's radar tag (1, 2, 3 min trend line, expected way in, who he follows, miles, closing).
+- Flight tests: each on its own parallel runway isn't a loss when one is already touching down.
