@@ -56,42 +56,8 @@ public sealed partial class TrafficWorld
         return Math.Max(0, FinalNeedNm(lead, f) + compressionNm * Math.Clamp(toGoNm / 12, 0.3, 1) - (toGoNm - ltg));
     }
 
-    /// <summary>Every 6 s, for each arrival still to turn in: where it will roll onto the final, and its J-ring there. Short: it is planned
-    /// again at once — the next real turn-in out that is clear.</summary>
-    private void JRingWatch()
-    {
-        var nm = Geo2.MPerNm;
-        foreach (var f in Flights)
-        {
-            if (f.Kind != "arrival" || f.Done || f.OnGround || f.Path is not { } path || f.Rwy is not { } rwy) { f.JRingNm = double.NaN; continue; }
-            var dth = (f.ThrS - f.S) / nm;
-            if (!UseAirCore || dth is > 45 or < 4 || LinedUp(f) || FinalLead(f) is not { } lead) { f.JRingNm = double.NaN; continue; }
-            if (Time - f.JRingAt < 6) continue;
-            f.JRingAt = Time;
-            // Where its way rolls onto the final.
-            var join = double.NaN;
-            for (var s = f.S; s < f.ThrS; s += 0.25 * nm)
-            {
-                var a = path.At(s);
-                if (rwy.Along(a.p) < 0 && Math.Abs(rwy.Offset(a.p)) < 0.35 * nm && Math.Abs(Geo2.Diff(a.dir, rwy.Heading)) < 30) { join = s; f.JRingPos = a.p; break; }
-            }
-            if (double.IsNaN(join)) { f.JRingNm = double.NaN; continue; }
-            var toGo = (f.ThrS - join) / nm;
-            var t = Math.Max(0, EtaToThreshold(f, dth) - EtaToThreshold(f, toGo));
-            f.JRingNm = FinalNeedNm(lead, f);
-            f.JRingShortNm = JRingShort(f, lead, t, toGo, Bands?.For(rwy.Ident, true)?.CompressionNm ?? 1.7);
-            var before = (join - f.S) / nm;
-            if (f.JRingShortNm > 0.3 && f.AirCore && !TurnedIn(f, dth) && before < 25 && Time - f.JRingAsked > 20)
-            {
-                f.JRingAsked = Time; f.AirCoreUrgent = true;
-                if (_airCoreNoted.Add("jring" + f.Callsign + lead.Callsign))
-                    Log($"{f.Callsign}: J-ring — rolling onto the final {toGo:0.0} nm out, {f.JRingShortNm:0.0} nm short of the room behind {lead.Callsign} ({f.JRingNm:0.0} needed and this field's compression); looking for a later real turn-in");
-            }
-        }
-    }
-
     /// <summary>
-    /// ATPA: behind another inside 25 flying miles, the gap as that one crosses the threshold if both go on as planned, against the miles
+    /// ATPA: behind another inside the live approach (45 flying miles), the gap as that one crosses the threshold if both go on as planned, against the miles
     /// wanted; the speed that makes it (never inside 5 miles, 7110.65 5-7-2). Returns the target airspeed. Its cone for the map: how
     /// many miles it needs, how many it has, and whether it will hold ("ok"), needs watching ("warn": short within 45 s) or acting
     /// on ("alert": within 24 s, or short now).
@@ -99,7 +65,7 @@ public sealed partial class TrafficWorld
     private double Atpa(Flight f, double targetIas, double dth)
     {
         f.AtpaState = "";
-        if (!UseAirCore || f.Kind != "arrival" || f.OnGround || dth is > 25 or < 0.5 || f.Rwy is not { } rwy || FinalLead(f) is not { } lead) return targetIas;
+        if (!UseAirCore || f.Kind != "arrival" || f.OnGround || dth is > LiveNm or < 0.5 || f.Rwy is not { } rwy || FinalLead(f) is not { } lead) return targetIas;
         var nm = Geo2.MPerNm;
         var leadD = lead == UserArr ? LeadToGo(lead, 0) : (lead.ThrS - lead.S) / nm;
         if (double.IsNaN(leadD) || leadD < 0.1 || leadD > dth) return targetIas;
@@ -142,5 +108,5 @@ public sealed partial class TrafficWorld
 
     /// <summary>For the landed line: how often its route was changed on the way in (agreed: more than about four means the spacing
     /// was wrong earlier).</summary>
-    private static string RouteChangesReport(Flight f) => f.AirCore ? $"; route changed {f.RouteChanges} times{(f.RouteChanges > 4 ? " — more than it should need" : "")}" : "";
+    private static string RouteChangesReport(Flight f) => f.AirCore ? $"; {(f.TurnSteps > 0 ? $"base turn moved {f.TurnSteps} times; " : "")}route changed {f.RouteChanges} times{(f.RouteChanges > 4 ? " — more than it should need" : "")}" : "";
 }

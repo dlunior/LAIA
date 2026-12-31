@@ -113,7 +113,8 @@ public sealed partial class TrafficWorld
         {
             var need = Math.Max(30, EarliestSlot(rwy.Runway, Time + f.EtaSec, f) - (Time + f.EtaSec));
             f.AirCoreRetimeAt = -1e9;
-            var left = AirCoreRetime(f, need, why);
+            f.BreakingOff = true; double left;
+            try { left = AirCoreRetime(f, need, why); } finally { f.BreakingOff = false; }
             if (!double.IsNaN(left) && left < need * 0.6) { f.LastVector = Time; f.LastTrombone = Time; return true; }
         }
         // A real flight's longer way in from about here, the one nearest the time to lose that's clear of everyone.
@@ -382,6 +383,7 @@ public sealed partial class TrafficWorld
     {
         if (f.Rwy is not { } rwy || Bands?.For(rwy.Ident, true) is not { } band) return double.NaN;
         if (Math.Abs(addSec) < 10) return 0;
+        if (LiveApproach(f) && !f.BreakingOff && !why.StartsWith("landing after")) return addSec;   // approach moves the turn itself (ApproachControl.cs)
         if (Time - f.AirCoreRetimeAt < 20) return f.AirCoreLeft;
         // Another way only for what speed can't do, and not again straight after the last (31 Dec flight test, CYVR: WJA119 changed its
         // way 15 times): 30 s or more to lose, a minute to make up.
@@ -844,7 +846,7 @@ public sealed partial class TrafficWorld
         WatchGates();
         if (!UseAirCore) return;
         AirCoreReport();
-        JRingWatch();
+        ApproachLive();
         var n = 0; var spent = 0.0;
         // Those already on the way in when it came on (30 Dec, KDEN: 16 of 64 on it five minutes after its bands arrived): two a pass,
         // each tried again after 5 minutes when no real way fitted.
@@ -862,7 +864,8 @@ public sealed partial class TrafficWorld
                      .OrderByDescending(x => x.AirCoreUrgent).ThenBy(x => x.AirCorePlannedAt).ToList())
         {
             if (n >= 3) break;
-            if (!f.AirCoreUrgent && Time - f.AirCorePlannedAt < 60) continue;
+            // Near in, only for a conflict coming: approach works the rest live.
+            if (!f.AirCoreUrgent && (Time - f.AirCorePlannedAt < 60 || LiveApproach(f))) continue;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             try { AirCorePlan(f, f.AirCoreUrgent ? "traffic predicted too close" : "the minute's look ahead"); } catch (Exception ex) { Log($"{f.Callsign}: planning clear failed: {ex.Message}"); }
             var ms = sw.Elapsed.TotalMilliseconds; _acPlans++; _acMs += ms; _acMax = Math.Max(_acMax, ms);

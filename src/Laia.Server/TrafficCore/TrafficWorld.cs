@@ -154,7 +154,7 @@ public sealed class Flight
     public double JRingNm = double.NaN, JRingShortNm, JRingAt = -1e9, JRingAsked = -1e9, AtpaNeedNm = double.NaN, AtpaGapNm = double.NaN;
     public V2 JRingPos; public string AtpaState = "";
     /// <summary>Times its route was changed in flight by the planner.</summary>
-    public int RouteChanges; public double RouteChangedAt = -1e9, ScaleAt = -1e9, SpeedLogAt = -1e9, SpeedLogDv;
+    public int RouteChanges, TurnSteps, TurnedEarly; public double TurnAskedAt = -1e9; public bool BreakingOff; public double RouteChangedAt = -1e9, ScaleAt = -1e9, SpeedLogAt = -1e9, SpeedLogDv;
     public string AirCoreHow = "", AirCorePlanNote = "";
     public double[] AirCoreLo = Array.Empty<double>(), AirCoreGo = Array.Empty<double>(); public AirCore.Way? AirCoreLoFor;
     /// <summary>The ways in inside the real-data cone (shortest first), and how far inside the one flown is.</summary>
@@ -10891,6 +10891,8 @@ public sealed partial class TrafficWorld
         // On the new core as on the old: small steady speed steps against its slot, looked at every 5 s, as a share of the real speeds and
         // never under the real slowest (31 Dec flight test, KDEN: its planner's once-a-minute 5% steps left arrivals up to 4 minutes off
         // their slot at 100 nm, where these leave most within 5 s). Its planner far out only picks the way.
+        // Inside 45 miles approach works live (ApproachControl.cs): spacing behind the one ahead, not a time.
+        if (LiveApproach(f)) { f.SlowDv = 0; f.Mgr = f.Phase == "holding" ? "holding" : "sequenced"; return; }
         var most = UseAirCore && f.AirCore && !f.InSeq ? 70.0 : 40.0;
         var old = f.SlowDv;
         // One decision per arrival close in (KMSP, 24 Nov, SWA696: its base turn was brought in for a gap too big
