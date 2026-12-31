@@ -45,6 +45,7 @@ public sealed partial class TrafficWorld
 
     /// <summary>An arrival just made that has no real way in although its runway has real tracks: not flown (user, 30 Dec).</summary>
     internal bool NoRealWayIn(Flight f) => UseAirCore && !f.AirCore && !f.Test && f.Kind == "arrival" && f.Rwy is { } r && Bands?.For(r.Ident, true) is not null;
+    private readonly Dictionary<Flight, double> _acTried = new();
     private readonly Dictionary<string, int> _acOld = new();
     /// <summary>Counts what still used LAIA's old rules, or was put off, while the air core is on.</summary>
     private void AirCoreOld(string what) { if (UseAirCore) lock (_acOld) _acOld[what] = _acOld.GetValueOrDefault(what) + 1; }
@@ -163,9 +164,12 @@ public sealed partial class TrafficWorld
         var lead = new List<V2>();
         var p0 = start;
         // The real route between the airports first, until it meets the band.
-        if (f.Via is { Count: > 0 } via)
+        // Only what's still ahead of it, and only far out (30 Dec, KDEN: FFT4766, given a new way 39 nm out, got its whole route from
+        // the other airport put in front of it — 662 nm to land; UAL1435 387 nm).
+        if (f.Via is { Count: > 0 } via && (start - rwy.Threshold).Length > 60 * nm)
             foreach (var v in via)
             {
+                if ((v - rwy.Threshold).Length > (p0 - rwy.Threshold).Length - nm) continue;
                 var dirV = (v - p0).Bearing;
                 if (RealBands.Look(band, p0, dirV).Inside) break;
                 lead.Add(v); p0 = v;
@@ -185,11 +189,44 @@ public sealed partial class TrafficWorld
             if (_airCoreNoted.Add("gate" + f.Callsign)) Log($"{f.Callsign}: its median way to {rwy.Ident} leaves the real band {outAt:0} nm after joining it — not given; LAIA's own rules for it");
             return false;
         }
+        // One already near the field: not a way that loops, or leaves the final it's on.
+        if (f.Path is not null && (f.Pos - start).Length < nm && (start - rwy.Threshold).Length < 60 * nm && WayProblem(f, rwy, way.Pts) is { } wp)
+        {
+            if (_airCoreNoted.Add("loop" + f.Callsign + rwy.Ident)) Log($"{f.Callsign}: the real way to {rwy.Ident} from here isn't given — {wp}");
+            return false;
+        }
         SetAirCoreWay(f, rwy, band, lead.Prepend(start).Concat(way.Pts.Skip(1)).ToList(),
             Enumerable.Repeat(double.NaN, lead.Count + 1).Concat(way.Alt.Skip(1)).ToList(),
             Enumerable.Repeat(double.NaN, lead.Count + 1).Concat(way.Gs.Skip(1)).ToList(), way.How, way.MinAircraft);
         f.AirCoreHow = way.How; f.AirCoreUrgent = true;   // planned clear at the next pass, with everyone in place
         return true;
+    }
+
+    /// <summary>
+    /// Why a new way isn't given to an aircraft in the air, or null (30 Dec, KDEN, the first live arrival: UAL566 established 14 nm out
+    /// was sent back round a "longer downwind" of 614° of turning; the new core was inside the real tracks 85% of the time against
+    /// 95% for the old): one lined up on its final stays on it; no turning straight back; and with what it has flown, no
+    /// more turning within 30 nm than 98 in 100 real arrivals to the runway do.
+    /// </summary>
+    private string? WayProblem(Flight f, RunwayEnd rwy, List<V2> pts)
+    {
+        var nm = Geo2.MPerNm;
+        if (LinedUp(f) && pts.Any(p => Math.Abs(rwy.Offset(p)) > 0.8 * nm)) return "it's lined up on its final and would leave it";
+        var run = 0.0;
+        for (var i = 1; i < pts.Count && run < 3 * nm; i++)
+        {
+            var seg = pts[i] - pts[i - 1];
+            if (seg.Length < 0.2 * nm) continue;
+            run += seg.Length;
+            if (Math.Abs(Geo2.Diff(f.Heading, seg.Bearing)) > 110) return "it would turn straight back";
+        }
+        var most = ShapeReference("arrival", rwy) is { N: >= 30 } tref ? tref.TurnP98 : 330;
+        double Turning(IEnumerable<V2> q) { var w = q.ToList(); return w.Count >= 3 ? TrackShape.Turning(TrackShape.Resample(TrackShape.Inside(w, rwy.Threshold, true))) : 0; }
+        var flown = f.Flown.Where(q => (q.p - rwy.Threshold).Length < TrackShape.RadiusNm * nm).Select(q => q.p).ToList();
+        var turn = Turning(flown.Concat(pts));
+        // One that has already turned that much (moved runways, held): judged on the new way alone.
+        if (turn > most && Turning(flown) > most * 0.6) turn = Turning(pts) + 60;
+        return turn > most ? $"it would turn {turn:0}° in all, more than real arrivals do ({most:0}° at most)" : null;
     }
 
     /// <summary>
@@ -338,9 +375,11 @@ public sealed partial class TrafficWorld
         if (Time - f.AirCoreRetimeAt < 20) return f.AirCoreLeft;
         f.AirCoreRetimeAt = Time;
         var tail = TailwindKt(f.AltFt, f.Heading);
-        var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail);
+        var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, 16);
         if (opts.Count < 2) { f.AirCoreLeft = addSec; return addSec; }
         var nowSec = (opts.FirstOrDefault(o => !o.How.StartsWith("an earlier") && !o.How.StartsWith("the downwind")) ?? opts[0]).Seconds;
+        opts = opts.Where(o => WayProblem(f, rwy, o.Pts) is null).ToList();
+        if (opts.Count == 0) { f.AirCoreLeft = addSec; return addSec; }
         var pick = opts.OrderBy(o => Math.Abs(o.Seconds - nowSec - addSec)).First();
         var got = pick.Seconds - nowSec;
         if (Math.Abs(got) < 10 || Math.Abs(addSec - got) >= Math.Abs(addSec)) { f.AirCoreLeft = addSec; return addSec; }
@@ -527,7 +566,11 @@ public sealed partial class TrafficWorld
         if (UserArr is not null && _pwCum.Length > 1) { var model = UserS(15) / 15; if (model > 1) uScale = Math.Clamp(UserGs * Kt / model, 0.6, 1.0); }
         var nm = Geo2.MPerNm;
         var tail = TailwindKt(f.AltFt, f.Heading);
-        var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, 6);
+        // More of the longer real ways when it has time to lose behind the one ahead (30 Dec: six were tried, the longer downwinds
+        // often not among them, and the spacing ran out on the final — 24 go-arounds in 232 landings against 8 in 230).
+        var ahead0 = f.Seq > 1 ? Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.Seq == f.Seq - 1) : null;
+        var short0 = ahead0 is not null && ahead0.EtaSec > 0 && f.EtaSec > 0 ? ahead0.EtaSec + ThresholdGapNeeded(ahead0, f, forDepartures: false) + 10 - f.EtaSec : 0;
+        var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, short0 > 30 ? 16 : 6);
         if (opts.Count == 0) return;
         var median = opts.FirstOrDefault(o => !o.How.StartsWith("an earlier") && !o.How.StartsWith("the downwind")) ?? opts[0];
         // The way it's flying now is one of the choices, and the one kept unless another is clearly better (30 Dec: picked afresh every
@@ -540,8 +583,10 @@ public sealed partial class TrafficWorld
             if (cw.Pts.Count - from >= 3 && (cw.Pts[from] - f.Pos).Length < 8 * nm)
                 current = new AirCore.Way(new[] { f.Pos }.Concat(cw.Pts.Skip(from)).ToList(), new[] { double.NaN }.Concat(cw.Alt.Skip(from)).ToList(),
                     new[] { cw.Gs[from] }.Concat(cw.Gs.Skip(from)).ToList(), rem, cw.MinAircraft, cw.How);
-            if (current is not null) opts = new[] { current }.Concat(opts).ToList();
         }
+        if ((f.Pos - rwy.Threshold).Length < 60 * nm) opts = opts.Where(o => WayProblem(f, rwy, o.Pts) is null).ToList();
+        if (current is not null) opts = new[] { current }.Concat(opts).ToList();
+        if (opts.Count == 0) return;   // it keeps the way it has
         var others = Flights.Where(o => o != f && !o.Done && !o.OnGround && o.Path is not null && (o.Pos - f.Pos).Length < 80 * nm && Math.Abs(o.AltFt - f.AltFt) < 6000).ToList();
         var userOn = UserArr is not null && UserPos is { } up0 && !UserOnGround && (up0 - f.Pos).Length < 80 * nm && Math.Abs(UserAltFt - f.AltFt) < 12000 && _pwCum.Length > 1;
         // The one it follows to the runway, the pilot included (30 Dec, KLAX FFT3308: behind the pilot for 25L, yet sped up to 105%
@@ -562,7 +607,9 @@ public sealed partial class TrafficWorld
             foreach (var sc in new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 })
             {
                 if (sc < 1 && Time < f.UserBoostUntil) continue;   // the pilot is catching it: not slowed
-                double score = (ReferenceEquals(w, current) ? -25 : 0) + Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40, minSep = double.MaxValue, minUser = double.MaxValue, minUserT = double.NaN, minUserNeed = 0; V2 minUserP = default; double minUserDir = 0;
+                double score = (ReferenceEquals(w, current) ? -25 : 0) + Math.Abs(w.LengthNm - median.LengthNm) * 0.3 + Math.Abs(1 - sc) * 40
+                    + (current is null ? 0 : Math.Abs(sc - f.AirCoreScale) * 60),   // steady: speeds went 70% → 105% → 80% minute by minute (KDEN)
+                    minSep = double.MaxValue, minUser = double.MaxValue, minUserT = double.NaN, minUserNeed = 0; V2 minUserP = default; double minUserDir = 0;
                 double lands = 0;
                 for (var i = 1; i < w.Pts.Count; i++) lands += (cum[i] - cum[i - 1]) / nm / Math.Max(Math.Max(100, lo[i]), (double.IsNaN(w.Gs[i]) ? 200 : w.Gs[i]) * sc) * 3600;
                 if (!double.IsNaN(landNoSooner)) score += Math.Min(400, Math.Max(0, landNoSooner - lands)) * 1.5;
@@ -662,6 +709,18 @@ public sealed partial class TrafficWorld
         if (!UseAirCore) return;
         AirCoreReport();
         var n = 0; var spent = 0.0;
+        // Those already on the way in when it came on (30 Dec, KDEN: 16 of 64 on it five minutes after its bands arrived): two a pass,
+        // each tried again after 5 minutes when no real way fitted.
+        foreach (var f in Flights.Where(x => !x.AirCore && !x.Test && x.Kind == "arrival" && !x.Done && !x.OnGround && x.Path is not null && x.Rwy is not null && x.Phase != "go-around" && !x.WentAround
+                     && !x.RealGoAround && (x.ThrS - x.S) / Geo2.MPerNm > 30 && (!_acTried.TryGetValue(x, out var at) || Time - at > 300)).OrderBy(x => x.ThrS - x.S).Take(2).ToList())
+        {
+            _acTried[f] = Time;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            try { if (TryAirCorePath(f, f.Rwy!, f.Pos)) { f.S = 0; f.Frozen = false; f.EtaAt = -99; RefreshEta(f); } } catch (Exception ex) { Log($"{f.Callsign}: not moved to the air core: {ex.Message}"); }
+            spent += sw.Elapsed.TotalMilliseconds;
+            if (spent > 40 && LivePlanning) return;
+        }
+        if (_acTried.Count > 200) foreach (var gone in _acTried.Keys.Where(x => x.Done).ToList()) _acTried.Remove(gone);
         foreach (var f in Flights.Where(x => x.AirCore && x.Kind == "arrival" && !x.Done && !x.OnGround && x.Path is not null && x.Phase != "go-around" && !x.WentAround && (x.ThrS - x.S) / Geo2.MPerNm > 6)
                      .OrderByDescending(x => x.AirCoreUrgent).ThenBy(x => x.AirCorePlannedAt).ToList())
         {

@@ -1018,3 +1018,10 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - Bands for every airport with real tracks, not only the 69 hubs: the tracks to 200 nm of the others are fetched from the Collector when their bands are built.
 - The Hub looks at the Learning PC every 10 minutes (was an hour).
 - Admin page: the air core's line shows the traffic airport and the destination; "nothing learned yet" no longer stands before the real tracks' figures; the log says when an airport is on the old rules for want of bands.
+
+**0.1.405 — the new core's first live arrival (KDEN, 30 Dec): inside the real tracks 85% of the time within 40 nm against 95% for the old core and 98% for real flights.**
+- A new way given within 60 nm no longer has the route from the other airport put in front of it (FFT4766: 662 nm to land from 39 nm out).
+- No new way for one lined up on its final that leaves it, that turns straight back, or that with what it has flown turns more than 98 in 100 real arrivals do.
+- Up to 16 real ways tried (was 6) when it has more than 30 s to lose behind the one ahead.
+- The speed share steady from look to look (it went 70% to 105% and back each minute).
+- Arrivals already flying when the core comes on are moved to it, two every 2 s, more than 30 flying miles out.
