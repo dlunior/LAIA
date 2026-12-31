@@ -10715,7 +10715,7 @@ public sealed partial class TrafficWorld
                 continue;
             }
             // In front of him on his own way, near: it stays ahead whatever the times say (KORD–KSEA, 13 Dec).
-            bool InFront() { var v = o.Pos - me.Pos; return v.Length < 30 * Geo2.MPerNm && V2.Dot(v, ux) > 2 * Geo2.MPerNm && Math.Abs(v.X * ux.Y - v.Y * ux.X) < 8 * Geo2.MPerNm && Math.Abs(Geo2.Diff(o.Heading, me.Heading)) < 60; }
+            bool InFront() { var v = o.Pos - me.Pos; return v.Length < 30 * Geo2.MPerNm && V2.Dot(v, ux) > Math.Max(1.5 * Geo2.MPerNm, 0.3 * v.Length) && Math.Abs(Geo2.Diff(o.Heading, me.Heading)) < 75; }
             var behind = o.BehindUser;
             void Behind(string why)
             {

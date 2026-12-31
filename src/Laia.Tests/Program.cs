@@ -4915,7 +4915,7 @@ Console.WriteLine("== KORD–KSEA (13 Dec): the order around the user is sticky 
     w.UserTrack = ai.Heading; w.UserGs = Math.Max(ai.Gs, 250) + 40;
     for (var t = 0.0; t < 240; t += 0.5) { w.Step(0.5); w.UserPos = w.UserPos.Value + V2.FromBearing(w.UserTrack) * (w.UserGs * 0.5144 * 0.5); w.UserTrack = ai.Heading; }
     var flips = log.Count(x => x.StartsWith(ai.Callsign + ": moved") || x.StartsWith(ai.Callsign + ": now behind") || x.StartsWith(ai.Callsign + ": re-sequenced behind"));
-    foreach (var x in log.Where(x => x.Contains(ai.Callsign + ":") && x.Contains("(you)")).Take(6)) Console.WriteLine("  " + x);
+    foreach (var x in log.Where(x => x.Contains(ai.Callsign + ":") && x.Contains("(you)")).Take(14)) Console.WriteLine("  " + x);
     Check(!ai.BehindUser && flips == 0, $"the AI ahead stays ahead of the user ({flips} changes)");
 }
 
