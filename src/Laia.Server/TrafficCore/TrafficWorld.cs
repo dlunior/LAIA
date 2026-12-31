@@ -10709,6 +10709,8 @@ public sealed partial class TrafficWorld
                 }
                 continue;
             }
+            // In front of him on his own way, near: it stays ahead whatever the times say (KORD–KSEA, 13 Dec).
+            bool InFront() { var v = o.Pos - me.Pos; return v.Length < 30 * Geo2.MPerNm && V2.Dot(v, ux) > 2 * Geo2.MPerNm && Math.Abs(v.X * ux.Y - v.Y * ux.X) < 3 * Geo2.MPerNm && Math.Abs(Geo2.Diff(o.Heading, me.Heading)) < 30; }
             var behind = o.BehindUser;
             void Behind(string why)
             {
@@ -10729,7 +10731,7 @@ public sealed partial class TrafficWorld
                 // The pilot's place comes first (agreed 31 Dec): one still far out that would land less than a minute before him goes behind him
                 // (KDEN SKW5849, "ahead" by a tie 300 nm out, was still level with him at the merge). Nearer in, a tie at the runway:
                 // whoever was already ahead in the order stays ahead (user, 13 Dec).
-                if (!oFinal && d > 60 && eO > meEta - 60)
+                if (!oFinal && d > 60 && eO > meEta - 60 && !InFront())
                     Behind($"it lands in {T(eO)}, you in {T(meEta)}: no room for it in front of you");
                 else if (!oFinal && (eO > meEta + TieSec || (Math.Abs(eO - meEta) <= TieSec && o.OrderKey > me.OrderKey)))
                     Behind($"it lands in {T(eO)}, you in {T(meEta)}; it takes {Math.Max(0, meEta + ThresholdGapNeeded(me, o, forDepartures: false) - own):0} s");
@@ -10770,7 +10772,7 @@ public sealed partial class TrafficWorld
             }
             var frozen = d < FrozenNm || du < FrozenNm;
             // Far out, one that has drifted level with him gives way (no room for it in front).
-            var other = behind ? eO < meEta - SwapBy : eO > meEta + (d > 80 && du > 60 && sameRwy ? -30 : SwapBy);
+            var other = behind ? eO < meEta - SwapBy : eO > meEta + (d > 80 && du > 60 && sameRwy && !InFront() ? -30 : SwapBy);
             // One kept behind has been slowed for him: only on its own, undelayed, time does it ever go ahead again.
             if (!other || frozen) o.UserSwapSince = double.NaN;
             else if (double.IsNaN(o.UserSwapSince)) o.UserSwapSince = Time;
