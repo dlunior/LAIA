@@ -4784,7 +4784,7 @@ Console.WriteLine("== Real bands (29 Dec, the hard rule): where real arrivals fl
 Console.WriteLine("== No full circles (31 Dec): real flights that went round aren't ways in, small circles cut out");
 {
     var nm = Geo2.MPerNm; var line = Enumerable.Range(0, 40).Select(i => new V2(0, (-60 + i) * nm)).ToList();
-    var round = line.Take(20).Concat(Enumerable.Range(1, 11).Select(k => new V2(3 * nm, -41 * nm) + V2.FromBearing(270 + k * 30, 3 * nm))).Concat(line.Skip(19)).ToList();
+    var round = line.Take(20).Concat(Enumerable.Range(1, 11).Select(k => new V2(3 * nm, -41 * nm) + V2.FromBearing(270 + k * 30, 3 * nm))).Concat(line.Skip(20)).ToList();
     Check(LoopGuard.Turning(line) < 5 && LoopGuard.Turning(round) >= LoopGuard.Circle, $"a 360 is seen ({LoopGuard.Turning(round):0} degrees of turning)");
     var down = Enumerable.Range(0, 20).Select(i => new V2(5 * nm, i * nm)).Concat(Enumerable.Range(0, 20).Select(i => new V2(0, (19 - i) * nm))).ToList();
     Check(LoopGuard.Turning(down) is > 150 and < 200, $"a downwind and base isn't one ({LoopGuard.Turning(down):0} degrees)");
