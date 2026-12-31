@@ -10694,7 +10694,8 @@ public sealed partial class TrafficWorld
             var eO = double.IsNaN(o.EtaSec) || o.EtaSec <= 0 ? own : o.EtaSec;
             // Its own delay included: ahead of him in the order, but with a landing time behind those before it that is later than his (31 Dec
             // flight test, KDEN: SKW5430, 4 minutes to lose behind others and kept from slowing because he was behind it, met him at the merge).
-            if (!o.BehindUser && o.UserSideKnown && o.FrozenSlot > Time && d > 25) eO = Math.Max(eO, o.FrozenSlot - Time);
+            // Only while there's still the distance to take it behind him (nearer in it's who really gets there first).
+            if (!o.BehindUser && o.UserSideKnown && o.FrozenSlot > Time && d > 80) eO = Math.Max(eO, o.FrozenSlot - Time);
             var oFinal = d < 25 && o.Rwy is { } orw && Math.Abs(orw.Offset(o.Pos)) < 0.6 * Geo2.MPerNm && orw.Along(o.Pos) < 0 && Math.Abs(Geo2.Diff(o.Heading, orw.Heading)) < 30;
             if (o.Rejoin || o.WentAround)
             {
@@ -10775,7 +10776,8 @@ public sealed partial class TrafficWorld
             }
             var frozen = d < FrozenNm || du < FrozenNm;
             // Far out, one that has drifted level with him gives way (no room for it in front).
-            var other = behind ? eO < meEta - SwapBy : eO > meEta + (d > 80 && du > 60 && sameRwy && !InFront() ? -30 : SwapBy);
+            var other = behind ? eO < meEta - (Time - o.BehindUserAt < 900 ? 300 : 180) :   // behind stays behind: slowed for him, or held up by others, its own time says little (it went behind, ahead and behind again)
+                 eO > meEta + (d > 80 && du > 60 && sameRwy && !InFront() ? -30 : SwapBy);
             // One kept behind has been slowed for him: only on its own, undelayed, time does it ever go ahead again.
             if (!other || frozen) o.UserSwapSince = double.NaN;
             else if (double.IsNaN(o.UserSwapSince)) o.UserSwapSince = Time;
