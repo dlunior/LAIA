@@ -57,6 +57,28 @@ public sealed class RealBands
         /// direction, each [x, y, height, ground speed]… (nm × 100 in the airport's frame) — flown when no way through the
         /// spots is found, so there's always a real one.</summary>
         public List<int[]> Flown { get; set; } = new();
+        /// <summary>The route library (agreed with the user, 31 Dec): real arrivals' own ways in, every kind of way controllers use here with
+        /// how many flew it. LAIA's arrivals fly these.</summary>
+        public List<RouteFlight> Library { get; set; } = new();
+        /// <summary>How much of the gap real pairs here lose between the second rolling onto the final and the first landing: enough
+        /// for three in four (nm; NaN-free: 1.7, the figure for 32 airports, when too few pairs).</summary>
+        public double CompressionNm { get; set; } = 1.7;
+        private List<LibTrack>? _lib;
+        /// <summary>The library's flights unpacked, with the flying miles to go at each point.</summary>
+        internal List<LibTrack> Lib()
+        {
+            if (_lib is { } have) return have;
+            var l = new List<LibTrack>(Library.Count);
+            foreach (var f in Library)
+            {
+                var p = Unpack(f.P);
+                if (p.Count < 6) continue;
+                var go = new double[p.Count];
+                for (var i = p.Count - 2; i >= 0; i--) go[i] = go[i + 1] + (p[i + 1].p - p[i].p).Length / Geo2.MPerNm;
+                l.Add(new LibTrack(p, go, Math.Max(0.1, f.N)));
+            }
+            return _lib = l;
+        }
         /// <summary>Real go-arounds to this runway: from their lowest point on the final, round and back to the landing.</summary>
         public List<int[]> GoArounds { get; set; } = new();
         private Dictionary<(int, int, int, int), int[]>? _idx;
@@ -167,14 +189,18 @@ public sealed class RealBands
         var dir = useLong ? longDir : nearDir;
         if (!Directory.Exists(dir)) return null;
         var files = Directory.GetFiles(dir, "*.json.gz");
-        var sig = $"b10:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{(winds is null ? 0 : 1)}";
+        var sig = $"b11:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{(winds is null ? 0 : 1)}";
         var cache = cacheDir is null ? null : Path.Combine(cacheDir, icao + ".json.gz");
+        var kept = new Dictionary<string, List<RouteFlight>>();
         if (cache is not null && File.Exists(cache))
             try
             {
                 using var fs = File.OpenRead(cache); using var gz = new GZipStream(fs, CompressionMode.Decompress);
                 var c = JsonSerializer.Deserialize<RealBands>(gz);
                 if (c?.Signature == sig) return c;
+                // The route library is kept when the bands are made again (user, 31 Dec: it "will get bigger over time"): the Collector
+                // drops its raw days after 90.
+                if (c is not null) foreach (var (k, b0) in c.Bands) if (b0.Library.Count > 0) kept[k] = b0.Library;
             }
             catch { }
         var tracks = new Dictionary<string, List<List<(double t, V2 p, double alt)>>>();
@@ -248,6 +274,11 @@ public sealed class RealBands
             if (list.Count < MinTracks) continue;
             res.Bands[key] = Build(list, winds, key.EndsWith('A'));
             res.Bands[key].Flown = Typical(list, key.EndsWith('A'));
+            if (key.EndsWith('A'))
+            {
+                res.Bands[key].Library = MakeLibrary(list, kept.GetValueOrDefault(key));
+                res.Bands[key].CompressionNm = Compression(list);
+            }
             if (key.EndsWith('A') && apt.Ends.FirstOrDefault(e => key.StartsWith(e.Ident + " ")) is { } ge) res.Bands[key].GoArounds = RealGoArounds(list, ge);
             // Checked against real flights it wasn't built from (29 Dec): built from three days in four, the fourth day's real
             // flights judged against it — how often a real airliner would itself be "outside".
@@ -428,6 +459,93 @@ public sealed class RealBands
         var l = new List<(V2, double, double)>(a.Length / 4);
         for (var i = 0; i + 3 < a.Length; i += 4) l.Add((new V2(a[i] / 100.0 * Geo2.MPerNm, a[i + 1] / 100.0 * Geo2.MPerNm), a[i + 2], a[i + 3] > 0 ? a[i + 3] : double.NaN));
         return l;
+    }
+
+    /// <summary>One real arrival in the route library: the day it flew (days since 1970), how many flights it stands for, and its way
+    /// ([x, y, height, ground speed]…, nm × 100).</summary>
+    public sealed class RouteFlight { public int Day { get; set; } public double N { get; set; } public int[] P { get; set; } = Array.Empty<int>(); }
+    internal sealed record LibTrack(List<(V2 p, double alt, double gs)> P, double[] Go, double N);
+
+    /// <summary>
+    /// The route library for a runway: the real arrivals grouped by the 15° they come from and how much further than straight they
+    /// flew (each 2 nm: another downwind, another turn in), the newest of each group kept, each standing for its share of the
+    /// group's flights. Flights already in the library stay when the raw days are gone; ones over 56 days old (two chart cycles)
+    /// give way to newer ones of their group, and a group nobody has flown for 180 days is dropped.
+    /// </summary>
+    private static List<RouteFlight> MakeLibrary(List<List<(double t, V2 p, double alt)>> list, List<RouteFlight>? kept, int max = 700)
+    {
+        bool Whole(List<(double t, V2 p, double alt)> t)
+        {
+            for (var i = 1; i < t.Count; i++) if ((t[i].p - t[i - 1].p).Length > 8 * Geo2.MPerNm && t[i].p.Length < 60 * Geo2.MPerNm || (t[i].p - t[i - 1].p).Length > 15 * Geo2.MPerNm) return false;
+            return t[0].p.Length > 40 * Geo2.MPerNm;
+        }
+        var all = new Dictionary<(int day, int x, int y, int n), RouteFlight>();
+        foreach (var k in kept ?? new()) if (k.P.Length >= 24) all[(k.Day, k.P[0], k.P[1], k.P.Length)] = k;
+        foreach (var t in list)
+        {
+            if (!Whole(t)) continue;
+            var p = Pack(t);
+            if (p.Length < 24) continue;
+            all.TryAdd(((int)(t[0].t / 86400), p[0], p[1], p.Length), new RouteFlight { Day = (int)(t[0].t / 86400), P = p });
+        }
+        if (all.Count == 0) return new();
+        var newest = all.Values.Max(f => f.Day);
+        (int, int) Group(RouteFlight f)
+        {
+            // From where it passes 40 nm from the field: the direction and the extra miles from there.
+            int i40 = 0;
+            for (var i = 0; i + 3 < f.P.Length; i += 4) if (Math.Sqrt((double)f.P[i] * f.P[i] + (double)f.P[i + 1] * f.P[i + 1]) > 4000) i40 = i;
+            double len = 0;
+            for (var i = i40 + 4; i + 3 < f.P.Length; i += 4) len += Math.Sqrt(Math.Pow(f.P[i] - f.P[i - 4], 2) + Math.Pow(f.P[i + 1] - f.P[i - 3], 2)) / 100;
+            return ((int)(new V2(f.P[i40], f.P[i40 + 1]).Bearing / 15), (int)((len - 40) / 2));
+        }
+        var groups = all.Values.GroupBy(Group).Where(g => g.Max(f => f.Day) > newest - 180).Select(g =>
+        {
+            var recent = g.Where(f => f.Day > newest - 56).ToList();
+            var use = recent.Count >= 10 ? recent : g.ToList();
+            return (n: use.Count, q: new Queue<RouteFlight>(use.OrderByDescending(f => f.Day).ThenBy(f => f.P[0])));
+        }).OrderByDescending(g => g.n).ToList();
+        // A few of every kind of way, more of the common ones: by the square root of how many flew it.
+        var sum = groups.Sum(g => Math.Sqrt(g.n));
+        var res = new List<RouteFlight>();
+        foreach (var (n, q) in groups)
+        {
+            var take = Math.Clamp((int)Math.Round(max * Math.Sqrt(n) / sum), 1, q.Count);
+            var got = Enumerable.Range(0, take).Select(_ => q.Dequeue()).ToList();
+            foreach (var f in got) f.N = (double)n / take;
+            res.AddRange(got);
+        }
+        return res;
+    }
+
+    /// <summary>What three in four real pairs landing under 5 nm apart lose of their gap from the second rolling onto the final to the
+    /// first landing (31 Dec: 1.7 nm over 32 airports; LAX 1.1, DEN 2.2, ORD 2.6).</summary>
+    private static double Compression(List<List<(double t, V2 p, double alt)>> list)
+    {
+        var nm = Geo2.MPerNm; var lost = new List<double>();
+        double[] Go(List<(double t, V2 p, double alt)> a) { var g = new double[a.Count]; for (var i = a.Count - 2; i >= 0; i--) g[i] = g[i + 1] + (a[i + 1].p - a[i].p).Length / nm; return g; }
+        double At(List<(double t, V2 p, double alt)> a, double[] g, double t)
+        {
+            for (var i = a.Count - 1; i > 0; i--) if (a[i - 1].t <= t && t <= a[i].t) return a[i].t - a[i - 1].t > 60 ? double.NaN : g[i - 1] + (g[i] - g[i - 1]) * (t - a[i - 1].t) / Math.Max(0.1, a[i].t - a[i - 1].t);
+            return double.NaN;
+        }
+        var s = list.OrderBy(a => a[^1].t).ToList();
+        for (var k = 1; k < s.Count; k++)
+        {
+            var (l, f) = (s[k - 1], s[k]);
+            var dt = f[^1].t - l[^1].t;
+            if (dt is < 40 or > 160 || (l[^1].p - f[^1].p).Length > nm) continue;
+            var (gl, gf) = (Go(l), Go(f));
+            var hd = (f[^1].p - f[Math.Max(0, f.Count - 6)].p).Bearing; var it = -1;
+            for (var i = f.Count - 2; i >= 0; i--) if ((f[i + 1].p - f[i].p).Length > 50 && Math.Abs(Geo2.Diff((f[i + 1].p - f[i].p).Bearing, hd)) > 25) { it = i + 1; break; }
+            if (it < 0 || f[it].t >= l[^1].t) continue;
+            var a0 = At(f, gf, f[it].t) - At(l, gl, f[it].t); var a1 = At(f, gf, l[^1].t);
+            if (double.IsNaN(a0) || double.IsNaN(a1) || a1 > 5 || a1 < 1 || a0 < 1) continue;
+            lost.Add(a0 - a1);
+        }
+        if (lost.Count < 40) return 1.7;
+        lost.Sort();
+        return Math.Clamp(lost[lost.Count * 3 / 4], 0.5, 3);
     }
 
     private static double Flew(IReadOnlyList<(double t, V2 p, double alt)> t) { double s = 0; for (var i = 1; i < t.Count; i++) s += (t[i].p - t[i - 1].p).Length; return s / Geo2.MPerNm; }

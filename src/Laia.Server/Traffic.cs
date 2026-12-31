@@ -1969,6 +1969,8 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         return "";
     }
 
+    private static double[] LL(TrafficWorld w, V2 p) { var (a, o) = w.Apt.Map.ToLatLon(p); return new[] { Math.Round(a, 5), Math.Round(o, 5) }; }
+
     public object MapData(bool withSky = false)
     {
         var sim = _s.Sim;
@@ -2009,6 +2011,10 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                             ? f.FixEtas.Take(4).Select(x => new { fix = x.Fix, eta = Math.Round(Math.Max(0, x.At - wd.Time)) }).ToList() : null,
                         etd = own && f.Kind == "departure" && f.OnGround && !double.IsNaN(f.TakeoffAt) && f.Phase != "takeoff roll" ? Math.Round(Math.Max(0, f.TakeoffAt - wd.Time)) : (double?)null,
                         rel = Rel(rel, f.Callsign, wd.Apt.Icao, f.Other),
+                        // The controller tools (user, 31 Dec): slot marker, J-ring, ATPA cone.
+                        slot = own && wd.SlotMarker(f) is { } sm ? LL(wd, sm) : null,
+                        jring = own && f.Kind == "arrival" && !f.OnGround && !double.IsNaN(f.JRingNm) ? new { at = LL(wd, f.JRingPos), nm = Math.Round(f.JRingNm, 1), shortBy = Math.Round(f.JRingShortNm, 1) } : null,
+                        atpa = own && f.Kind == "arrival" && !f.OnGround && f.AtpaState.Length > 0 ? new { need = Math.Round(f.AtpaNeedNm, 1), gap = Math.Round(f.AtpaGapNm, 1), state = f.AtpaState } : null,
                     });
                 }
             // The aircraft in cruise drawn in the pilot's sim, every second at the positions actually drawn (user, 25 Dec:
@@ -2051,6 +2057,8 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             {
                 airport = w is null ? null : new { icao = w.Apt.Icao, name = w.Apt.Name, lat = w.Apt.Map.ToLatLon(new V2(0, 0)).lat, lon = w.Apt.Map.ToLatLon(new V2(0, 0)).lon },
                 user = live ? new { lat = sim!.Lat, lon = sim.Lon, hdg = Math.Round(sim.HeadingTrue), alt = Math.Round(sim.AltitudeFt), gs = Math.Round(sim.GroundSpeed), ground = sim.OnGround, callsign = sim.AtcId } : null,
+                userLands = Worlds().Where(x => (x == _world || x == _ahead) && x.UserArr is { } ua && ua.EtaSec > 0 && ua.Rwy is not null)
+                    .Select(x => new { eta = Math.Round(x.UserArr!.EtaSec), runway = x.UserArr.Rwy!.Ident }).FirstOrDefault(),
                 userTaxi = w?.UserTaxi is { } ut ? new { pts = ut.pts, text = ut.text } : null,
                 drawRadiusNm = DrawRadiusNm,
                 level = LevelName,

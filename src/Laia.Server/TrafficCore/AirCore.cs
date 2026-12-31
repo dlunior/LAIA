@@ -53,6 +53,8 @@ public static class AirCore
     /// </summary>
     public static Way? Median(RealBands.Band b, RunwayEnd rwy, V2 start, double startDir, double windKt = double.NaN, int skipSteps = 0, double forceDir = double.NaN, double forceNm = 0)
     {
+        // The usual real flight's own way first (the route library, 31 Dec); the search only where the library has none to join.
+        if (double.IsNaN(forceDir) && FromLibrary(b, rwy, start, startDir, windKt, 1) is { Count: > 0 } lib) return lib[0];
         if (double.IsNaN(forceDir)) return Search(b, rwy, start, startDir, windKt);
         // A branch (an earlier turn in, a longer downwind): flown that way first, then the search from there.
         {
@@ -178,6 +180,95 @@ public static class AirCore
     }
 
     public const string FlownHow = "a real flight's own way in";
+
+    /// <summary>
+    /// Ways in from the route library (agreed 31 Dec: fly routes real flights flew, change as often as the flow needs but only where
+    /// real flights split): the real flights that came by here going this way — or, from outside them all, those that can be
+    /// joined with the fewest miles off their tracks — the usual one first (the middle length, counting how many flew each),
+    /// then one for each other length, the nearest first: an earlier turn in, a longer downwind, another transition. Heights
+    /// and speeds are the real middle ones at each point.
+    /// </summary>
+    public static List<Way> FromLibrary(RealBands.Band b, RunwayEnd rwy, V2 start, double startDir, double windKt, int max)
+    {
+        var res = new List<Way>();
+        var lib = b.Lib();
+        if (lib.Count == 0) return res;
+        var nm = Geo2.MPerNm;
+        var r0 = (start - rwy.Threshold).Length / nm;
+        if (r0 < 3) return res;
+        var on = r0 < 12 ? 0.5 : r0 < 40 ? 1.2 : 3.0;      // on a real flight's track
+        var reach = r0 > 120 ? 120 : r0 > 40 ? 50 : 20;    // how far to one, from outside them
+        var hits = new List<(RealBands.LibTrack t, int i, double d, double len)>();
+        for (var pass = 0; pass < 2 && hits.Count == 0; pass++)
+        {
+            foreach (var t in lib)
+            {
+                var bi = -1; var bd = double.MaxValue; var bc = double.MaxValue;
+                for (var i = 0; i < t.P.Count - 3; i++)
+                {
+                    var v = t.P[i].p - start; var d = v.Length / nm;
+                    if (d > (pass == 0 ? on : reach) || t.Go[i] < 4) continue;
+                    var dir = (t.P[i + 1].p - t.P[i].p).Bearing;
+                    if (pass == 0) { if (Math.Abs(Geo2.Diff(dir, startDir)) > 35) continue; }
+                    else
+                    {
+                        if (d >= 2 && (Math.Abs(Geo2.Diff(dir, v.Bearing)) > 60 || (r0 < 100 && Math.Abs(Geo2.Diff(startDir, v.Bearing)) > 100))) continue;
+                        if (d < 2 && Math.Abs(Geo2.Diff(dir, startDir)) > 60) continue;
+                        if (t.Go[i] > r0 * 1.5 + 40) continue;
+                    }
+                    var c = d * 4 + (pass == 0 ? 0 : t.Go[i] * 0.25);
+                    if (c < bc) { bc = c; bd = d; bi = i; }
+                }
+                if (bi >= 0) hits.Add((t, bi, bd, bd + t.Go[bi]));
+            }
+            if (pass == 1 && hits.Count > 0)
+            {
+                // Only those about as near as the nearest.
+                var dm = hits.Min(h => h.d);
+                hits = hits.Where(h => h.d <= dm + Math.Max(2, dm * 0.2)).ToList();
+            }
+        }
+        if (hits.Count == 0) return res;
+        // The usual length, counting how many flew each.
+        var byLen = hits.OrderBy(h => h.len).ToList();
+        var half = byLen.Sum(h => h.t.N) / 2; double cum = 0; var usual = byLen[^1].len;
+        foreach (var h in byLen) { cum += h.t.N; if (cum >= half) { usual = h.len; break; } }
+        var total = byLen.Sum(h => h.t.N);
+        Way? Make((RealBands.LibTrack t, int i, double d, double len) h, string how)
+        {
+            // Onto its track at a shallow angle: the first point three times as far along as it is to the side.
+            var k = h.i;
+            while (k < h.t.P.Count - 4 && h.t.Go[h.i] - h.t.Go[k] < Math.Min(8, Math.Max(0.5, h.d * 3))) k++;
+            var pts = new List<V2> { start }; var alt = new List<double> { double.NaN }; var gs = new List<double> { double.NaN };
+            for (; k < h.t.P.Count; k++)
+            {
+                var q = h.t.P[k];
+                if (rwy.Along(q.p) > -0.5 * nm && (q.p - rwy.Threshold).Length < 3 * nm) break;
+                if ((q.p - pts[^1]).Length < 0.2 * nm) continue;
+                var at = RealBands.Look(b, q.p, (q.p - pts[^1]).Bearing, windKt);
+                pts.Add(q.p); alt.Add(at.Inside && !double.IsNaN(at.AltMed) ? at.AltMed : q.alt); gs.Add(at.Inside && !double.IsNaN(at.GsMed) ? at.GsMed : q.gs);
+            }
+            if (pts.Count < 4 || Math.Abs(rwy.Offset(pts[^1])) > 0.8 * nm) return null;
+            // Along the last miles on the runway's own centreline.
+            for (var j = pts.Count - 1; j > 1 && (pts[j] - rwy.Threshold).Length < 6 * nm && Math.Abs(rwy.Offset(pts[j])) < 0.3 * nm; j--) pts[j] = rwy.Threshold + rwy.Dir * rwy.Along(pts[j]);
+            pts.Add(rwy.Threshold); alt.Add(rwy.ElevationFt + 50); gs.Add(gs[^1]);
+            double len = 0; for (var j = 1; j < pts.Count; j++) len += (pts[j] - pts[j - 1]).Length / nm;
+            var share = byLen.Where(x => Math.Abs(x.len - h.len) < 1.5).Sum(x => x.t.N);
+            return new Way(pts, alt, gs, len, Math.Max(1, (int)Math.Round(share)), how, 1);
+        }
+        foreach (var h in hits.OrderBy(h => Math.Abs(h.len - usual) + h.d * 3).Take(5)) if (Make(h, FlownHow) is { } w) { res.Add(w); break; }
+        if (res.Count == 0 || max <= 1) return res;
+        var had = new HashSet<int> { 0 };
+        foreach (var h in hits.OrderBy(h => Math.Abs(h.len - usual)).ThenBy(h => h.d))
+        {
+            if (res.Count >= max) break;
+            var bin = (int)Math.Round((h.len - usual) / 1.5);
+            if (Math.Abs(h.len - usual) < 1 || had.Contains(bin)) continue;
+            if (Make(h, h.len < usual ? $"an earlier turn in real flights flew, {usual - h.len:0} nm shorter" : $"the downwind or way in {h.len - usual:0} nm longer, as real flights flew") is { } w) { had.Add(bin); res.Add(w); }
+        }
+        return res;
+    }
+
     /// <summary>
     /// A real flight's own way in, when no way through the spots is found (user, 30 Dec: no old rules where there's ADS-B data): of
     /// the airport's typical real flights to this runway, the one and the point on it with the fewest miles in all — to the point
@@ -376,6 +467,8 @@ public static class AirCore
     /// </summary>
     public static List<Way> Options(RealBands.Band b, RunwayEnd rwy, V2 start, double startDir, double windKt = double.NaN, int max = 12)
     {
+        // On a real flight's track: the other real flights that went on from here — changing only where they split.
+        if (FromLibrary(b, rwy, start, startDir, windKt, max) is { Count: > 1 } lib) return lib.OrderBy(w => w.LengthNm).ToList();
         var res = new List<Way>();
         var med = Median(b, rwy, start, startDir, windKt);
         if (med is null) return res;

@@ -374,6 +374,8 @@ public sealed partial class TrafficWorld
         if (Math.Abs(addSec) < 10) return 0;
         if (Time - f.AirCoreRetimeAt < 20) return f.AirCoreLeft;
         f.AirCoreRetimeAt = Time;
+        // Turned in: speed only from here (agreed 31 Dec).
+        if (TurnedIn(f, (f.ThrS - f.S) / Geo2.MPerNm)) { f.AirCoreLeft = addSec; return addSec; }
         var tail = TailwindKt(f.AltFt, f.Heading);
         var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, 16);
         if (opts.Count < 2) { f.AirCoreLeft = addSec; return addSec; }
@@ -383,7 +385,7 @@ public sealed partial class TrafficWorld
         var pick = opts.OrderBy(o => Math.Abs(o.Seconds - nowSec - addSec)).First();
         var got = pick.Seconds - nowSec;
         if (Math.Abs(got) < 10 || Math.Abs(addSec - got) >= Math.Abs(addSec)) { f.AirCoreLeft = addSec; return addSec; }
-        var wasS = f.S;
+        var wasS = f.S; f.RouteChanges++;
         SetAirCoreWay(f, rwy, band, pick.Pts, pick.Alt, pick.Gs, pick.How, pick.MinAircraft);
         f.S = 0; f.Frozen = false; f.EtaAt = -99;
         RefreshEta(f);
@@ -590,7 +592,10 @@ public sealed partial class TrafficWorld
         // own way in, were taken off it for a straight line to the final, up to 10 nm from where anyone flies).
         if (current is not null) opts = opts.Where(o => !o.How.StartsWith("to the real band")).ToList();
         if (current is not null) opts = new[] { current }.Concat(opts).ToList();
+        if (current is not null && TurnedIn(f, (f.ThrS - f.S) / nm)) opts = new List<AirCore.Way> { current };   // turned in: speed only
         if (opts.Count == 0) return;   // it keeps the way it has
+        // Behind another for the runway, in the last 45 flying miles: each way and speed judged by its J-ring too.
+        var ringLead = median.LengthNm < 45 ? FinalLead(f) : null; var compNm = band.CompressionNm;
         var others = Flights.Where(o => o != f && !o.Done && !o.OnGround && o.Path is not null && (o.Pos - f.Pos).Length < 80 * nm && Math.Abs(o.AltFt - f.AltFt) < 6000).ToList();
         var userOn = UserArr is not null && UserPos is { } up0 && !UserOnGround && (up0 - f.Pos).Length < 80 * nm && Math.Abs(UserAltFt - f.AltFt) < 12000 && _pwCum.Length > 1;
         // The one it follows to the runway, the pilot included (30 Dec, KLAX FFT3308: behind the pilot for 25L, yet sped up to 105%
@@ -634,7 +639,7 @@ public sealed partial class TrafficWorld
                 var plain = score;
                 if (!double.IsNaN(landNoLater)) score += Math.Min(400, Math.Max(0, lands - landNoLater)) * 1.5;
                 if (!double.IsNaN(landNoSooner)) score += Math.Min(400, Math.Max(0, landNoSooner - lands)) * 1.5;
-                var sAlong = 0.0; var k = 1; var tEnd = Math.Min(1200, lands);
+                var sAlong = 0.0; var ringed = ringLead is null; var k = 1; var tEnd = Math.Min(1200, lands);
                 for (var t = 15.0; t <= tEnd; t += 15)
                 {
                     // Along the candidate at its real median speeds × sc.
@@ -647,6 +652,11 @@ public sealed partial class TrafficWorld
                     if (sAlong >= cum[^1]) break;
                     var floor = FloorNm(p, f.AltFt);
                     var toGo = (cum[^1] - sAlong) / nm;
+                    if (!ringed && toGo < 30 && rwy.Along(p) < 0 && Math.Abs(rwy.Offset(p)) < 0.6 * nm)
+                    {
+                        ringed = true;
+                        score += Math.Min(10, JRingShort(f, ringLead!, t - bias, toGo, compNm)) * 40;
+                    }
                     foreach (var o in others)
                     {
                         var oa = FlightAhead(o, t);
@@ -684,6 +694,8 @@ public sealed partial class TrafficWorld
         f.AirCoreScale = bestSc;
         if (change)
         {
+            f.RouteChanges++;
+            if (f.RouteChanges > 1) Log($"{f.Callsign}: route change {f.RouteChanges} — {best.How}, {best.LengthNm - (f.ThrS - f.S) / nm:+0.0;-0.0} nm ({why}{(f.JRingShortNm > 0.3 && !double.IsNaN(f.JRingNm) ? $"; J-ring {f.JRingShortNm:0.0} nm short" : "")})");
             SetAirCoreWay(f, rwy, band, best.Pts, best.Alt, best.Gs, best.How, best.MinAircraft);
             f.S = 0; f.Frozen = false; f.EtaAt = -99;
             RefreshEta(f);
@@ -784,6 +796,7 @@ public sealed partial class TrafficWorld
         WatchGates();
         if (!UseAirCore) return;
         AirCoreReport();
+        JRingWatch();
         var n = 0; var spent = 0.0;
         // Those already on the way in when it came on (30 Dec, KDEN: 16 of 64 on it five minutes after its bands arrived): two a pass,
         // each tried again after 5 minutes when no real way fitted.

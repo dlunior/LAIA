@@ -150,6 +150,11 @@ public sealed class Flight
     public AirCore.Way? AirCoreWay;
     public double AirCoreScale = 1, AirCorePlannedAt = -1e9;
     public bool AirCoreUrgent;
+    /// <summary>The controller tools (ControllerTools.cs): the J-ring where it will roll onto the final, and ATPA's cone on it.</summary>
+    public double JRingNm = double.NaN, JRingShortNm, JRingAt = -1e9, JRingAsked = -1e9, AtpaNeedNm = double.NaN, AtpaGapNm = double.NaN;
+    public V2 JRingPos; public string AtpaState = "";
+    /// <summary>Times its route was changed in flight by the planner.</summary>
+    public int RouteChanges;
     public string AirCoreHow = "", AirCorePlanNote = "";
     public double[] AirCoreLo = Array.Empty<double>(), AirCoreGo = Array.Empty<double>(); public AirCore.Way? AirCoreLoFor;
     /// <summary>The ways in inside the real-data cone (shortest first), and how far inside the one flown is.</summary>
@@ -14267,7 +14272,7 @@ public sealed partial class TrafficWorld
                 }
                 if (!trombone && !leaderDetour && (tooClose || (short_ > 45 && OnFinal(f, dth))) && dth > 5 && dth <= 12 && Time - f.LastOrbit > 240) { BreakOff(f, $"{gapText}, {short_:0} s short at the runway"); return; }
             }
-            target = AirCoreSpeed(f, target, dth);
+            target = AirCoreSpeed(f, Atpa(f, target, dth), dth);
             if (f.Phase == "flare") target = f.P.Vapp - 5;
             // Energy: it slows only as fast as its configuration and descent allow (descend OR slow, not both).
             if (target < f.Ias) f.Ias -= Math.Min(f.Ias - target, DecelRate(f, target, agl) * dt);
@@ -14440,7 +14445,7 @@ public sealed partial class TrafficWorld
                 StartRollout(f);
                 if (!f.Test && f != UserArr) _landedHere[f.Callsign] = Time;
                 if (f.Kind == "arrival" && f != UserArr) _streamLandings.Add((Time, StreamKey(f), rwy.Runway));
-                Log($"{f.Callsign}: landed runway {rwy.Ident}{(f.Spot is not null ? ", taxiing to " + f.Spot.Label : "")}{PredictionReport(f)}{ChecksReport(f)}{LandingGapReport(f)}{SlotReport(f)}{BandReport(f)}{f.ExitNote}{(f.LearnedCount > 0 ? $"; {f.LearnedCount} learned decision{(f.LearnedCount == 1 ? "" : "s")}" : "")}");
+                Log($"{f.Callsign}: landed runway {rwy.Ident}{(f.Spot is not null ? ", taxiing to " + f.Spot.Label : "")}{PredictionReport(f)}{ChecksReport(f)}{LandingGapReport(f)}{SlotReport(f)}{BandReport(f)}{RouteChangesReport(f)}{f.ExitNote}{(f.LearnedCount > 0 ? $"; {f.LearnedCount} learned decision{(f.LearnedCount == 1 ? "" : "s")}" : "")}");
                 return;
             }
         }

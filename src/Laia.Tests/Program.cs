@@ -4781,6 +4781,30 @@ Console.WriteLine("== Real bands (29 Dec, the hard rule): where real arrivals fl
     try { Directory.Delete(dir, true); } catch { }
 }
 
+Console.WriteLine("== Route library (31 Dec): real flights' own ways, changed only where they split");
+{
+    var apt = AirportModel.Build(FakeAirport()); var e27 = apt.Ends.First(e => e.Ident == "27"); var nm = Geo2.MPerNm;
+    // Real arrivals on a downwind 5 nm north of the runway, turning in 8, 11 or 14 nm out: 30, 60 and 20 of them.
+    int[] Track(double turnNm)
+    {
+        var o = V2.FromBearing(e27.Heading + 90) * (5 * nm); var l = new List<int>();
+        void Add(V2 p, double alt) { l.Add((int)(p.X / nm * 100)); l.Add((int)(p.Y / nm * 100)); l.Add((int)alt); l.Add(200); }
+        for (var d = -45.0; d < turnNm; d += 1) Add(e27.Threshold - e27.Dir * (d * nm) + o, 5000);
+        for (var k = 0; k <= 4; k++) Add(e27.Threshold - e27.Dir * (turnNm * nm) + o * (1 - k / 4.0), 4000);
+        for (var d = turnNm - 1; d >= 0; d -= 1) Add(e27.Threshold - e27.Dir * (d * nm), apt.ElevationFt + d * 318);
+        return l.ToArray();
+    }
+    var band = new RealBands.Band { Tracks = 110, Library = new[] { (8.0, 30), (11.0, 60), (14.0, 20) }.Select((x, i) => new RealBands.RouteFlight { Day = i, N = x.Item2, P = Track(x.Item1) }).ToList() };
+    var start = e27.Threshold + e27.Dir * (20 * nm) + V2.FromBearing(e27.Heading + 90) * (5 * nm); var back = Geo2.Norm(e27.Heading + 180);
+    var usual = AirCore.Median(band, e27, start, back);
+    Check(usual is not null && Math.Abs(usual.LengthNm - (20 + 11 + 5 + 11)) < 1.5, $"the usual way is the one most flew: turning in 11 nm out ({usual?.LengthNm:0.0} nm)");
+    var opts = AirCore.Options(band, e27, start, back);
+    Check(opts.Count == 3 && opts.Any(o => o.How.StartsWith("an earlier")) && opts.Any(o => o.How.StartsWith("the downwind")), $"from the downwind, the other real turn-ins: {string.Join("; ", opts.Select(o => $"{o.LengthNm:0} nm {o.How}"))}");
+    var past = e27.Threshold - e27.Dir * (9.5 * nm) + V2.FromBearing(e27.Heading + 90) * (5 * nm);
+    var late = AirCore.FromLibrary(band, e27, past, back, double.NaN, 12);
+    Check(late.Count == 2 && late.All(o => !o.How.StartsWith("an earlier") || o.LengthNm > 15), $"past the first turn-in, only the two still ahead ({late.Count})");
+}
+
 Console.WriteLine("== Real streams (29 Dec): a pair with no real route of its own joins the real stream into its destination from its direction");
 {
     // Real routes into KEWR: from CYHZ (from the north-east, dog-legging through 41.5°N 72°W) and from KATL (from the south-west).

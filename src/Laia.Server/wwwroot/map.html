@@ -109,6 +109,7 @@
       <label class="admin"><input type="checkbox" id="tAllPaths">All routes</label>
       <label><input type="checkbox" id="tFollow">Follow me</label>
       <label><input type="checkbox" id="tSky" checked>Whole sky</label>
+      <label title="Slot markers (a small circle where the aircraft would be if exactly on its landing time), J-rings (the spacing it needs, where it will turn onto the final) and ATPA cones (the spacing needed behind the one ahead on the final: blue holds, amber short soon, red act now)"><input type="checkbox" id="tTools" checked>Controller tools</label>
       <label title="Where real aircraft (ADS-B) fly in and out here — handy where you'll be vectored and don't know the airspace (user, 27 Dec)"><input type="checkbox" id="tReal">Real tracks</label>
       <label title="Satellite fields' real tracks: arrivals amber, departures pink"><input type="checkbox" id="tRealSat" checked>…satellites too</label>
       <label class="admin" title="The planned direction of each one-way stretch of taxiway: violet arrivals, teal departures, white both; solid from real taxi tracks, dashed worked out from the layout"><input type="checkbox" id="tFlow">Taxi flow</label>
@@ -184,7 +185,7 @@ L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png?key=c
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a> · Live and real traffic: <a href="https://adsb.lol">adsb.lol</a>, <a href="https://adsb.fi">adsb.fi</a>'
 }).addTo(map);
 
-const layers = { twy: L.layerGroup().addTo(map), flow: L.layerGroup().addTo(map), real: L.layerGroup().addTo(map), rwy: L.layerGroup().addTo(map), ring: L.layerGroup().addTo(map), paths: L.layerGroup().addTo(map), sel: L.layerGroup().addTo(map), ac: L.layerGroup().addTo(map) };
+const layers = { twy: L.layerGroup().addTo(map), flow: L.layerGroup().addTo(map), real: L.layerGroup().addTo(map), rwy: L.layerGroup().addTo(map), ring: L.layerGroup().addTo(map), paths: L.layerGroup().addTo(map), sel: L.layerGroup().addTo(map), ac: L.layerGroup().addTo(map), tools: L.layerGroup().addTo(map) };
 const markers = new Map();      // id -> marker
 const skyRenderer = L.canvas({ padding: .3 });
 const skyLayer = L.layerGroup().addTo(map);
@@ -703,12 +704,53 @@ function slotTag(f) {
   return ` · <span style="color:${col}">${txt}</span>`;
 }
 
+// The controller tools (user, 31 Dec): slot markers, J-rings and ATPA cones, as on STARS.
+function drawTools(list) {
+  layers.tools.clearLayers();
+  if (!$("tTools").checked) return;
+  const COL = { ok: "#38bdf8", warn: "#ffb300", alert: "#e53935" };
+  for (const f of list) {
+    if (f.slot) {
+      L.circleMarker(f.slot, { radius: 7, color: "#c4b5fd", weight: 1.5, fill: false, interactive: false }).addTo(layers.tools);
+      L.polyline([[f.lat, f.lon], f.slot], { color: "#c4b5fd", weight: 1, opacity: .5, dashArray: "2 4", interactive: false }).addTo(layers.tools);
+    }
+    if (f.jring) {
+      const bad = f.jring.shortBy > 0.3;
+      L.circle(f.jring.at, { radius: f.jring.nm * NM, color: bad ? COL.warn : "#7dd3fc", weight: bad ? 1.8 : 1, opacity: bad ? .9 : .35, dashArray: "4 5", fill: false })
+        .bindTooltip(`J-ring ${f.cs}: ${f.jring.nm} nm${bad ? ` · ${f.jring.shortBy} nm short, turning in later` : ""}`, { sticky: true, className: "ac-label" }).addTo(layers.tools);
+    }
+    if (f.atpa) {
+      // The cone points ahead of the aircraft, as long as the spacing it needs.
+      const len = f.atpa.need / 60, k = Math.cos(f.lat * Math.PI / 180);
+      const pt = (b, d) => [f.lat + d * Math.cos(b * Math.PI / 180), f.lon + d * Math.sin(b * Math.PI / 180) / k];
+      L.polygon([[f.lat, f.lon], pt(f.hdg - 5, len), pt(f.hdg + 5, len)], { color: COL[f.atpa.state], weight: 1.5, fillOpacity: f.atpa.state === "ok" ? .05 : .2 })
+        .bindTooltip(`${f.cs}: ${f.atpa.gap} nm behind, ${f.atpa.need} needed`, { sticky: true, className: "ac-label" }).addTo(layers.tools);
+    }
+  }
+}
+
+// The timeline (user, 31 Dec): one per runway, the next 30 minutes, everyone at their landing time, you in gold.
+function timelineHtml(r, list, you) {
+  const H = 200, MAX = 1800, y = e => H - Math.min(e, MAX) / MAX * (H - 14) - 4;
+  let s = `<svg width="100%" height="${H + 6}" viewBox="0 0 230 ${H + 6}" role="img" aria-label="Landing times for runway ${escH(r)}" style="display:block;margin:4px 0">`;
+  s += `<line x1="115" x2="115" y1="4" y2="${H}" stroke="#56607a"/>`;
+  for (let m = 0; m <= 30; m += 5) s += `<line x1="111" x2="119" y1="${y(m * 60)}" y2="${y(m * 60)}" stroke="#56607a"/><text x="115" y="${y(m * 60) - 3}" fill="#9aa3b5" font-size="8" text-anchor="middle">${m}</text>`;
+  const all = list.map(f => ({ e: f.eta, cs: f.cs, col: colorFor(f) })).concat(you ? [{ e: you.eta, cs: "You", col: COLORS.user }] : []).filter(x => x.e <= MAX).sort((a, b) => a.e - b.e);
+  let last = [H + 20, H + 20];
+  all.forEach((x, i) => {
+    const side = i % 2, at = y(x.e), ty = Math.min(at + 3, last[side] - 10); last[side] = ty;
+    if (ty < 6) return;
+    s += `<line x1="${side ? 119 : 111}" y1="${at}" x2="${side ? 134 : 96}" y2="${ty - 3}" stroke="${x.col}"/><text x="${side ? 137 : 93}" y="${ty}" fill="${x.col}" font-size="10" text-anchor="${side ? "start" : "end"}">${escH(x.cs)}</text>`;
+  });
+  return s + "</svg>";
+}
+
 function renderSeq() {
   const arr = (data?.flights || []).filter(f => f.kind === "arrival" && f.eta != null && f.seq);
   const by = {};
   for (const f of arr) (by[f.runway || "?"] ||= []).push(f);
   const rw = Object.keys(by).sort();
-  $("seq").innerHTML = rw.length === 0 ? '<div class="ph">No arrivals yet</div>' : rw.map(r => `<div class="tag" style="margin:6px 0 2px">Runway ${r}</div>` +
+  $("seq").innerHTML = rw.length === 0 ? '<div class="ph">No arrivals yet</div>' : rw.map(r => `<div class="tag" style="margin:6px 0 2px">Runway ${r}</div>` + timelineHtml(r, (data?.flights || []).filter(f => f.kind === "arrival" && f.eta != null && f.runway === r), data?.userLands?.runway === r ? data.userLands : null) +
     by[r].sort((a, b) => a.seq - b.seq).slice(0, 12).map(f => `<div class="row${f.id === selected ? " on" : ""}" data-id="${f.id}">
       <span class="cs">${f.seq}. ${f.cs}</span>
       <span class="ph">${Math.round(f.eta / 60)} min${f.gapnm != null ? ` · ${f.gapnm} nm behind` : ""}${f.mgr ? ` · ${f.mgr}` : ""}${slotTag(f)}</span>
@@ -865,6 +907,7 @@ function render() {
   updateRunways(data.runways);
   updateRing(data);
   updateAircraft(data.flights);
+  drawTools(data.flights);
   updateUser(data.user);
   updatePilots(data.pilots);
   const motd = data.motd || "";
@@ -927,6 +970,7 @@ $("bList").onclick = () => $("panel").classList.toggle("open");
 $("tRwy").onchange = () => { lastRwyKey = ""; render(); };
 $("tTwy").onchange = () => { twyAt = 0; twyKey = ""; updateTaxiways(); };
 $("tRing").onchange = render;
+$("tTools").onchange = render;
 $("tLabels").onchange = render;
 $("tSky").onchange = () => { skyAt = 0; if (!$("tSky").checked) sky = []; render(); };
 $("tAllPaths").onchange = () => { allPathsAt = 0; drawAllPaths(); };
