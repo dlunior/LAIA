@@ -4783,7 +4783,7 @@ Console.WriteLine("== Real bands (29 Dec, the hard rule): where real arrivals fl
 
 Console.WriteLine("== Route library (31 Dec): real flights' own ways, changed only where they split");
 {
-    var apt = AirportModel.Build(FakeAirport()); var e27 = apt.Ends.First(e => e.Ident == "27"); var nm = Geo2.MPerNm;
+    var apt = new AirportModel(TestAirport.Build(false)); var e27 = apt.Ends.First(e => e.Ident == "27"); var nm = Geo2.MPerNm;
     // Real arrivals on a downwind 5 nm north of the runway, turning in 8, 11 or 14 nm out: 30, 60 and 20 of them.
     int[] Track(double turnNm)
     {
