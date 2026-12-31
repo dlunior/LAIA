@@ -94,7 +94,7 @@ public sealed partial class TrafficWorld
             if (!later && !sooner) continue;
             f.TurnAskedAt = Time;
             var opts = AirCore.FromLibrary(band, rwy, f.Pos, f.Heading, TailwindKt(f.AltFt, f.Heading), 24).Concat(later ? AirCore.FlownOptions(band, rwy, f.Pos, f.Heading) : new())
-                .Where(o => later ? o.LengthNm > dth + 0.7 : o.LengthNm < dth - 1.5).Where(o => WayProblem(f, rwy, o.Pts) is null && !WouldCircle(f, o.Pts))
+                .Where(o => later ? o.LengthNm > dth + 0.7 && o.LengthNm < dth + 12 : o.LengthNm < dth - 1.5).Where(o => WayProblem(f, rwy, o.Pts) is null && !WouldCircle(f, o.Pts))
                 .OrderBy(o => later ? o.LengthNm : -o.LengthNm).ToList();
             AirCore.Way? pick = null; var pickRoom = room; var n = 0;
             foreach (var o in opts)
