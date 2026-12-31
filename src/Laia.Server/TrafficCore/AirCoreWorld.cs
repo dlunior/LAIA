@@ -535,6 +535,10 @@ public sealed partial class TrafficWorld
                 slopeFpm = (a2.AltMed - now.AltMed) / 2 * Math.Max(120, f.Gs) / 60;
         }
         var res = Math.Clamp(want, lo, hi);
+        // Close in, not under its glidepath by the miles it still has to fly while the real heights there allow it (31 Dec flight test,
+        // KDEN 17R: SWA1491 and UAL338 turning a short base came down to the middle of real aircraft on a shorter one, 550 ft low).
+        var dNm = (f.ThrS - f.S) / Geo2.MPerNm;
+        if (dNm < 9) res = Math.Max(res, Math.Min(double.IsNaN(now.AltHi) ? double.MaxValue : now.AltHi, Profile(rwy, dNm) - 150));
         if (!double.IsNaN(floorAhead)) res = Math.Max(res, floorAhead);
         return res;
     }
