@@ -763,7 +763,7 @@ public sealed partial class TrafficWorld
                             var gap = f.EtaSec - last.EtaSec;
                             if (!_gateGaps.TryGetValue(g, out var l)) _gateGaps[g] = l = new();
                             l.Add(gap);
-                            Log($"{who}: passes {g} nm to fly for {r.Ident}, lands {gap:0} s behind {last.Callsign} as planned{(gap < ThresholdGapNeeded(last, f, forDepartures: false) - 5 ? " — closer than the runway takes" : "")}");
+                            Log($"{who}: passes {g} nm to fly for {r.Ident}, planned to land {gap:0} s after {last.Callsign}{(gap < ThresholdGapNeeded(last, f, forDepartures: false) - 5 ? " — closer than the runway takes" : "")}");
                         }
                     }
             _gateAt[f] = d;
