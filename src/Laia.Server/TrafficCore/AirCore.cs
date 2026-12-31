@@ -203,6 +203,12 @@ public static class AirCore
         {
             foreach (var t in lib)
             {
+                // Only one that came in to this end of the runway (31 Dec flight test, KDEN 17R: a real flight that landed the other way was
+                // among them; SWA1491, UAL338 and SWA541 flew 35L's final and went around).
+                var wrong = false;
+                for (var i = t.P.Count - 1; i >= 0 && t.Go[i] < 5; i--)
+                    if (t.Go[i] > 1.5 && (rwy.Along(t.P[i].p) > 0 || (t.Go[i] < 3 && i + 1 < t.P.Count && Math.Abs(Geo2.Diff((t.P[i + 1].p - t.P[i].p).Bearing, rwy.Heading)) > 60))) { wrong = true; break; }
+                if (wrong) continue;
                 var bi = -1; var bd = double.MaxValue; var bc = double.MaxValue;
                 for (var i = 0; i < t.P.Count - 3; i++)
                 {

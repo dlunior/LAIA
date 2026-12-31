@@ -10726,8 +10726,12 @@ public sealed partial class TrafficWorld
             string T(double sec) => $"{sec / 60:0.0} min";
             if (!o.UserSideKnown)
             {
-                // A tie at the runway: whoever was already ahead in the order stays ahead (user, 13 Dec).
-                if (!oFinal && (eO > meEta + TieSec || (Math.Abs(eO - meEta) <= TieSec && o.OrderKey > me.OrderKey)))
+                // The pilot's place comes first (agreed 31 Dec): one still far out that would land less than a minute before him goes behind him
+                // (KDEN SKW5849, "ahead" by a tie 300 nm out, was still level with him at the merge). Nearer in, a tie at the runway:
+                // whoever was already ahead in the order stays ahead (user, 13 Dec).
+                if (!oFinal && d > 60 && eO > meEta - 60)
+                    Behind($"it lands in {T(eO)}, you in {T(meEta)}: no room for it in front of you");
+                else if (!oFinal && (eO > meEta + TieSec || (Math.Abs(eO - meEta) <= TieSec && o.OrderKey > me.OrderKey)))
                     Behind($"it lands in {T(eO)}, you in {T(meEta)}; it takes {Math.Max(0, meEta + ThresholdGapNeeded(me, o, forDepartures: false) - own):0} s");
                 else Ahead(oFinal ? "already on its final" : $"it lands in {T(eO)}, you in {T(meEta)}");
                 continue;
@@ -10765,7 +10769,8 @@ public sealed partial class TrafficWorld
                 }
             }
             var frozen = d < FrozenNm || du < FrozenNm;
-            var other = behind ? eO < meEta - SwapBy : eO > meEta + SwapBy;
+            // Far out, one that has drifted level with him gives way (no room for it in front).
+            var other = behind ? eO < meEta - SwapBy : eO > meEta + (d > 80 && du > 60 && sameRwy ? -30 : SwapBy);
             // One kept behind has been slowed for him: only on its own, undelayed, time does it ever go ahead again.
             if (!other || frozen) o.UserSwapSince = double.NaN;
             else if (double.IsNaN(o.UserSwapSince)) o.UserSwapSince = Time;

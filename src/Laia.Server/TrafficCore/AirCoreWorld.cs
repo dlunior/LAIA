@@ -384,6 +384,7 @@ public sealed partial class TrafficWorld
         if (opts.Count < 2) { f.AirCoreLeft = addSec; return addSec; }
         var nowSec = (opts.FirstOrDefault(o => !o.How.StartsWith("an earlier") && !o.How.StartsWith("the downwind")) ?? opts[0]).Seconds;
         opts = opts.Where(o => WayProblem(f, rwy, o.Pts) is null).ToList();
+        if (f.Rejoin || Time - f.LastOrbit < 300) opts = opts.Where(o => o.LengthNm > (f.ThrS - f.S) / Geo2.MPerNm - 1).ToList();
         if (opts.Count == 0) { f.AirCoreLeft = addSec; return addSec; }
         var pick = opts.OrderBy(o => Math.Abs(o.Seconds - nowSec - addSec)).First();
         var got = pick.Seconds - nowSec;
@@ -598,6 +599,9 @@ public sealed partial class TrafficWorld
         // One already on a real way isn't sent straight across to another (30 Dec, KDEN replays: SWA3511 and SWA2354, on a real flight's
         // own way in, were taken off it for a straight line to the final, up to 10 nm from where anyone flies).
         if (current is not null) opts = opts.Where(o => !o.How.StartsWith("to the real band")).ToList();
+        // Broken off or coming back round: never the short way straight back in (31 Dec flight test, KDEN: SKW5849, turned off for the
+        // pilot, was given a way 28 nm shorter 22 s later and rolled onto the final 1 nm in front of him).
+        if (current is not null && (f.Rejoin || Time - f.LastOrbit < 300)) opts = opts.Where(o => o.LengthNm > current.LengthNm - 1).ToList();
         if (current is not null) opts = new[] { current }.Concat(opts).ToList();
         if (current is not null && TurnedIn(f, (f.ThrS - f.S) / nm)) opts = new List<AirCore.Way> { current };   // turned in: speed only
         if (opts.Count == 0) return;   // it keeps the way it has
@@ -617,7 +621,7 @@ public sealed partial class TrafficWorld
         // the runway — and in front of a pilot behind it, not slowed into them.
         if (far) lead = AheadByTime(f, rwy);
         var landNoSooner = lead is not null && (far || median.LengthNm < 40) && !double.IsNaN(lead.EtaSec) && lead.EtaSec > 0 ? lead.EtaSec + ThresholdGapNeeded(lead, f, forDepartures: false) + (far ? 20 : 10) : double.NaN;
-        var landNoLater = far && UserArr is { } ub && ub != lead && ub.Rwy?.Runway == rwy.Runway && ub.EtaSec > f.EtaSec ? ub.EtaSec - ThresholdGapNeeded(f, ub, forDepartures: false) - 10 : double.NaN;
+        var landNoLater = far && UserArr is { } ub && ub != lead && ub.Rwy?.Runway == rwy.Runway && !f.BehindUser && (ub.EtaSec > f.EtaSec || f.UserSideKnown) ? ub.EtaSec - ThresholdGapNeeded(f, ub, forDepartures: false) - 10 : double.NaN;
         // Planned behind the pilot: never landing sooner than the room behind him, whoever would get there first as things stand.
         if (f.BehindUser && UserArr is { } uf && uf.Rwy?.Runway == rwy.Runway && uf.EtaSec > 0)
         {
