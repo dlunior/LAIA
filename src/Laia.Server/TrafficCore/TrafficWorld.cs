@@ -154,7 +154,7 @@ public sealed class Flight
     public double JRingNm = double.NaN, JRingShortNm, JRingAt = -1e9, JRingAsked = -1e9, AtpaNeedNm = double.NaN, AtpaGapNm = double.NaN;
     public V2 JRingPos; public string AtpaState = "";
     /// <summary>Times its route was changed in flight by the planner.</summary>
-    public int RouteChanges; public double RouteChangedAt = -1e9, ScaleAt = -1e9;
+    public int RouteChanges; public double RouteChangedAt = -1e9, ScaleAt = -1e9, SpeedLogAt = -1e9, SpeedLogDv;
     public string AirCoreHow = "", AirCorePlanNote = "";
     public double[] AirCoreLo = Array.Empty<double>(), AirCoreGo = Array.Empty<double>(); public AirCore.Way? AirCoreLoFor;
     /// <summary>The ways in inside the real-data cone (shortest first), and how far inside the one flown is.</summary>
@@ -10692,6 +10692,9 @@ public sealed partial class TrafficWorld
             var d = (o.ThrS - o.S) / Geo2.MPerNm;
             var own = Math.Max(o.EtaNominal - Time, double.IsNaN(o.EtaSec) ? 0 : o.EtaSec);
             var eO = double.IsNaN(o.EtaSec) || o.EtaSec <= 0 ? own : o.EtaSec;
+            // Its own delay included: ahead of him in the order, but with a landing time behind those before it that is later than his (31 Dec
+            // flight test, KDEN: SKW5430, 4 minutes to lose behind others and kept from slowing because he was behind it, met him at the merge).
+            if (!o.BehindUser && o.UserSideKnown && o.FrozenSlot > Time && d > 25) eO = Math.Max(eO, o.FrozenSlot - Time);
             var oFinal = d < 25 && o.Rwy is { } orw && Math.Abs(orw.Offset(o.Pos)) < 0.6 * Geo2.MPerNm && orw.Along(o.Pos) < 0 && Math.Abs(Geo2.Diff(o.Heading, orw.Heading)) < 30;
             if (o.Rejoin || o.WentAround)
             {
@@ -10974,9 +10977,9 @@ public sealed partial class TrafficWorld
         if (f.SlowDv > 0 && (old == 0 || Math.Abs(f.SlowDv - old) >= 10))
         {
             _speedAssigns++;
-            Log(f.InSeq
+            if (Time - f.SpeedLogAt >= 60 || Math.Abs(f.SlowDv - f.SpeedLogDv) >= 15) { f.SpeedLogAt = Time; f.SpeedLogDv = f.SlowDv; Log(f.InSeq
                 ? $"{f.Callsign}: reduce speed {f.SlowDv:0} kt for the sequence (number {f.Seq} for {f.Rwy.Ident}, {delay:0} s to lose{(tactical ? $", behind {f.LeaderCs} after the base turn's share" : "")})"
-                : $"{f.Callsign}: reduce speed {f.SlowDv:0} kt for spacing ({delay:0} s to lose for {f.Rwy.Ident}{(f.MitBehind is { } mb && _mit.TryGetValue(f.Rwy.Runway, out var mt) ? $", {mt.nm:0} nm in trail behind {mb}" : "")})");
+                : $"{f.Callsign}: reduce speed {f.SlowDv:0} kt for spacing ({delay:0} s to lose for {f.Rwy.Ident}{(f.MitBehind is { } mb && _mit.TryGetValue(f.Rwy.Runway, out var mt) ? $", {mt.nm:0} nm in trail behind {mb}" : "")})"); }
         }
         f.Mgr = f.Phase == "holding" ? "holding" : f.SlowDv > 0 ? $"slowed {f.SlowDv:0} kt" : f.Frozen ? "sequenced" : "";
     }

@@ -582,7 +582,9 @@ public sealed partial class TrafficWorld
         // More of the longer real ways when it has time to lose behind the one ahead (30 Dec: six were tried, the longer downwinds
         // often not among them, and the spacing ran out on the final — 24 go-arounds in 232 landings against 8 in 230).
         var far = !f.InSeq && (f.ThrS - f.S) / nm > 40;
-        if (far) f.AirCoreScale = 1;   // far out its speed is the slot's (AssignSequenceSpeed); here only the way
+        // Its speed is the slot's (AssignSequenceSpeed) to 22 nm and ATPA's from 25; here only the way — but near the pilot, speed too.
+        var slotSpeed = far || !(UserArr is not null && UserPos is { } upp && !UserOnGround && (upp - f.Pos).Length < 25 * nm);
+        if (slotSpeed) f.AirCoreScale = 1;
         var ahead0 = far ? AheadByTime(f, rwy) : f.Seq > 1 ? Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.Seq == f.Seq - 1) : null;
         var short0 = far && f.FrozenSlot > Time ? f.FrozenSlot - Time - f.EtaSec : ahead0 is not null && ahead0.EtaSec > 0 && f.EtaSec > 0 ? ahead0.EtaSec + ThresholdGapNeeded(ahead0, f, forDepartures: false) + 10 - f.EtaSec : 0;
         var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, short0 > 30 ? 16 : 6);
@@ -656,7 +658,7 @@ public sealed partial class TrafficWorld
             for (var i = 1; i < w.Pts.Count; i++) cum[i] = cum[i - 1] + (w.Pts[i] - w.Pts[i - 1]).Length;
             // The slowest it may fly at each point (the band's), so a speed it can't fly isn't counted as time lost.
             var lo = AirCoreSlowest(band, w.Pts, tail);
-            var scales = far ? new[] { 1.0 } : new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 };
+            var scales = slotSpeed ? new[] { 1.0 } : new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 };
             foreach (var sc in ReferenceEquals(w, current) ? scales.OrderBy(x => Math.Abs(x - f.AirCoreScale) < 0.001 ? 0 : 1).ToArray() : scales)
             {
                 var same = ReferenceEquals(w, current) && Math.Abs(sc - f.AirCoreScale) < 0.001;
