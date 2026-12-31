@@ -15,6 +15,8 @@ public sealed partial class TrafficWorld
     /// <summary>The pilot's charted way in to a runway: points, published speeds at them, miles to go from each.</summary>
     internal sealed record ChartLine(List<V2> P, List<string> Fix, List<double> Kt, double[] Go, string What, bool Vectors);
     private readonly Dictionary<RunwayEnd, (string key, ChartLine? line)> _chart = new();
+    private string _chartSaid = "";
+    private double _chartAgainAt = double.MaxValue;
 
     /// <summary>His filed STAR (from its transition) to the runway, then the approach: the published transition from the STAR's fix when
     /// there is one, otherwise the turn onto a final of 10.5 nm or more, as he flies it.</summary>
@@ -23,11 +25,12 @@ public sealed partial class TrafficWorld
         if (UserStar is not { Length: > 0 } sn) return null;
         var appNow = ApproachFor(r);
         var key = $"{sn}|{UserStarFrom}|{(appNow is null ? "" : ApproachLabel(appNow))}";
+        if (Time >= _chartAgainAt) { _chartAgainAt = double.MaxValue; _chart.Remove(r); }
         if (_chart.TryGetValue(r, out var c) && c.key == key) return c.line;
         ChartLine? line = null;
         try { line = MakeChart(r, sn, appNow); } catch (Exception ex) { Log($"Your chart to {r.Ident} couldn't be laid out ({ex.Message})"); }
         _chart[r] = (key, line);
-        if (line is not null) Log($"Your chart to {r.Ident}: {line.What} — {string.Join(" ", line.Fix.Where(x => x.Length > 0))}, {line.Go[0]:0} nm");
+        if (line is not null && _chartSaid != line.What + r.Ident && (_chartSaid = line.What + r.Ident).Length > 0) Log($"Your chart to {r.Ident}: {line.What} — {string.Join(" ", line.Fix.Where(x => x.Length > 0))}, {line.Go[0]:0} nm");
         return line;
     }
 
@@ -39,6 +42,13 @@ public sealed partial class TrafficWorld
         var nm = Geo2.MPerNm;
         var legs = new List<ProcedureLeg>();
         var tr = UserStarFrom is { Length: > 0 } fr ? star.EnrouteTransitions.FirstOrDefault(t => t.Name.Equals(fr, StringComparison.OrdinalIgnoreCase)) : null;
+        // Not known (an older recording, a plan that doesn't say): the one whose fixes he's nearest, when he's near one.
+        if (tr is null && UserPos is { } up)
+        {
+            double Near(Transition t) => t.Legs.Where(l => Math.Abs(l.Lat) > 0.0001).Select(l => (Apt.Map.ToXY(l.Lat, l.Lon) - up).Length).DefaultIfEmpty(double.MaxValue).Min();
+            tr = star.EnrouteTransitions.OrderBy(Near).ThenBy(t => t.Legs.Count).FirstOrDefault();
+            if (tr is not null && Near(tr) > 40 * nm) { tr = null; _chartAgainAt = Time + 60; }
+        }
         if (tr is not null) legs.AddRange(tr.Legs);
         legs.AddRange(star.Legs);
         var rt = star.RunwayTransitions.FirstOrDefault(t => t.Name.Equals(r.Ident, StringComparison.OrdinalIgnoreCase));
