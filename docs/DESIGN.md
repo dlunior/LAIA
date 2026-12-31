@@ -1059,5 +1059,6 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - Live map: the pilot's radar tag (1, 2, 3 min trend line, expected way in, who he follows, miles, closing).
 - Flight tests: each on its own parallel runway isn't a loss when one is already touching down.
 - Go-arounds and break-offs on the final only for spacing really lost, a runway that won't be clear, or an unstable approach; never for a planned time (user, 31 Dec). The runway check waits for one about to turn off.
+- The injection rule (10 nm, 7 on the same STAR) also for what an airport starts with and for its schedule, not only traffic handed over from the whole sky; further back up to 60 nm, else later. Checked again where a hand-over is finally placed.
 - PTLs (user, 31 Dec): 1–3 min track lines for all traffic on the live map; the pilot's own, with his turn, used when it leaves his expected way by more than 1.2 nm within a minute.
 - ATPA from 45 nm: the same share off the real speeds; what one is slowed counts for the one behind it, also when the one ahead has more miles to fly. The order stands while one is kept on its downwind.

@@ -208,6 +208,10 @@ public static class FlightReplay
         if (a.Kind == "arrival")
         {
             if (a.Phase is "taxi in" or "landing roll" or "parked" or "at gate" || a.AltFt - apt.ElevationFt < 200) { why = "already on the ground"; return false; }
+            // There from the first minute within 10 nm of him: the injection rule wouldn't have put it there (KATL, 28 Dec, the day before the rule:
+            // LAIA started 14 nm out, two arrivals set down beside him, three go-arounds in every flight test since).
+            if (w.UseAirCore && a.FirstT - c.StartT <= 60 && c.User.Count > 0 && !c.User[0].OnGround && (apt.Map.ToXY(c.User[0].Lat, c.User[0].Lon) - p).Length < 10 * Geo2.MPerNm)
+            { why = "within 10 nm of you as the recording starts (the injection rule keeps it out now)"; return false; }
             var e = apt.Ends.FirstOrDefault(x => x.Ident == a.Runway) ?? w.ArrRwy;
             if (e is null) { why = "no runway"; return false; }
             var f = w.SpawnArrival(0, false, Leg(a.Callsign, a.Type, "", apt.Icao), (e, null), entry: (p, a.AltFt, Math.Max(a.AltFt, 10000)));

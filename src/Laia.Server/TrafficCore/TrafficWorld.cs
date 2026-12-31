@@ -2776,9 +2776,40 @@ public sealed partial class TrafficWorld
         return false;
     }
 
+    private readonly Dictionary<string, double> _injectWait = new();
+    /// <summary>One just placed in the air against the injection rule: taken out again when it's too close to another (who), else null.</summary>
+    private string? InjectedTooClose(Flight f)
+    {
+        if (!UseAirCore || f.OnGround) return null;
+        Flights.Remove(f);
+        var c = InjectionClash(f.Pos, f.StarPick?.p.Name);
+        if (c is null) Flights.Add(f);
+        return c;
+    }
+
     /// <summary>A flight just placed inside the user's space is placed again further back, or not at all (logged).</summary>
     private Flight? KeepClearOfUser(Flight? f, ScheduleLeg l, (RunwayEnd? rwy, (Procedure p, Transition? t)? star) plan, double d)
     {
+        if (UseAirCore && f is not null)
+        {
+            // The injection rule here too (user, 31 Dec: "Why isn't our traffic injection rules taking place for this?"): it only held for traffic handed over
+            // from the whole sky; what an airport starts with (LAIA started with him 14 nm from KATL, 28 Dec: DAL2364 and SWA483 set down
+            // beside him) went by its landing slot alone. Further back instead, up to 60 nm; else not yet, tried again a minute on.
+            var clash = InjectedTooClose(f); var at = d; string? first = clash;
+            for (var k = 0; k < 6 && clash is not null; k++)
+            {
+                at = ArrivalSlot(at + 8, plan.rwy);
+                if (at < 0 || at > 60) break;
+                f = SpawnArrival(at, false, l, plan);
+                if (f is null) break;
+                clash = InjectedTooClose(f);
+            }
+            if (first is null) return f;
+            if (clash is null && f is not null) { Log($"{l.Callsign}: within {first} — started {at:0} nm out instead (the injection rule)"); return f; }
+            _done.Remove(Key(l, 'A')); _injectWait[l.Callsign] = Time + 60;
+            if (_airCoreNoted.Add("inj" + l.Callsign)) Log($"{l.Callsign}: within {first} — brought in later (the injection rule)");
+            return null;
+        }
         if (f is null || !InUserSpace(f)) return f;
         Flights.Remove(f);
         var need = InjectGap(double.NaN, double.NaN);
@@ -3235,6 +3266,7 @@ public sealed partial class TrafficWorld
                     var tk = Key(l, 'A');
                     var ts0 = System.Diagnostics.Stopwatch.GetTimestamp();
                     var took = SpawnFromNetwork(l, np);
+                    if (took is not null && InjectedTooClose(took) is { } tc) { took = null; _takeWhy = $"within {tc} where there'd be room for it — brought in later (the injection rule)"; }
                     var tms = System.Diagnostics.Stopwatch.GetElapsedTime(ts0).TotalMilliseconds;
                     if (tms > 300) Log($"Slow take-over: {l.Callsign} took {tms:0} ms ({(took is not null ? "taken over" : _takePending ? "one try of placing it, the next on the next update" : "didn't fit: " + _takeWhy)})");
                     if (took is not null) { _done.Add(tk); Movements++; _takeFails.Remove(tk); }
@@ -3255,7 +3287,7 @@ public sealed partial class TrafficWorld
                     continue;
                 }
             }
-            if (u > 13) continue;
+            if (u > 13 || _injectWait.TryGetValue(l.Callsign, out var iw) && Time < iw) continue;
             if ((active >= maxActive && !UnderShare("arrival", maxActive)) || objects >= maxObjects) { _done.Add(Key(l, 'A')); Log($"{l.Callsign}: skipped (traffic limit)"); continue; }
             // Start clear of every arrival already flying (a little later than scheduled if needed); if there's no
             // room yet, try again on the next step.
