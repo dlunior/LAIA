@@ -2284,7 +2284,7 @@ public sealed partial class TrafficWorld
         // Never taken over just off the ground far away (it would be flown on from there at that height).
         _takeWhy = "";
         if (np.AltFt < 3000 && Geo2.DistanceNm(Apt.Data.Lat, Apt.Data.Lon, np.Lat, np.Lon) > 25) { _takeWhy = $"only {np.AltFt:0} ft that far out"; return null; }
-        var plan = RoutePlan(tkey) ?? PlanArrival(l.Dep, l.Type, l.Callsign);
+        var plan = RoutePlan(tkey) ?? KeptPlan(tkey) ?? PlanArrival(l.Dep, l.Type, l.Callsign);
         // The injection rule (user, 29 Dec): never brought in within 10 nm of another aircraft (7 nm on the same STAR) — later.
         if (UseAirCore && InjectionClash(Apt.Map.ToXY(np.Lat, np.Lon), plan.star is { } pst ? pst.p.Name : null) is { } ic)
         { _takeWhy = $"within {ic} — brought in later (the injection rule)"; return null; }
@@ -2692,6 +2692,28 @@ public sealed partial class TrafficWorld
     }
 
     private static string Key(ScheduleLeg l, char kind) => $"{kind}|{l.Reg}|{l.Flight}|{l.DepMin}";
+
+    private readonly Dictionary<string, (string inUse, (RunwayEnd? rwy, (Procedure p, Transition? t)? star) plan)> _arrPlans = new();
+    /// <summary>The runway and arrival route a whole-sky flight is planned for here (the shared arrival plan), kept until the runways
+    /// in use change; its take-over uses the same.</summary>
+    public (RunwayEnd? rwy, string star) PlannedArrival(NetLeg l)
+    {
+        var key = $"A|{l.Reg}|{l.Flight}|{l.DepMin}";
+        var plan = RoutePlan(key);
+        if (plan is null)
+        {
+            var inUse = string.Join(",", ArrRwys.Select(r => r.Ident));
+            if (!_arrPlans.TryGetValue(key, out var kept) || kept.inUse != inUse)
+            {
+                if (_arrPlans.Count > 3000) _arrPlans.Clear();
+                _arrPlans[key] = kept = (inUse, PlanArrival(l.Dep, l.Type, l.Callsign));
+            }
+            plan = kept.plan;
+        }
+        return (plan.Value.rwy, plan.Value.star is { } st ? st.p.Name : "");
+    }
+    private (RunwayEnd? rwy, (Procedure p, Transition? t)? star)? KeptPlan(string key) =>
+        _arrPlans.TryGetValue(key, out var k) && k.plan.rwy is { } r && ArrRwys.Contains(r) ? k.plan : null;
 
     /// <summary>
     /// Traffic from the real schedule: aircraft on the ground now are parked at their airline's gates, departures
@@ -10865,6 +10887,9 @@ public sealed partial class TrafficWorld
     {
         if (f.Rwy is null || f.Path is null) return;
         var dth = (f.ThrS - f.S) / Geo2.MPerNm;
+        // On the new core, before the landing sequence, its own planner spaces it (speeds inside the real ones, then a longer real
+        // way): two at once each slowed it for the same seconds (KDEN SKW5430, 30 Dec).
+        if (UseAirCore && f.AirCore && !f.InSeq && dth > 40) { f.SlowDv = 0; f.MitBehind = null; f.Mgr = f.AirCoreScale < 0.98 ? $"spaced at {f.AirCoreScale:0%} of the real speeds" : ""; return; }
         var old = f.SlowDv;
         // One decision per arrival close in (KMSP, 24 Nov, SWA696: its base turn was brought in for a gap too big
         // behind DAL2078, and three seconds later speed control slowed it 40 kt for its slot — then vectors and a

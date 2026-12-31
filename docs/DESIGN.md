@@ -1026,3 +1026,10 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - The speed share steady from look to look (it went 70% to 105% and back each minute).
 - Arrivals already flying when the core comes on are moved to it, two every 2 s, more than 30 flying miles out.
 - One outside the real tracks within 60 nm goes back to the nearest of them, not across the corner (KDEN 16R from the southwest).
+
+**0.1.406 — one arrival plan, shared by World and Controlled (agreed with the user, 30 Dec; project doc "LAIA shared arrival plan").**
+- ArrivalPlan: a time at its own runway for every inbound flight (110 s apart), 80 s in the same stream (about 10 nm, height not counted), around the airport's own arrivals and the pilot; later when there's no room, never sooner. The whole sky flies to it (departure delay, up to 15% slower). It was spaced for the airport as a whole.
+- The destination is prepared from sign-in at the gate, once the departure field is ready; its own traffic still starts within 300 nm.
+- The new core spaces its arrivals before the landing sequence too: behind whoever gets to the runway just before (the pilot included), not slowed into a pilot behind; the older 40-kt step no longer slows the same aircraft as well; one held back isn't told to speed up for the pilot.
+- The whole sky acts when two would come within 7 nm (5 nm / 1,000 ft stays the minimum).
+- The gap at 200, 100 and 40 nm logged for every arrival ("passes 40 nm for 16L, 36 s behind …").

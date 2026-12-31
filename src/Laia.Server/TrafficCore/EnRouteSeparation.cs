@@ -22,6 +22,8 @@ public sealed class EnRouteSeparation
 {
     public sealed record Obstacle(string Name, double Lat, double Lon, double Track, double GsKt, double AltFt, double Vs, double SepNm);
     public sealed record Event(NetLeg Leg, string Text, string Who);
+    /// <summary>Acted on when two would come this near (the minimum is 5 nm): room to hold 5, not brush it (user, 30 Dec).</summary>
+    public const double ActNm = 7;
 
     private sealed class State
     {
@@ -173,7 +175,7 @@ public sealed class EnRouteSeparation
         {
             up = down = 0;
             if (dNm < 5.5) return false;
-            var need = closureKt - (dNm - 5.5) / horizonH;
+            var need = closureKt - Math.Max(0, dNm - (ActNm + 0.5)) / horizonH;
             if (need <= 0) return true;     // nothing to change yet: it stays 5 nm or more behind over the five minutes
             up = Math.Min(need, maxUp);
             down = need - up;
@@ -205,7 +207,7 @@ public sealed class EnRouteSeparation
                 if ((pos[i, 0] - pos[j, 0]).Length > (gs[i] + gs[j]) * Geo2.MpsPerKt * N * Step + 5 * nm) continue;
                 var conflict = false;
                 for (var k = 0; k < N && !conflict; k++)
-                    conflict = (pos[i, k] - pos[j, k]).Length < 5 * nm && Math.Abs(eff[i, k] - eff[j, k]) < 1000;
+                    conflict = (pos[i, k] - pos[j, k]).Length < ActNm * nm && Math.Abs(eff[i, k] - eff[j, k]) < 1000;
                 if (!conflict) continue;
                 if ((_st.TryGetValue(legs[i].Id, out var sti) && sti is { Lvl: not 0, Why: not null }) || (_st.TryGetValue(legs[j].Id, out var stj) && stj is { Lvl: not 0, Why: not null })) continue;
                 var dir = V2.FromBearing(hdg[i], 1);
@@ -336,7 +338,7 @@ public sealed class EnRouteSeparation
                 if (!iMoves) continue;
                 for (var k = 0; k < N; k++)
                 {
-                    if ((pos[i, k] - pos[j, k]).Length >= 5 * nm || Math.Abs(alt[i, k] - eff[j, k]) >= 1000) continue;
+                    if ((pos[i, k] - pos[j, k]).Length >= ActNm * nm || Math.Abs(alt[i, k] - eff[j, k]) >= 1000) continue;
                     var who = legs[j].Callsign;
                     if (level[i] && level[j])
                     {

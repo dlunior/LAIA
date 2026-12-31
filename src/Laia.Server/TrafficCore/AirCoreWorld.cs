@@ -568,7 +568,8 @@ public sealed partial class TrafficWorld
         var tail = TailwindKt(f.AltFt, f.Heading);
         // More of the longer real ways when it has time to lose behind the one ahead (30 Dec: six were tried, the longer downwinds
         // often not among them, and the spacing ran out on the final — 24 go-arounds in 232 landings against 8 in 230).
-        var ahead0 = f.Seq > 1 ? Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.Seq == f.Seq - 1) : null;
+        var far = !f.InSeq && (f.ThrS - f.S) / nm > 40;
+        var ahead0 = far ? AheadByTime(f, rwy) : f.Seq > 1 ? Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.Seq == f.Seq - 1) : null;
         var short0 = ahead0 is not null && ahead0.EtaSec > 0 && f.EtaSec > 0 ? ahead0.EtaSec + ThresholdGapNeeded(ahead0, f, forDepartures: false) + 10 - f.EtaSec : 0;
         var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, short0 > 30 ? 16 : 6);
         if (opts.Count == 0) return;
@@ -596,7 +597,12 @@ public sealed partial class TrafficWorld
             : Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.Seq == f.Seq - 1)) : null;
         // Only near the field (user, 29 Dec: an en route or feeder controller doesn't care about landing order, the final controller does;
         // KLAX SWA1399 was slowed to 70% right ahead of the pilot 80 nm out for it): the last 40 flying miles.
-        var landNoSooner = lead is not null && median.LengthNm < 40 && !double.IsNaN(lead.EtaSec) && lead.EtaSec > 0 ? lead.EtaSec + ThresholdGapNeeded(lead, f, forDepartures: false) + 10 : double.NaN;
+        // Further out it's spacing, not landing order (user, 30 Dec: "why wasnt the spacing provided prior to reaching the approach
+        // airspace?"): behind whoever gets there just before it to the same runway, the pilot included, with the gap wanted at
+        // the runway — and in front of a pilot behind it, not slowed into them.
+        if (far) lead = AheadByTime(f, rwy);
+        var landNoSooner = lead is not null && (far || median.LengthNm < 40) && !double.IsNaN(lead.EtaSec) && lead.EtaSec > 0 ? lead.EtaSec + ThresholdGapNeeded(lead, f, forDepartures: false) + (far ? 20 : 10) : double.NaN;
+        var landNoLater = far && UserArr is { } ub && ub != lead && ub.Rwy?.Runway == rwy.Runway && ub.EtaSec > f.EtaSec ? ub.EtaSec - ThresholdGapNeeded(f, ub, forDepartures: false) - 10 : double.NaN;
         double bestScore = double.MaxValue, bestMin = double.NaN, bestUser = double.MaxValue, bestUserT = double.NaN, bestUserNeed = 0; V2 bestUserP = default; double bestUserDir = 0; AirCore.Way? best = null; var bestSc = 1.0;
         foreach (var w in opts)
         {
@@ -612,6 +618,7 @@ public sealed partial class TrafficWorld
                     minSep = double.MaxValue, minUser = double.MaxValue, minUserT = double.NaN, minUserNeed = 0; V2 minUserP = default; double minUserDir = 0;
                 double lands = 0;
                 for (var i = 1; i < w.Pts.Count; i++) lands += (cum[i] - cum[i - 1]) / nm / Math.Max(Math.Max(100, lo[i]), (double.IsNaN(w.Gs[i]) ? 200 : w.Gs[i]) * sc) * 3600;
+                if (!double.IsNaN(landNoLater)) score += Math.Min(400, Math.Max(0, lands - landNoLater)) * 1.5;
                 if (!double.IsNaN(landNoSooner)) score += Math.Min(400, Math.Max(0, landNoSooner - lands)) * 1.5;
                 var sAlong = 0.0; var k = 1; var tEnd = Math.Min(1200, lands);
                 for (var t = 15.0; t <= tEnd; t += 15)
@@ -702,10 +709,58 @@ public sealed partial class TrafficWorld
         }
     }
 
+    /// <summary>Who gets to this runway just before it as things stand (LAIA's arrivals and the pilot), or null.</summary>
+    private Flight? AheadByTime(Flight f, RunwayEnd rwy)
+    {
+        Flight? best = null;
+        foreach (var o in Flights)
+            if (o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Phase != "go-around" && o.Rwy?.Runway == rwy.Runway && o.EtaSec > 0
+                && (o.EtaSec < f.EtaSec || (o.EtaSec == f.EtaSec && string.CompareOrdinal(o.Callsign, f.Callsign) < 0)) && (best is null || o.EtaSec > best.EtaSec)) best = o;
+        if (UserArr is { } u && u != f && u.Rwy?.Runway == rwy.Runway && u.EtaSec > 0 && u.EtaSec < f.EtaSec && (best is null || u.EtaSec > best.EtaSec)) best = u;
+        return best;
+    }
+
+    /// <summary>Being held back behind another for the runway by the planner: not told to speed up for the pilot at the same time (30 Dec,
+    /// KDEN SKW5430: "reduce speed 40 kt" and "increase speed to 377 knots" seconds apart; it went from 113 s to 223 s to lose).</summary>
+    private bool AlreadySpaced(Flight f) => UseAirCore && f.AirCore && f.Rwy is { } r && AheadByTime(f, r) is { } a && a != UserArr
+        && f.EtaSec - a.EtaSec < ThresholdGapNeeded(a, f, forDepartures: false) + 20;
+
+    private readonly Dictionary<Flight, double> _gateAt = new();
+    private readonly Dictionary<(int rwy, int nm), (double t, string cs)> _gateLast = new();
+    private readonly Dictionary<int, List<double>> _gateGaps = new();
+    /// <summary>The gap between arrivals for the same runway as they pass 200, 100 and 40 nm from the field (agreed 30 Dec), logged for the
+    /// flight tests and the reviews, on either core.</summary>
+    private void WatchGates()
+    {
+        void One(Flight f, string who)
+        {
+            if (f.Rwy is not { } r) return;
+            var d = (f.Pos - r.Threshold).Length / Geo2.MPerNm;
+            if (_gateAt.TryGetValue(f, out var was))
+                foreach (var g in new[] { 200, 100, 40 })
+                    if (was > g && d <= g)
+                    {
+                        if (_gateLast.TryGetValue((r.Runway, g), out var last))
+                        {
+                            var gap = Time - last.t;
+                            if (!_gateGaps.TryGetValue(g, out var l)) _gateGaps[g] = l = new();
+                            l.Add(gap);
+                            Log($"{who}: passes {g} nm for {r.Ident}, {gap:0} s behind {last.cs}{(gap < 95 ? " — closer than the runway takes" : "")}");
+                        }
+                        _gateLast[(r.Runway, g)] = (Time, who);
+                    }
+            _gateAt[f] = d;
+        }
+        foreach (var f in Flights) if (f.Kind == "arrival" && !f.Done && !f.OnGround && f.Phase != "go-around" && !f.WentAround) One(f, f.Callsign);
+        if (UserArr is { } u) One(u, u.Callsign + " (you)");
+        if (_gateAt.Count > 400) foreach (var gone in _gateAt.Keys.Where(x => x.Done).ToList()) _gateAt.Remove(gone);
+    }
+
     /// <summary>Every 2 s: the air-core arrivals planned clear again — at once when flagged (a conflict seen), else each every
     /// 60 s, at most three a pass.</summary>
     private void AirCoreReplan()
     {
+        WatchGates();
         if (!UseAirCore) return;
         AirCoreReport();
         var n = 0; var spent = 0.0;

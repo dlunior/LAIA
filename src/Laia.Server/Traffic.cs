@@ -655,7 +655,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         {
             if (!p.RunwaysSettled) { w.HoldRunways = false; w.SelectRunways(true); }
             p.Ready = true;
-            w.Automatic = true;
+            w.Automatic = w != _ahead || _s.Sim is not { } sm || DestinationNear(sm, w.Apt);
             foreach (var n in neighbours) n.Automatic = !n.HoldRunways;   // a neighbour still waiting for its ATIS starts once it has its runways
             log.LogInformation("{icao} prepared in {s:0} s{forced}{ahead}: {items}", icao, t, p.Forced ? " (started early by the user)" : "",
                 w == _ahead ? " (your destination, ahead of you: its traffic runs unseen until you're in range)" : "",
@@ -1357,15 +1357,30 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     }
     private readonly Dictionary<string, (List<NetLeg> list, Dictionary<(string, string, int), NetLeg> map)> _meterIndex = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The pilots on their way to this airport: the runway they can expect and the minutes until they land.</summary>
+    private IEnumerable<(string? rwy, double min)> PilotsInbound(TrafficWorld w)
+    {
+        if (w.UserArr is { EtaSec: > 0, Rwy: { } ur }) { yield return (ur.Ident, w.UserArr.EtaSec / 60); yield break; }
+        foreach (var st in Seats())
+        {
+            var p = st.Plan ?? (st.ServerPlan ? simBrief.Plan : null);
+            if (p?.Destination is not { } d || !d.Equals(w.Apt.Icao, StringComparison.OrdinalIgnoreCase) || st.Sim is not { Connected: true, OnGround: false } sim || sim.GroundSpeed < 200) continue;
+            yield return (w.ExpectedRunway ?? w.ArrivalRunwayFor(p.Origin)?.Ident, Geo2.DistanceNm(sim.Lat, sim.Lon, w.Apt.Data.Lat, w.Apt.Data.Lon) * 1.08 / sim.GroundSpeed * 60 + 6);
+        }
+    }
+
     private void MeterArrivals()
     {
         var clock = NetClock;
         foreach (var w in Worlds().ToList())
         {
             if (w.RunwayOnly || w.ArrRwys.Count == 0 || w.Level == TrafficLevel.Off) continue;
-            var spacing = 95.0 / 60 / w.ArrRwys.Count;
             var mine = w.Flights.Where(f => f.Kind == "arrival" && !f.OnGround && !f.Done).Select(f => f.Reg).Where(r => r.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var t = clock + w.Flights.Count(f => f.Kind == "arrival" && !f.OnGround && !f.Done) * spacing;
+            // The shared arrival plan (user, 30 Dec): a time at its own runway for each — 110 s apart there, 80 s (about 10 nm) in the same
+            // stream — around those the airport already has and the pilot.
+            var plan = new ArrivalPlan(110.0 / 60, 80.0 / 60);
+            foreach (var f in w.Flights) if (f.Kind == "arrival" && !f.OnGround && !f.Done && f.Rwy is { } fr && f.EtaSec > 0) plan.Fix(fr.Ident, null, clock + f.EtaSec / 60);
+            foreach (var (rwyU, etaU) in PilotsInbound(w)) plan.Fix(rwyU, null, clock + etaU);
             var legs = new List<(NetLeg l, double eta)>();
             foreach (var l in network.ArrivingAt(w.Apt.Icao))
             {
@@ -1380,20 +1395,20 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             double total = 0; var n = 0; var maxD = 0.0;
             foreach (var (l, eta) in legs.OrderBy(x => x.eta))
             {
-                var slot = Math.Max(eta, t + spacing);
+                var (rw, star) = w.PlannedArrival(l);
+                var slot = plan.Take(rw?.Ident, star, eta);
                 var target = Math.Min(25, slot - eta);
                 var airborne = NetworkModel.At(l, clock) is not null;
                 var departed = ((clock - l.MeterMin - l.DepMin) % 10080 + 10080) % 10080 < l.BlockMin;
                 if (!departed) l.MeterMin = target;
                 else if (airborne) l.MeterMin += Math.Clamp(target - l.MeterMin, -0.10, 0.075);   // per 30 s: at most 15% slower
                 l.MeterTarget = target;
-                t = Math.Max(t, eta + l.MeterMin);
                 total += l.MeterMin; n++; maxD = Math.Max(maxD, l.MeterMin);
             }
             if (_meterAt - _meterLogAt > 900 && (w == _world || (_world is null && w == _ahead)) && n > 0)
             {
                 _meterLogAt = _meterAt;
-                log.LogInformation("Arrival metering for {icao}: {n} flights landing in the next 3 hours, {runways} landing runways — average {avg:0.0} min late, most {max:0} min (departure delays at their origins, slower cruise once flying)",
+                log.LogInformation("Arrival plan for {icao}: {n} flights landing in the next 3 hours, each with a time at one of {runways} landing runways — average {avg:0.0} min late, most {max:0} min (departure delays at their origins, slower cruise once flying)",
                     w.Apt.Icao, n, w.ArrRwys.Count, total / n, maxD);
             }
         }
@@ -2764,12 +2779,21 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     /// becomes the traffic airport at 40 nm with its traffic already flowing (not started from nothing then).
     /// Its neighbouring fields' layouts, schedules and real tracks are asked for at the same time.
     /// </summary>
+    private static bool DestinationNear(AircraftState sim, AirportModel m) => !sim.OnGround && Geo2.DistanceNm(sim.Lat, sim.Lon, m.Data.Lat, m.Data.Lon) < 300;
+
     private void UpdateAhead(AircraftState sim)
     {
         var dest = PlanNow?.Destination;
         var model = dest is { Length: > 0 } ? airports.Model(dest) : null;
-        var want = Level != TrafficLevel.Off && model is { HasGround: true } && !sim.OnGround && _world?.Apt != model
-                   && Geo2.DistanceNm(sim.Lat, sim.Lon, model.Data.Lat, model.Data.Lon) < 300;
+        // From the gate on (user, 30 Dec: the arrival plan starts when he signs in): its runways are known and the whole sky's flights to
+        // it get their times hours ahead; its own traffic still starts within 300 nm (DestinationNear).
+        var want = Level != TrafficLevel.Off && model is { HasGround: true } && _world?.Apt != model
+                   && (sim.OnGround ? _world is not null && _prep is { Ready: true } : true);
+        if (_ahead is { Automatic: false } wake && wake.Apt == model && _aheadPrep is { Ready: true } && DestinationNear(sim, model))
+        {
+            wake.Automatic = true;
+            log.LogInformation("Destination {icao}: within 300 nm — its traffic starts, planned since it was prepared", model.Icao);
+        }
         if (_ahead is not null && (!want || _ahead.Apt != model))
         {
             log.LogInformation("Destination {icao} no longer ahead{who} (flight plan changed or turned back): its traffic is dropped", _ahead.Apt.Icao, Who);

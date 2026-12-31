@@ -3558,6 +3558,17 @@ Console.WriteLine("== The user as traffic: departures level below the user, arri
 
 Console.WriteLine("== En-route separation of the whole-sky flights (RVSM: 1,000 ft or 5 nm)");
 {
+    // The shared arrival plan (30 Dec): each runway's gap and each stream's, around the ones already placed.
+    Console.WriteLine("Arrival plan");
+    var ap = new ArrivalPlan(2, 1.5);
+    ap.Fix("16L", null, 10);
+    var a1 = ap.Take("16L", "LONGZ4", 9); var a2 = ap.Take("16R", "LONGZ4", 12); var a3 = ap.Take("17R", "CLASH5", 12); var a4 = ap.Take("16L", "AALLE4", 7);
+    Console.WriteLine($"  {a1:0.0} {a2:0.0} {a3:0.0} {a4:0.0}");
+    Check(Math.Abs(a1 - 12) < 0.01, "a flight a minute before one already placed lands behind it with the gap");
+    Check(Math.Abs(a2 - 13.5) < 0.01, "another runway, the same stream: the stream's gap");
+    Check(Math.Abs(a3 - 12) < 0.01 && Math.Abs(a4 - 7) < 0.01, "nobody near on its runway or in its stream: its own time");
+}
+{
     Laia.Server.TrafficCore.NetLeg Leg(string reg, string fl, int dep, int arr) => new()
     {
         Airline = "DAL", Operator = "DAL", Type = "A320", Reg = reg, Flight = fl, Dep = "KAAA", Arr = "KBBB", Located = true,

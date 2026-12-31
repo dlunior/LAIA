@@ -230,7 +230,7 @@ public sealed partial class TrafficWorld
                 // 1. The one ahead sped up, when it has room in front of it (its own leader well ahead).
                 var max = o.AltFt < 11500 ? 250.0 : IasCap(o, max: true);
                 var faster = Math.Min(o.Ias + 30, max);
-                if (!o.InSeq && faster > o.Ias + 5 && RoomAhead(o, faster / Math.Max(1, o.Ias)))
+                if (!o.InSeq && !AlreadySpaced(o) && faster > o.Ias + 5 && RoomAhead(o, faster / Math.Max(1, o.Ias)))
                 {
                     var k = faster / Math.Max(1, o.Ias);
                     var c2 = Closest(o, 1, k);
@@ -294,7 +294,7 @@ public sealed partial class TrafficWorld
             var shortSec = need - (UserArr.EtaSec - la.EtaSec);
             var max = la.AltFt < 11500 ? 250.0 : IasCap(la, max: true);
             var faster = Math.Min(la.Ias + 30, max);
-            if (shortSec > 20 && faster > la.Ias + 5 && RoomAhead(la, faster / Math.Max(1, la.Ias)))
+            if (shortSec > 20 && !AlreadySpaced(la) && faster > la.Ias + 5 && RoomAhead(la, faster / Math.Max(1, la.Ias)))
             {
                 la.UserBoostKt = faster; la.UserBoostUntil = Time + 30;
                 if (Logged(la.Callsign + ">boostrwy"))
