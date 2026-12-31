@@ -1707,7 +1707,7 @@ public sealed partial class TrafficWorld
                 var fits = before is null || double.IsNaN(before.EtaSec) || b.EtaSec >= before.EtaSec + ThresholdGapNeeded(before, b, forDepartures: false);
                 // (Two air-core arrivals swap as soon as the one behind gets there first at all: the delay to find is then the gap
                 // less the lead, not the gap plus it.)
-                if (fits && (bothCore ? b.EtaSec < a.EtaSec - LiveSwapSec(a, b, bOnFinal) : db < da - 2 && b.EtaSec + ThresholdGapNeeded(b, a, forDepartures: false) < a.EtaSec))
+                if (fits && (!LiveApproach(a) || !LiveApproach(b) || bOnFinal || db < da + 3) && (bothCore ? b.EtaSec < a.EtaSec - LiveSwapSec(a, b, bOnFinal) : db < da - 2 && b.EtaSec + ThresholdGapNeeded(b, a, forDepartures: false) < a.EtaSec))
                 {
                     (a.OrderKey, b.OrderKey) = (b.OrderKey, a.OrderKey);
                     ordered[k] = b; ordered[k + 1] = a;

@@ -92,6 +92,9 @@ public sealed partial class TrafficWorld
         // What it takes to get there at its own speeds, against what it may take: far out, the average to there isn't the speed to fly now (it slows
         // on the way anyway), so the same share off all of it.
         var own = EtaToThreshold(f, dth) - EtaToThreshold(f, Math.Max(5, want));
+        // Against the speed it would really fly here (the real flights'), not the most it's allowed: 9 % off 250 kt was still what it was doing
+        // (KDEN SWA1198, 31 Dec: 2.4 nm behind SWA3823 all the way down the final, never slowed).
+        if (dth > 9) targetIas = Math.Min(targetIas, AirCoreSpeed(f, targetIas, dth));
         if (dth > 22) ias = own >= tl - slow - 3 ? targetIas : targetIas * own / (tl - slow);
         ias = Math.Round(Math.Max(floor, ias) / 5) * 5;
         // What it loses by that: the one behind it counts it.

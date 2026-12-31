@@ -64,6 +64,8 @@ public sealed partial class TrafficWorld
         {
             if (!LiveApproach(f) || f.Rwy is not { } rwy) { f.JRingNm = double.NaN; continue; }
             var dth = (f.ThrS - f.S) / nm;
+            // The real speeds again once a conflict's plan has done its work: spacing is on the one ahead from here.
+            if (f.AirCoreScale != 1 && Time - f.AirCorePlannedAt > 120) { f.AirCoreScale = 1; f.EtaAt = -99; }
             if (dth < 4 || LinedUp(f)) { f.JRingNm = double.NaN; continue; }
             if (Time - f.JRingAt < 4) continue;
             var lead = FinalLead(f);
@@ -91,7 +93,7 @@ public sealed partial class TrafficWorld
                 && lead is not null && lead != UserArr && !lead.Rejoin && !lead.WentAround && Flights.Any(o => o != f && !o.Done && !o.OnGround && o.LeaderCs == f.Callsign && (o.ThrS - o.S) / nm - dth < 7);
             if (!later && !sooner) continue;
             f.TurnAskedAt = Time;
-            var opts = AirCore.FromLibrary(band, rwy, f.Pos, f.Heading, TailwindKt(f.AltFt, f.Heading), 24)
+            var opts = AirCore.FromLibrary(band, rwy, f.Pos, f.Heading, TailwindKt(f.AltFt, f.Heading), 24).Concat(later ? AirCore.FlownOptions(band, rwy, f.Pos, f.Heading) : new())
                 .Where(o => later ? o.LengthNm > dth + 0.7 : o.LengthNm < dth - 1.5).Where(o => WayProblem(f, rwy, o.Pts) is null && !WouldCircle(f, o.Pts))
                 .OrderBy(o => later ? o.LengthNm : -o.LengthNm).ToList();
             AirCore.Way? pick = null; var pickRoom = room; var n = 0;
@@ -107,7 +109,12 @@ public sealed partial class TrafficWorld
                 if (n++ < 4 && PlannedMeet(f, o.Pts) is not null) continue;
                 pick = o; pickRoom = rm; break;
             }
-            if (pick is null) continue;
+            if (pick is null)
+            {
+                if (later && _airCoreNoted.Add("nolater" + f.Callsign))
+                    Log($"{f.Callsign}: {-room:0.0} nm short of the room behind {lead?.Callsign ?? "nobody"} as it rolls onto the final ({toRoll:0} nm ahead, {fromRoll:0} nm out), no longer real way from here ({opts.Count} looked at) — speed");
+                continue;
+            }
             var was = dth;
             SetAirCoreWay(f, rwy, band, pick.Pts, pick.Alt, pick.Gs, pick.How, pick.MinAircraft);
             f.S = 0; f.Frozen = false; f.EtaAt = -99; f.AirCoreHow = pick.How; f.AirCorePlannedAt = Time;
