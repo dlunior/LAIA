@@ -16,6 +16,15 @@ public sealed partial class TrafficWorld
     private bool LiveApproach(Flight f) => UseAirCore && f.AirCore && f.Kind == "arrival" && !f.OnGround && !f.Done && f.Path is not null && !f.WentAround && !f.Rejoin
         && f.Phase != "go-around" && (f.ThrS - f.S) / Geo2.MPerNm < LiveNm;
 
+    /// <summary>Too high to get down and slowed in so many flying miles (about 300 ft a mile, two to slow in).</summary>
+    private static bool TooHigh(Flight f, RunwayEnd rwy, double miles) => (f.AltFt - rwy.ElevationFt) / 310 + 2 > miles;
+
+    /// <summary>
+    /// How much sooner (s) the one behind must get to the runway to go first. Worked live, the order stands: one kept on its downwind for the one
+    /// ahead isn't passed for it (JZA597, CYVR, 31 Dec: 1.3 nm further for WJA325, WJA119 put in front of it, 5.6 nm short, a go-around).
+    /// </summary>
+    private double LiveSwapSec(Flight a, Flight b, bool bOnFinal) => !LiveApproach(a) || !LiveApproach(b) ? 10 : bOnFinal ? 20 : Time - a.TurnAskedAt < 180 ? 90 : 50;
+
     /// <summary>Where a way rolls onto the final: flying miles to there and miles to go from there; and how far to the first turn off the
     /// heading it's on now (its base turn, on a downwind). NaN when it never does.</summary>
     private static (double toRoll, double fromRoll, double toTurn, V2 at) RollOn(IReadOnlyList<V2> pts, RunwayEnd rwy, double heading)
@@ -55,8 +64,9 @@ public sealed partial class TrafficWorld
         {
             if (!LiveApproach(f) || f.Rwy is not { } rwy) { f.JRingNm = double.NaN; continue; }
             var dth = (f.ThrS - f.S) / nm;
-            if (dth < 4 || LinedUp(f) || FinalLead(f) is not { } lead) { f.JRingNm = double.NaN; continue; }
+            if (dth < 4 || LinedUp(f)) { f.JRingNm = double.NaN; continue; }
             if (Time - f.JRingAt < 4) continue;
+            var lead = FinalLead(f);
             f.JRingAt = Time;
             var band = Bands?.For(rwy.Ident, true); var comp = band?.CompressionNm ?? 1.7;
             // The way it's on.
@@ -67,16 +77,18 @@ public sealed partial class TrafficWorld
             var (toRoll, fromRoll, toTurn, at) = RollOn(here, rwy, f.Heading);
             if (double.IsNaN(toRoll)) { f.JRingNm = double.NaN; continue; }
             var sec = Math.Max(0, EtaToThreshold(f, dth) - EtaToThreshold(f, fromRoll));
-            var room = RollRoom(f, lead, sec, fromRoll, comp);
-            f.JRingNm = FinalNeedNm(lead, f); f.JRingPos = at; f.JRingShortNm = Math.Max(0, -room);
+            var room = lead is null ? 99 : RollRoom(f, lead, sec, fromRoll, comp);
+            var high = dth < 30 && TooHigh(f, rwy, dth + 1.5);
+            if (lead is null) f.JRingNm = double.NaN;
+            else { f.JRingNm = FinalNeedNm(lead, f); f.JRingPos = at; f.JRingShortNm = Math.Max(0, -room); }
             if (band is null || TurnedIn(f, dth) || Time - f.TurnAskedAt < 12) continue;
             // Speed takes up to a sixth of what's left before the final.
             var speedNm = Math.Max(0, toRoll - 3) * 0.16;
             var atTurn = toTurn < 3.5 && toRoll < 25;
-            var later = room < -0.3 && atTurn || room < -(speedNm + 0.7) && Time - f.RouteChangedAt > 60;
+            var later = (room < -0.3 || high) && atTurn || room < -(speedNm + 0.7) && Time - f.RouteChangedAt > 60;
             // More room than it needs, the turn near, somebody behind it: turned in earlier, once.
             var sooner = !later && room is > 2.5 and < 90 && f.TurnedEarly < 1 && toTurn is > 1 and < 8 && toRoll < 25 && fromRoll > 8
-                && lead != UserArr && !lead.Rejoin && !lead.WentAround && Flights.Any(o => o != f && !o.Done && !o.OnGround && o.LeaderCs == f.Callsign && (o.ThrS - o.S) / nm - dth < 7);
+                && lead is not null && lead != UserArr && !lead.Rejoin && !lead.WentAround && Flights.Any(o => o != f && !o.Done && !o.OnGround && o.LeaderCs == f.Callsign && (o.ThrS - o.S) / nm - dth < 7);
             if (!later && !sooner) continue;
             f.TurnAskedAt = Time;
             var opts = AirCore.FromLibrary(band, rwy, f.Pos, f.Heading, TailwindKt(f.AltFt, f.Heading), 24)
@@ -87,9 +99,10 @@ public sealed partial class TrafficWorld
             {
                 var (tr, fr, tt, _) = RollOn(o.Pts, rwy, f.Heading);
                 if (double.IsNaN(tr) || fr < 5) continue;
-                var rm = RollRoom(f, lead, Math.Max(0, sec + (tr - toRoll) / 210 * 3600), fr, comp);
+                var rm = lead is null ? 99 : RollRoom(f, lead, Math.Max(0, sec + (tr - toRoll) / 210 * 3600), fr, comp);
                 // Right at the turn what's asked is a clear roll-out; further out, what speed can't take.
                 var enough = later ? rm >= (atTurn ? 0 : -Math.Max(0, tr - 3) * 0.16) : rm >= 0.8;
+                if (later && high && TooHigh(f, rwy, o.LengthNm + 0.5) && o.LengthNm < dth + 8) { pick = o; pickRoom = rm; continue; }
                 if (!enough) { if (later && rm > pickRoom + 0.8 && o.LengthNm < dth + 12) { pick = o; pickRoom = rm; } continue; }
                 if (n++ < 4 && PlannedMeet(f, o.Pts) is not null) continue;
                 pick = o; pickRoom = rm; break;
@@ -101,9 +114,11 @@ public sealed partial class TrafficWorld
             RefreshEta(f);
             if (atTurn || sooner) f.TurnSteps++; else { f.RouteChanges++; f.RouteChangedAt = Time; }
             if (sooner) f.TurnedEarly++;
-            Log(sooner ? $"{f.Callsign}: turned in {was - pick.LengthNm:0.0} nm sooner, as real flights were — {room:0.0} nm more room behind {lead.Callsign} than it needs"
-                : atTurn ? $"{f.Callsign}: not turning in yet — {-room:0.0} nm short of the room behind {lead.Callsign} if it did; on for {pick.LengthNm - was:0.0} nm more, as real flights went"
-                : $"{f.Callsign}: {pick.LengthNm - was:0.0} nm further round, as real flights went — {-room:0.0} nm short behind {lead.Callsign}, more than speed can take");
+            var who = lead?.Callsign ?? "nobody";
+            Log(high && later && room >= -0.3 ? $"{f.Callsign}: not turning in yet — too high ({f.AltFt - rwy.ElevationFt:N0} ft above the field, {was:0} nm to fly); on for {pick.LengthNm - was:0.0} nm more, as real flights went"
+                : sooner ? $"{f.Callsign}: turned in {was - pick.LengthNm:0.0} nm sooner, as real flights were — {room:0.0} nm more room behind {who} than it needs"
+                : atTurn ? $"{f.Callsign}: not turning in yet — {-room:0.0} nm short of the room behind {who} if it did; on for {pick.LengthNm - was:0.0} nm more, as real flights went"
+                : $"{f.Callsign}: {pick.LengthNm - was:0.0} nm further round, as real flights went — {-room:0.0} nm short behind {who}, more than speed can take");
         }
     }
 }

@@ -213,6 +213,9 @@ public sealed partial class TrafficWorld
     {
         var nm = Geo2.MPerNm;
         if (LinedUp(f) && pts.Any(p => Math.Abs(rwy.Offset(p)) > 0.8 * nm)) return "it's lined up on its final and would leave it";
+        // Sooner in, but too high to get down by there (KDEN UAL338, 31 Dec: turned in 5 nm sooner, 900 ft above the glidepath at the runway).
+        var len = 0.0; for (var i = 1; i < pts.Count; i++) len += (pts[i] - pts[i - 1]).Length / nm;
+        if (len < 40 && f.Path is not null && len < (f.ThrS - f.S) / nm - 0.5 && TooHigh(f, rwy, len)) return "it's too high to be in that soon";
         var run = 0.0;
         for (var i = 1; i < pts.Count && run < 3 * nm; i++)
         {

@@ -32,7 +32,7 @@ public sealed partial class TrafficWorld
     private double LeadToGo(Flight lead, double t)
     {
         if (double.IsNaN(lead.EtaSec) || lead.EtaSec <= 0) return double.NaN;
-        var left = lead.EtaSec - (lead == UserArr ? 0 : Math.Max(0, Math.Min(30, Time - lead.EtaAt))) - t;
+        var left = lead.EtaSec - (lead == UserArr ? 0 : Math.Max(0, Math.Min(30, Time - lead.EtaAt)) - lead.AtpaLate) - t;
         if (left <= 0) return double.NaN;
         var v = Math.Max(90, lead.P.Vapp - WindAt(Apt.ElevationFt + 1000).Headwind(lead.Rwy?.Heading ?? 0)) / 3600;
         if (left * v <= 5) return left * v;
@@ -64,7 +64,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     private double Atpa(Flight f, double targetIas, double dth)
     {
-        f.AtpaState = "";
+        f.AtpaState = ""; f.AtpaLate = 0;
         if (!UseAirCore || f.Kind != "arrival" || f.OnGround || dth is > LiveNm or < 0.5 || f.Rwy is not { } rwy || FinalLead(f) is not { } lead) return targetIas;
         var nm = Geo2.MPerNm;
         var leadD = lead == UserArr ? LeadToGo(lead, 0) : (lead.ThrS - lead.S) / nm;
@@ -89,14 +89,20 @@ public sealed partial class TrafficWorld
         var ias = Wind.Cas(Math.Max(100, gs - TailwindKt(f.AltFt, f.Heading)), f.AltFt);
         var floor = dth > 20 ? 210.0 : f.P.Family != "turboprop" ? 170 : 150;
         if (dth < 9) floor = Math.Max(f.P.Vapp + 10, 150);
+        // What it takes to get there at its own speeds, against what it may take: far out, the average to there isn't the speed to fly now (it slows
+        // on the way anyway), so the same share off all of it.
+        var own = EtaToThreshold(f, dth) - EtaToThreshold(f, Math.Max(5, want));
+        if (dth > 22) ias = own >= tl - slow - 3 ? targetIas : targetIas * own / (tl - slow);
         ias = Math.Round(Math.Max(floor, ias) / 5) * 5;
+        // What it loses by that: the one behind it counts it.
+        if (ias < targetIas - 3) f.AtpaLate = Math.Clamp(tl - slow - own, 0, own * (targetIas / ias - 1));
         if (ias >= targetIas - 3) return targetIas;
         if (_airCoreNoted.Add("atpa" + f.Callsign + lead.Callsign))
             Log($"{f.Callsign}: ATPA — {gap:0.0} nm behind {lead.Callsign} {dth:0} nm out, {want:0.0} wanted as it lands: reduce speed to {ias:0} knots");
         return ias;
     }
 
-    private double LandsIn(Flight o, double dNm) => o == UserArr ? o.EtaSec : EtaToThreshold(o, dNm);
+    private double LandsIn(Flight o, double dNm) => o == UserArr ? o.EtaSec : EtaToThreshold(o, dNm) + o.AtpaLate;   // and what it's being slowed for the one ahead of it
 
     /// <summary>Where an arrival would be if it were exactly on its planned landing time: its slot marker (null within 5 s of it).</summary>
     public V2? SlotMarker(Flight f)
