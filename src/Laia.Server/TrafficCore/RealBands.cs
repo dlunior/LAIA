@@ -191,7 +191,7 @@ public sealed class RealBands
         var dir = useLong ? longDir : nearDir;
         if (!Directory.Exists(dir)) return null;
         var files = Directory.GetFiles(dir, "*.json.gz");
-        var sig = $"b12:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{(winds is null ? 0 : 1)}";
+        var sig = $"b13:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{(winds is null ? 0 : 1)}";
         var cache = cacheDir is null ? null : Path.Combine(cacheDir, icao + ".json.gz");
         var kept = new Dictionary<string, List<RouteFlight>>();
         if (cache is not null && File.Exists(cache))
@@ -279,8 +279,10 @@ public sealed class RealBands
             if (key.EndsWith('A'))
             {
                 res.Bands[key].Library = MakeLibrary(list, kept.GetValueOrDefault(key));
-                res.Bands[key].CompressionNm = Compression(list);
-                var at = list.Select(t => t[^1].t).OrderBy(t => t).ToList();
+                var thr = apt.Ends.FirstOrDefault(e => e.Ident == key.Split(' ')[0]);
+                var landed = thr is null ? list : list.Select(t => ToThreshold(t, thr)).Where(t => t.Count >= 8).ToList();
+                res.Bands[key].CompressionNm = Compression(landed);
+                var at = landed.Select(t => t[^1].t).OrderBy(t => t).ToList();
                 var gaps = at.Zip(at.Skip(1), (a, b) => b - a).Where(g => g is > 40 and < 180).OrderBy(g => g).ToList();
                 if (gaps.Count >= 60) res.Bands[key].GapSec = gaps[gaps.Count / 2];
             }
@@ -521,6 +523,25 @@ public sealed class RealBands
             res.AddRange(got);
         }
         return res;
+    }
+
+    /// <summary>A real arrival up to the runway threshold: cut there, or carried on to it when its last report was up to 3 nm short (31 Dec:
+    /// LAX 25L's compression came out at 3.0 nm, measured to each track's last report, against 1.1 to the threshold). Empty when neither.</summary>
+    private static List<(double t, V2 p, double alt)> ToThreshold(List<(double t, V2 p, double alt)> t, RunwayEnd e)
+    {
+        var nm = Geo2.MPerNm;
+        for (var i = Math.Max(1, t.Count - 60); i < t.Count; i++)
+        {
+            var (a, b) = (e.Along(t[i - 1].p), e.Along(t[i].p));
+            if (a >= 0 || b < 0 || b - a < 1 || Math.Abs(e.Offset(t[i].p)) > 0.5 * nm) continue;
+            var k = -a / (b - a);
+            return t.Take(i).Append((t[i - 1].t + (t[i].t - t[i - 1].t) * k, e.Threshold, t[i].alt)).ToList();
+        }
+        var last = t[^1]; var left = -e.Along(last.p);
+        if (left < 0 || left > 3 * nm || Math.Abs(e.Offset(last.p)) > 0.5 * nm) return new();
+        var j = t.Count - 2; while (j > 0 && last.t - t[j].t < 15) j--;
+        var gs = (last.p - t[j].p).Length / Math.Max(1, last.t - t[j].t);
+        return gs is < 40 or > 130 ? new() : t.Append((last.t + left / gs, e.Threshold, e.ElevationFt + 50)).ToList();
     }
 
     /// <summary>What three in four real pairs landing under 5 nm apart lose of their gap from the second rolling onto the final to the
