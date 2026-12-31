@@ -1045,3 +1045,8 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - Changes like a controller's: as it is when that works, then speed, then another real way from where it is (not within 3 minutes of the last, each needing a better reason); after the base turn, speed only. The count is on each landing's line (more than 4 is flagged).
 - Not under its glidepath on a short base (KDEN 17R).
 - Map: a landing timeline per runway, slot markers, J-rings, ATPA cones ("Controller tools").
+- Far out (beyond 40 nm to fly) an arrival's speed is its slot's on the runway's one timeline, the pilot's place included: 5-kt steps every 5 s, as a share of the real speeds, never under the real slowest; the planner only picks the way there. Closer in the same to 22 nm, then ATPA. (The planner's own once-a-minute steps behind whoever was just ahead had 27–37% too close at 100 nm; now 4–7%, the old core 9–12%.)
+- With time to lose, never a shorter way; none for 5 minutes after a break-off.
+- Order around the pilot: a tie far out goes behind him; one's own delay behind others counts beyond 80 nm; one put behind him stays there unless it would land 3–5 minutes sooner; no rule speeds it up past him.
+- Library tracks that end at the other end of the runway aren't used; compression and landing gaps are measured to the threshold.
+
