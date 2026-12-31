@@ -1,3 +1,5 @@
+using Laia.Common.Airports;
+
 namespace Laia.Server.TrafficCore;
 
 /// <summary>
