@@ -330,9 +330,12 @@ public sealed partial class TrafficWorld
         return d =>
         {
             while (k < togo.Length - 1 && togo[k] > d) k++;   // asked from far to near
-            return double.IsNaN(w.Gs[k]) ? (double.NaN, 0) : (Math.Max(lo[k], w.Gs[k] * (nominal ? 1 : f.AirCoreScale)), lo[k]);
+            return double.IsNaN(w.Gs[k]) ? (double.NaN, 0) : (Math.Max(lo[k], w.Gs[k] * (nominal ? 1 : AirScale(f, togo[k]))), lo[k]);
         };
     }
+
+    /// <summary>The share of the real speeds it flies: its planner's, or what the slot's speed reduction (of about 280 kt) asks for.</summary>
+    private static double AirScale(Flight f, double dNm) => f.SlowDv > 0 && dNm > 20 ? Math.Min(f.AirCoreScale, 1 - f.SlowDv / 280) : f.AirCoreScale;
 
     private double AirCoreSpeed(Flight f, double targetIas, double dth)
     {
@@ -345,7 +348,7 @@ public sealed partial class TrafficWorld
         var floor = f.Kind == "departure" ? f.P.V2 + 10 : dth < 12 ? f.P.Vapp + 10 : f.P.Vapp + 30;
         // Normally the real median (× the planned scale for spacing), never faster than the limits already applied.
         // (Not while it's being sped up to stay ahead of the pilot catching it — 30 Dec, KLAX SWA1399: told 258 kt, held at 75%.)
-        if (!double.IsNaN(at.GsMed) && dth > 8 && !(Time < f.UserBoostUntil)) targetIas = Math.Min(targetIas, Wind.Cas(Math.Max(110, at.GsMed * f.AirCoreScale - tail), f.AltFt));
+        if (!double.IsNaN(at.GsMed) && dth > 8 && !(Time < f.UserBoostUntil)) targetIas = Math.Min(targetIas, Wind.Cas(Math.Max(110, at.GsMed * AirScale(f, dth) - tail), f.AltFt));
         // A departure flies the real departures' median speed there (29 Dec flight test, KEWR 22R: RPA3607 held at its initial
         // climb speed, the band's slowest, with the pilot taking off behind it on the same departure — 1.3 nm, 1,000 ft): no
         // slower than the median (91.117's 250 kt below 10,000 ft still holds).
@@ -579,6 +582,7 @@ public sealed partial class TrafficWorld
         // More of the longer real ways when it has time to lose behind the one ahead (30 Dec: six were tried, the longer downwinds
         // often not among them, and the spacing ran out on the final — 24 go-arounds in 232 landings against 8 in 230).
         var far = !f.InSeq && (f.ThrS - f.S) / nm > 40;
+        if (far) f.AirCoreScale = 1;   // far out its speed is the slot's (AssignSequenceSpeed); here only the way
         var ahead0 = far ? AheadByTime(f, rwy) : f.Seq > 1 ? Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.Seq == f.Seq - 1) : null;
         var short0 = far && f.FrozenSlot > Time ? f.FrozenSlot - Time - f.EtaSec : ahead0 is not null && ahead0.EtaSec > 0 && f.EtaSec > 0 ? ahead0.EtaSec + ThresholdGapNeeded(ahead0, f, forDepartures: false) + 10 - f.EtaSec : 0;
         var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, short0 > 30 ? 16 : 6);
@@ -652,7 +656,7 @@ public sealed partial class TrafficWorld
             for (var i = 1; i < w.Pts.Count; i++) cum[i] = cum[i - 1] + (w.Pts[i] - w.Pts[i - 1]).Length;
             // The slowest it may fly at each point (the band's), so a speed it can't fly isn't counted as time lost.
             var lo = AirCoreSlowest(band, w.Pts, tail);
-            var scales = new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 };
+            var scales = far ? new[] { 1.0 } : new[] { 1.0, 0.95, 0.9, 1.05, 0.85, 0.8, 0.75, 0.7 };
             foreach (var sc in ReferenceEquals(w, current) ? scales.OrderBy(x => Math.Abs(x - f.AirCoreScale) < 0.001 ? 0 : 1).ToArray() : scales)
             {
                 var same = ReferenceEquals(w, current) && Math.Abs(sc - f.AirCoreScale) < 0.001;
@@ -662,7 +666,7 @@ public sealed partial class TrafficWorld
                     minSep = double.MaxValue, minUser = double.MaxValue, minUserT = double.NaN, minUserNeed = 0; V2 minUserP = default; double minUserDir = 0;
                 double lands = 0;
                 for (var i = 1; i < w.Pts.Count; i++) lands += (cum[i] - cum[i - 1]) / nm / Math.Max(Math.Max(100, lo[i]), (double.IsNaN(w.Gs[i]) ? 200 : w.Gs[i]) * sc) * 3600;
-                if (same && f.EtaSec > 0) bias = Math.Clamp(f.EtaSec - lands, -120, 120);
+                if (same && f.EtaSec > 0) bias = Math.Clamp(f.EtaSec - lands, far ? -400 : -120, far ? 400 : 120);
                 lands += bias;
                 var plain = score;
                 if (!double.IsNaN(landNoLater)) score += Math.Min(400, Math.Max(0, lands - landNoLater)) * 1.5;

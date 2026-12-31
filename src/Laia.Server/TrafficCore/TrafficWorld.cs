@@ -10882,9 +10882,10 @@ public sealed partial class TrafficWorld
     {
         if (f.Rwy is null || f.Path is null) return;
         var dth = (f.ThrS - f.S) / Geo2.MPerNm;
-        // On the new core, before the landing sequence, its own planner spaces it (speeds inside the real ones, then a longer real
-        // way): two at once each slowed it for the same seconds (KDEN SKW5430, 30 Dec).
-        if (UseAirCore && f.AirCore && !f.InSeq && dth > 40) { f.SlowDv = 0; f.MitBehind = null; f.Mgr = f.AirCoreScale < 0.98 ? $"spaced at {f.AirCoreScale:0%} of the real speeds" : ""; return; }
+        // On the new core as on the old: small steady speed steps against its slot, looked at every 5 s, as a share of the real speeds and
+        // never under the real slowest (31 Dec flight test, KDEN: its planner's once-a-minute 5% steps left arrivals up to 4 minutes off
+        // their slot at 100 nm, where these leave most within 5 s). Its planner far out only picks the way.
+        var most = UseAirCore && f.AirCore && !f.InSeq ? 70.0 : 40.0;
         var old = f.SlowDv;
         // One decision per arrival close in (KMSP, 24 Nov, SWA696: its base turn was brought in for a gap too big
         // behind DAL2078, and three seconds later speed control slowed it 40 kt for its slot — then vectors and a
@@ -10910,7 +10911,7 @@ public sealed partial class TrafficWorld
             f.SlowDv = 0;
             var base0 = EtaToThreshold(f, dth);
             var dv = 0.0;
-            for (var c = 5.0; c <= 40; c += 5)   // 40 kt at most (250 → 210, 280 → 240)
+            for (var c = 5.0; c <= most; c += 5)   // 40 kt at most (250 → 210, 280 → 240)
             {
                 f.SlowDv = c;
                 dv = c;
