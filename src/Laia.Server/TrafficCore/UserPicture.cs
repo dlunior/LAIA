@@ -59,12 +59,50 @@ public sealed partial class TrafficWorld
         return a;
     }
 
+    private bool _ptlOff; private List<V2>? _ptlWay; private double _ptlAt;
+
+    /// <summary>
+    /// His projected track line (user, a VATSIM controller, 31 Dec: ERAM and STARS "have PTL lines … in front of the radar target in minutes"): where the
+    /// track and the turn he's in take him in the next minute. When that leaves the way in he's expected to fly by more than 1.2 nm,
+    /// he's going where he's pointing: the minute is the PTL's, then back to the expected way 5 nm on. Null when they agree.
+    /// </summary>
+    private List<V2>? AlongPtl(V2 u, List<V2> way)
+    {
+        _ptlOff = false;
+        if (UserOnGround || UserGs < 100) return null;
+        var ptl = new List<V2> { u }; var p = u; var h = UserTrack;
+        for (var t = 1; t <= 60; t++)
+        {
+            if (t <= 30 && Math.Abs(UserTurnRate) > 0.5) h += UserTurnRate;
+            p += V2.FromBearing(h, UserGs * Kt);
+            if (t % 10 == 0) ptl.Add(p);
+        }
+        double cum = 0, best = double.MaxValue, at = 0;
+        for (var i = 1; i < way.Count; i++)
+        {
+            var ab = way[i] - way[i - 1]; var L = ab.Length;
+            if (L < 1) continue;
+            var k = Math.Clamp(V2.Dot(p - way[i - 1], ab) / (L * L), 0, 1); var d = (p - (way[i - 1] + ab * k)).Length;
+            if (cum < UserGs * Kt * 60 * 1.5 + 3 * Geo2.MPerNm && d < best) { best = d; at = cum + L * k; }
+            cum += L;
+        }
+        if (best < 1.2 * Geo2.MPerNm) return null;
+        _ptlOff = true;
+        var rejoin = Math.Min(cum, at + 5 * Geo2.MPerNm); cum = 0;
+        for (var i = 1; i < way.Count; i++) { cum += (way[i] - way[i - 1]).Length; if (cum >= rejoin - 1) ptl.Add(way[i]); }
+        if (Time - _ptlSaid > 60) { _ptlSaid = Time; Log($"{UserCallsign} (you): your track line leaves your expected way by {best / Geo2.MPerNm:0.0} nm within a minute — traffic is kept clear of where you're pointing"); }
+        return ptl;
+    }
+    private double _ptlSaid = -1e9;
+
     private void BuildUserWay()
     {
         var u = UserPos!.Value;
         var way = _userWayPts.Count >= 2 && (_userWayPts[0] - u).Length < 3 * Geo2.MPerNm ? new List<V2>(_userWayPts)
             : UserArr?.Rwy is { } r ? new List<V2> { u, r.Threshold } : new List<V2> { u, u + V2.FromBearing(UserTrack, 200 * Geo2.MPerNm) };
         way[0] = u;
+        way = AlongPtl(u, way) ?? way;
+        _ptlWay = way.Count > 0 && _ptlOff ? way : null; _ptlAt = Time;
         _pw = way;
         _usCache.Clear();
         _pwCum = new double[way.Count];

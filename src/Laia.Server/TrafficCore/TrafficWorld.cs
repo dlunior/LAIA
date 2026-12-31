@@ -5367,7 +5367,7 @@ public sealed partial class TrafficWorld
     private V2 UserAlong(double d)
     {
         var u = UserPos ?? new V2(0, 0);
-        var way = _userWayPts;
+        var way = _ptlWay is { } pw && Time - _ptlAt < 6 ? pw : _userWayPts;   // where he's pointing, when that leaves his expected way (his PTL)
         if (way.Count < 2) return u + V2.FromBearing(UserTrack, d);
         var run = 0.0; var prev = u;
         foreach (var q in way.Skip(1))

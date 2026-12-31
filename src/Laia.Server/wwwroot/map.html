@@ -109,6 +109,7 @@
       <label class="admin"><input type="checkbox" id="tAllPaths">All routes</label>
       <label><input type="checkbox" id="tFollow">Follow me</label>
       <label><input type="checkbox" id="tSky" checked>Whole sky</label>
+      <label title="PTLs, as on ERAM and STARS: a line ahead of each target to where it will be in that many minutes on its present track and speed">Track lines <select id="sPtl" style="font:inherit;background:transparent;color:inherit;border:1px solid var(--line, #3a4560);border-radius:4px"><option value="0">off</option><option value="1" selected>1 min</option><option value="2">2 min</option><option value="3">3 min</option></select></label>
       <label title="Slot markers (a small circle where the aircraft would be if exactly on its landing time), J-rings (the spacing it needs, where it will turn onto the final) and your own radar tag (where you'll be in 1, 2 and 3 minutes, the way in LAIA expects, who you follow), and ATPA cones (the spacing needed behind the one ahead on the final: blue holds, amber short soon, red act now)"><input type="checkbox" id="tTools" checked>Controller tools</label>
       <label title="Where real aircraft (ADS-B) fly in and out here — handy where you'll be vectored and don't know the airspace (user, 27 Dec)"><input type="checkbox" id="tReal">Real tracks</label>
       <label title="Satellite fields' real tracks: arrivals amber, departures pink"><input type="checkbox" id="tRealSat" checked>…satellites too</label>
@@ -705,8 +706,19 @@ function slotTag(f) {
 }
 
 // The controller tools (user, 31 Dec): slot markers, J-rings and ATPA cones, as on STARS.
+// PTLs (user, 31 Dec): where each target will be in 1, 2 or 3 minutes on its present track and speed. The pilot's own bends with his turn (drawUserTag).
+function drawPtl(list) {
+  const min = +$("sPtl").value; if (!min) return;
+  for (const f of list) {
+    if (f.ground || !(f.gs > 60) || f.lat == null) continue;
+    const d = f.gs / 60 * min / 60, r = f.hdg * Math.PI / 180;
+    L.polyline([[f.lat, f.lon], [f.lat + d * Math.cos(r), f.lon + d * Math.sin(r) / Math.cos(f.lat * Math.PI / 180)]], { color: "#e2e8f0", weight: 1.2, opacity: .65, interactive: false }).addTo(layers.tools);
+  }
+}
+
 function drawTools(list) {
   layers.tools.clearLayers();
+  drawPtl(list);
   if (!$("tTools").checked) return;
   const COL = { ok: "#38bdf8", warn: "#ffb300", alert: "#e53935" };
   for (const f of list) {
@@ -985,7 +997,7 @@ $("bList").onclick = () => $("panel").classList.toggle("open");
 $("tRwy").onchange = () => { lastRwyKey = ""; render(); };
 $("tTwy").onchange = () => { twyAt = 0; twyKey = ""; updateTaxiways(); };
 $("tRing").onchange = render;
-$("tTools").onchange = render;
+$("tTools").onchange = render; $("sPtl").onchange = render;
 $("tLabels").onchange = render;
 $("tSky").onchange = () => { skyAt = 0; if (!$("tSky").checked) sky = []; render(); };
 $("tAllPaths").onchange = () => { allPathsAt = 0; drawAllPaths(); };

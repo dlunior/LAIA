@@ -93,6 +93,16 @@ public sealed partial class TrafficWorld
                 && lead is not null && lead != UserArr && !lead.Rejoin && !lead.WentAround && Flights.Any(o => o != f && !o.Done && !o.OnGround && o.LeaderCs == f.Callsign && (o.ThrS - o.S) / nm - dth < 7);
             if (!later && !sooner) continue;
             f.TurnAskedAt = Time;
+            // One coming straight in behind it, with no turn left to make: it goes first when this one would only be kept out in front of it (KLAX SWA361, 31 Dec:
+            // 26 nm straight in, UAL1221 sent 7 nm further round ahead of it, 1.3 nm behind it at 6 miles).
+            if (later && lead is not null && lead != UserArr && Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.LeaderCs == f.Callsign && o.AirCore && o.Rwy?.Runway == rwy.Runway && LinedUp(o)) is { } sb
+                && EtaToThreshold(sb, (sb.ThrS - sb.S) / nm) is var sbs && sbs < sec + EtaToThreshold(f, fromRoll) - room / 150 * 3600 + 45
+                && sbs > LandsIn(lead, (lead.ThrS - lead.S) / nm) + ThresholdGapNeeded(lead, sb, forDepartures: false) - 30 && !double.IsNaN(sb.OrderKey) && !double.IsNaN(f.OrderKey))
+            {
+                (f.OrderKey, sb.OrderKey) = (sb.OrderKey, f.OrderKey); f.Frozen = true; sb.Frozen = true; f.LeaderCs = sb.Callsign; sb.LeaderCs = lead.Callsign;
+                Log($"{sb.Callsign}: ahead of {f.Callsign} for {rwy.Ident} — it's straight in, {f.Callsign} still has its turn to make and no room behind {lead.Callsign}");
+                continue;
+            }
             var opts = AirCore.FromLibrary(band, rwy, f.Pos, f.Heading, TailwindKt(f.AltFt, f.Heading), 24).Concat(later ? AirCore.FlownOptions(band, rwy, f.Pos, f.Heading) : new())
                 .Where(o => later ? o.LengthNm > dth + 0.7 && o.LengthNm < dth + 12 : o.LengthNm < dth - 1.5).Where(o => WayProblem(f, rwy, o.Pts) is null && !WouldCircle(f, o.Pts))
                 .OrderBy(o => later ? o.LengthNm : -o.LengthNm).ToList();
