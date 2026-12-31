@@ -9442,7 +9442,7 @@ public sealed partial class TrafficWorld
         double t = 0;
         const double step = 0.25;
         var mk = 0;
-        var real = AirCoreEtaSpeeds(f);
+        var real = AirCoreEtaSpeeds(f, nominal);
         for (var d = dth; d > 0; d -= step)
         {
             // Times at points on the way (marks: distances to the threshold, largest first).
@@ -9674,7 +9674,7 @@ public sealed partial class TrafficWorld
         var dth = (f.ThrS - f.S) / Geo2.MPerNm;
         f.EtaAt = Time;
         f.EtaSec = EtaToThreshold(f, dth);
-        f.EtaNominal = Time + (f.Slowed ? EtaToThreshold(f, dth, nominal: true) : f.EtaSec);
+        f.EtaNominal = Time + (f.Slowed || (f.AirCore && f.AirCoreScale != 1) ? EtaToThreshold(f, dth, nominal: true) : f.EtaSec);
     }
 
     private bool OtherRunway(Flight f, double shortSec, string why)
@@ -14100,7 +14100,7 @@ public sealed partial class TrafficWorld
             {
                 f.EtaAt = Time;
                 f.EtaSec = EtaToThreshold(f, dth);
-                f.EtaNominal = Time + (f.Slowed ? EtaToThreshold(f, dth, nominal: true) : f.EtaSec);
+                f.EtaNominal = Time + (f.Slowed || (f.AirCore && f.AirCoreScale != 1) ? EtaToThreshold(f, dth, nominal: true) : f.EtaSec);
                 PredictFixes(f, dth);
                 var land = Time + f.EtaSec;
                 if (!f.WentAround)

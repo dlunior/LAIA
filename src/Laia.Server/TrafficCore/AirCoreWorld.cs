@@ -316,7 +316,7 @@ public sealed partial class TrafficWorld
     /// <summary>The ground speeds an air-core arrival really flies along its way, by nm to the threshold (30 Dec, KLAX FFT3308: its
     /// landing time was worked out at LAIA's old speeds, it flew the real ones and landed 135 s sooner than planned): the
     /// real median × its scale, no slower than the band. Null when it isn't on the air core.</summary>
-    private Func<double, (double gs, double lo)>? AirCoreEtaSpeeds(Flight f)
+    private Func<double, (double gs, double lo)>? AirCoreEtaSpeeds(Flight f, bool nominal = false)
     {
         if (!f.AirCore || f.Kind != "arrival" || f.AirCoreWay is not { } w || f.Rwy is not { } r || Bands?.For(r.Ident, true) is not { } band || w.Pts.Count < 2) return null;
         if (f.AirCoreLoFor != w)
@@ -330,7 +330,7 @@ public sealed partial class TrafficWorld
         return d =>
         {
             while (k < togo.Length - 1 && togo[k] > d) k++;   // asked from far to near
-            return double.IsNaN(w.Gs[k]) ? (double.NaN, 0) : (Math.Max(lo[k], w.Gs[k] * f.AirCoreScale), lo[k]);
+            return double.IsNaN(w.Gs[k]) ? (double.NaN, 0) : (Math.Max(lo[k], w.Gs[k] * (nominal ? 1 : f.AirCoreScale)), lo[k]);
         };
     }
 
@@ -580,7 +580,7 @@ public sealed partial class TrafficWorld
         // often not among them, and the spacing ran out on the final — 24 go-arounds in 232 landings against 8 in 230).
         var far = !f.InSeq && (f.ThrS - f.S) / nm > 40;
         var ahead0 = far ? AheadByTime(f, rwy) : f.Seq > 1 ? Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.Seq == f.Seq - 1) : null;
-        var short0 = ahead0 is not null && ahead0.EtaSec > 0 && f.EtaSec > 0 ? ahead0.EtaSec + ThresholdGapNeeded(ahead0, f, forDepartures: false) + 10 - f.EtaSec : 0;
+        var short0 = far && f.FrozenSlot > Time ? f.FrozenSlot - Time - f.EtaSec : ahead0 is not null && ahead0.EtaSec > 0 && f.EtaSec > 0 ? ahead0.EtaSec + ThresholdGapNeeded(ahead0, f, forDepartures: false) + 10 - f.EtaSec : 0;
         var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, short0 > 30 ? 16 : 6);
         if (opts.Count == 0) return;
         var median = opts.FirstOrDefault(o => !o.How.StartsWith("an earlier") && !o.How.StartsWith("the downwind")) ?? opts[0];
@@ -628,6 +628,10 @@ public sealed partial class TrafficWorld
             var after = uf.EtaSec + ThresholdGapNeeded(uf, f, forDepartures: false) + (far ? 20 : 10);
             landNoSooner = double.IsNaN(landNoSooner) ? after : Math.Max(landNoSooner, after); landNoLater = double.NaN;
         }
+        // Far out: its own place on the runway's one landing timeline, the pilot's included — not whoever happens to be just ahead at this
+        // moment (31 Dec flight test, KDEN: UAL566, 136 s clear at 200 nm, was slowed to 80% behind one and then level with the next;
+        // 27% too close at 100 nm against 9% on the old core, which has always flown to these times).
+        if (far && f.FrozenSlot > Time) { landNoSooner = f.FrozenSlot - Time; landNoLater = double.NaN; }
         double bestScore = double.MaxValue, bestMin = double.NaN, bestUser = double.MaxValue, bestUserT = double.NaN, bestUserNeed = 0; V2 bestUserP = default; double bestUserDir = 0; AirCore.Way? best = null; var bestSc = 1.0;
         // What's wrong with carrying on as planned (first in the loop): another plan has to be clearly better than that, as a controller
         // leaves an instruction alone once it's given (30 Dec: replanned from scratch each minute, the new core missed its landing
