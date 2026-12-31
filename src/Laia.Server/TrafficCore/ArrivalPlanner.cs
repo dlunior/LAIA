@@ -14,7 +14,9 @@ public static class ArrivalPlanner
         var mine = w.Flights.Where(f => f.Kind == "arrival" && !f.OnGround && !f.Done).Select(f => f.Reg).Where(r => r.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
         // The shared arrival plan (user, 30 Dec): a time at its own runway for each — 110 s apart there, 80 s (about 10 nm) in the same
         // stream — around those the airport already has and the pilot.
-        var plan = new ArrivalPlan(110.0 / 60, 80.0 / 60);
+        // Each field's own real gap where it's known (95 s at KATL, 134 at KSAN), with the margin for not landing to the second.
+        var own = w.ArrRwys.Select(r => w.Bands?.For(r.Ident, true)?.GapSec ?? double.NaN).Where(g => !double.IsNaN(g)).DefaultIfEmpty(110).Average();
+        var plan = new ArrivalPlan(Math.Clamp(own, 100, 140) / 60, 80.0 / 60);
         foreach (var f in w.Flights) if (f.Kind == "arrival" && !f.OnGround && !f.Done && f.Rwy is { } fr && f.EtaSec > 0) plan.Fix(fr.Ident, null, clock + f.EtaSec / 60);
         foreach (var (rwyU, etaU) in pilots) plan.Fix(rwyU, null, clock + etaU);
         // The first plan for an airport, before its traffic is seen: those already flying are put where the plan has them at once

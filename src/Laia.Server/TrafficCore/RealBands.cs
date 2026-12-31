@@ -63,6 +63,8 @@ public sealed class RealBands
         /// <summary>How much of the gap real pairs here lose between the second rolling onto the final and the first landing: enough
         /// for three in four (nm; NaN-free: 1.7, the figure for 32 airports, when too few pairs).</summary>
         public double CompressionNm { get; set; } = 1.7;
+        /// <summary>Seconds between real landings here in busy times: the middle one of the pairs under 3 minutes apart (110 when too few).</summary>
+        public double GapSec { get; set; } = 110;
         private List<LibTrack>? _lib;
         /// <summary>The library's flights unpacked, with the flying miles to go at each point.</summary>
         internal List<LibTrack> Lib()
@@ -189,7 +191,7 @@ public sealed class RealBands
         var dir = useLong ? longDir : nearDir;
         if (!Directory.Exists(dir)) return null;
         var files = Directory.GetFiles(dir, "*.json.gz");
-        var sig = $"b11:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{(winds is null ? 0 : 1)}";
+        var sig = $"b12:{(useLong ? "long" : "near")}:{files.Length}:{files.Sum(f => new FileInfo(f).Length)}:w{(winds is null ? 0 : 1)}";
         var cache = cacheDir is null ? null : Path.Combine(cacheDir, icao + ".json.gz");
         var kept = new Dictionary<string, List<RouteFlight>>();
         if (cache is not null && File.Exists(cache))
@@ -278,6 +280,9 @@ public sealed class RealBands
             {
                 res.Bands[key].Library = MakeLibrary(list, kept.GetValueOrDefault(key));
                 res.Bands[key].CompressionNm = Compression(list);
+                var at = list.Select(t => t[^1].t).OrderBy(t => t).ToList();
+                var gaps = at.Zip(at.Skip(1), (a, b) => b - a).Where(g => g is > 40 and < 180).OrderBy(g => g).ToList();
+                if (gaps.Count >= 60) res.Bands[key].GapSec = gaps[gaps.Count / 2];
             }
             if (key.EndsWith('A') && apt.Ends.FirstOrDefault(e => key.StartsWith(e.Ident + " ")) is { } ge) res.Bands[key].GoArounds = RealGoArounds(list, ge);
             // Checked against real flights it wasn't built from (29 Dec): built from three days in four, the fourth day's real
