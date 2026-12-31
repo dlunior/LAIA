@@ -254,12 +254,12 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     /// <summary>The level's name for the control page: "off" while traffic is off.</summary>
     private string LevelName => _active ? ChosenName : "off";
 
-    /// <summary>The new air core's switch on the admin page (off unless turned on).</summary>
-    public bool AirCoreOn => settings.Get("air_core") == "on";
+    /// <summary>The new air core: on unless turned off on the admin page (user, 30 Dec: "make new core the default").</summary>
+    public bool AirCoreOn => settings.Get("air_core") != "off";
     public string SetAirCore(bool on)
     {
         settings.Update(System.Text.Json.JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["air_core"] = on ? "on" : "off" }));
-        log.LogInformation("New air core switched {s}", on ? "ON (live test)" : "off");
+        log.LogInformation("New air core switched {s}", on ? "on" : "off");
         var have = BandStore.Files().Select(f => f.icao).OrderBy(x => x).ToList();
         return !on ? "New air core off: the current rules fly everything again."
             : have.Count == 0 ? "New air core on, but this server has no real-traffic bands yet, so the current rules still fly everything."
@@ -607,6 +607,15 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                         || (!history.Learning(icao) && t > 60 && history.Profile(icao) is null && !history.Status.StartsWith("learning"));
         Item("Real traffic (adsb.lol, passenger jets)", learnDone, pax == false ? "no airline passenger service, not needed" : history.Current(icao) ? $"learned from {history.Profile(icao)!.Day}"
             : learnDone ? "not available" : history.Learning(icao) ? history.Status : "starting…");
+        // The new air core's real-traffic bands, pulled from the Learning PC as the pilot signs in (user, 30 Dec): no traffic before
+        // they're here and read, or it's known there are none.
+        if (AirCoreOn && !ServerRole.IsFull)
+        {
+            var pull = LearningService.BandPull(icao);
+            var there = BandStore.FileOf(icao) is not null;
+            var bandsDone = pull is { pending: false } ? !there || w.UseAirCore || t > 600 : t > (pull is null ? 60 : 600);
+            Item("Real tracks for the new air core", bandsDone, pull is { } pn ? pn.note + (pn.pending || !there ? "" : w.UseAirCore ? "" : bandsDone ? " (didn't read)" : " — reading it…") : bandsDone ? there ? "the copy here" : "not asked for" : "asking…");
+        }
         // The neighbouring fields' runway use, learned in the same download.
         var nbs = neighbours.Select(n => n.Apt.Icao).ToList();
         var nbDone = nbs.All(n => history.Current(n) || history.Gave(n)) || t > 900;
@@ -2232,6 +2241,16 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
 
     /// <summary>The airports the map shows learned data for: the traffic airport and the destination prepared ahead.</summary>
     /// <summary>The traffic airport, the destination prepared ahead and the satellite fields.</summary>
+    /// <summary>Every signed-in pilot's departure field and destination.</summary>
+    public List<string> PilotFields()
+    {
+        lock (_gate) return Seats().Select(st => st.Plan ?? (st.ServerPlan ? simBrief.Plan : null)).Where(p => p is not null)
+            .SelectMany(p => new[] { p!.Origin, p.Destination }).Where(i => i is { Length: 4 }).Select(i => i.ToUpperInvariant()).Distinct().ToList();
+    }
+
+    /// <summary>What the new air core is doing at the pilot's fields, for the admin page: the traffic airport and the destination.</summary>
+    private string AirCoreLine() => string.Join(" · ", MapAirports().Select(x => x.AirCoreSummary).Where(x => x.Length > 0));
+
     public List<string> AirportsInUse()
     {
         lock (_gate) return MapAirports().Concat(_neighbours).Select(w => w.Apt.Icao).Distinct().ToList();
@@ -2381,7 +2400,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             {
                 level = (LevelName),
                 speedTest = SpeedTestStatus,
-                airCore = AirCoreOn, airCoreNow = w?.AirCoreSummary ?? "",
+                airCore = AirCoreOn, airCoreNow = AirCoreLine(),
                 // No real gate data on this server (user, 14 Dec: the NAS had none at KATL — likely no AirLabs key there —
                 // and quietly parked everything by the scenery's assignments).
                 gateData = w is null ? null : w.Plan is null && w.AdsbGates is null
@@ -2429,7 +2448,8 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                 parked = Worlds().Sum(x => x.Flights.Count(f => f.Kind == "parked")),
                 windsAloft = "Winds aloft: " + winds.Status,
                 timetable = char.ToUpper(timetable.Status[0]) + timetable.Status[1..],
-                learned = history.Status + (w is not null && history.Profile(w.Apt.Icao) is { } lp ? "; " + lp.Describe() : ""),
+                // (30 Dec: "nothing learned yet; …1,524 arrivals" — World learns nothing itself, it takes what the Learning PC learned.)
+                learned = w is not null && history.Profile(w.Apt.Icao) is { } lp ? (history.Status == "nothing learned yet" ? "" : history.Status + "; ") + w.Apt.Icao + ": " + lp.Describe() : history.Status,
                 neighbours = _neighbours.Count == 0 ? null : $"({_neighbourHow}) " + string.Join(", ", _neighbours.Select(n => $"{n.Apt.Icao} ({n.Flights.Count} flying{(n.PredictionSummary is { } ps ? "; predictions: " + ps : "")})")),
                 sky = network.Count == 0 ? network.Status : $"{network.AirborneNow(w?.ScheduleClock ?? WeekMinuteNow()):N0} flights in the air worldwide · {network.Status}",
             };

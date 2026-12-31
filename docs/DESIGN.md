@@ -1011,3 +1011,10 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - Kept under a descending pilot at the pilot's own descent rate plus the shortfall (it trailed by about 400 ft).
 - The Learning PC builds bands for every airport it has real tracks for (BandsLoop), not only those with a recorded flight.
 - The old arrival and departure code is still there for the switch's Off and the cases above; it goes once live flights have proven the new core.
+
+**0.1.404 — the new air core is the default, and a pilot's fields are pulled before their traffic starts (user, 30 Dec).**
+- On unless turned off on the admin page (settings "air_core" = "off"); the switch stays.
+- A pilot signing in with a flight plan: World (or the Hub standing in) asks the Learning PC at once for the real-traffic bands of the departure field and destination (POST /api/bands/ICAO), which builds them ahead of everything else if need be; they're taken straight from it, not by way of the Hub. The preparation list has "Real tracks for the new air core", and no traffic starts before it's done (10 minutes at most; at once when the Learning PC isn't there or there are no real tracks).
+- Bands for every airport with real tracks, not only the 69 hubs: the tracks to 200 nm of the others are fetched from the Collector when their bands are built.
+- The Hub looks at the Learning PC every 10 minutes (was an hour).
+- Admin page: the air core's line shows the traffic airport and the destination; "nothing learned yet" no longer stands before the real tracks' figures; the log says when an airport is on the old rules for want of bands.

@@ -38,9 +38,9 @@ public sealed partial class LearningService
     private const string RoundFile = "last-round.txt";
 
     /// <summary>
-    /// The real-traffic bands for every airport with real tracks here, not only those with a recorded flight (user, 30 Dec: "any field
-    /// that has ADSB data"): each built again when its tracks change, one after another while nobody flies, those without any
-    /// first; the Hub and World take them from here.
+    /// The real-traffic bands for every airport with real tracks (user, 30 Dec: "any field that has ADSB data"; the same evening: not
+    /// only the 69 hubs): each built again when its tracks change, one after another, those without any first; one a pilot has
+    /// signed in for goes ahead of them all (<see cref="RequestBands"/>). The Hub and World take them from here.
     /// </summary>
     private async Task BandsLoop(CancellationToken ct)
     {
@@ -51,27 +51,16 @@ public sealed partial class LearningService
             try
             {
                 var longDir = Path.Combine(Root, "dataset-long");
-                var icaos = Directory.Exists(longDir) ? Directory.GetDirectories(longDir).Select(d => Path.GetFileName(d)!).ToList() : new();
-                using var http = NewHttp(TimeSpan.FromMinutes(2));
+                var icaos = (Directory.Exists(longDir) ? Directory.GetDirectories(longDir).Select(d => Path.GetFileName(d)!) : Array.Empty<string>())
+                    .Concat(history.Files().Select(f => f.icao)).Select(i => i.ToUpperInvariant()).Distinct().ToList();
                 foreach (var icao in icaos.OrderBy(i => TrafficCore.BandStore.FileOf(i) is null ? 0 : 1).ThenBy(i => i, StringComparer.Ordinal))
                 {
                     ct.ThrowIfCancellationRequested();
-                    while (SomeoneFlying) await Task.Delay(TimeSpan.FromMinutes(1), ct);
-                    if (airports.Data(icao) is not { } d) { none++; continue; }
+                    while (SomeoneFlying || _bandState.Values.Any(v => v == "building")) await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                    if (airports.Data(icao) is null) { none++; continue; }
                     var before = TrafficCore.BandStore.FileOf(icao) is { } f0 ? File.GetLastWriteTimeUtc(f0) : default;
-                    await Task.Run(() =>
-                    {
-                        Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
-                        try
-                        {
-                            var apt = new TrafficCore.AirportModel(d);
-                            var days = Directory.GetFiles(Path.Combine(longDir, icao), "*.json.gz").Select(f => Path.GetFileName(f)[..10]).ToList();
-                            var pw = TrafficCore.PastWinds.Load(icao, apt.Map.Lat0, apt.Map.Lon0, days, Path.Combine(Root, "winds-aloft"), http);
-                            TrafficCore.RealBands.ForAirport(icao, apt, Root, TrafficCore.BandStore.Dir, pw.Hours > 0 ? pw : null);
-                        }
-                        catch (Exception ex) { log.LogInformation("Bands: {icao} not built: {m}", icao, ex.Message); }
-                        finally { Thread.CurrentThread.Priority = ThreadPriority.Normal; }
-                    }, ct);
+                    try { await BuildBands(icao, ct); }
+                    catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogInformation("Bands: {icao} not built: {m}", icao, ex.Message); }
                     if (TrafficCore.BandStore.FileOf(icao) is { } f1 && File.GetLastWriteTimeUtc(f1) != before) { built++; await Task.Delay(TimeSpan.FromSeconds(5), ct); }
                 }
                 if (built > 0) log.LogInformation("Bands: real-traffic bands built for {n} airports in {m:0} min ({have} have them now; {none} have no layout here yet)", built, sw.Elapsed.TotalMinutes, TrafficCore.BandStore.Files().Count, none);
@@ -80,6 +69,161 @@ public sealed partial class LearningService
             catch { return; }
             try { await Task.Delay(TimeSpan.FromHours(1), ct); } catch { return; }
         }
+    }
+
+    private readonly SemaphoreSlim _bandGate = new(1, 1);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> _bandState = new(StringComparer.OrdinalIgnoreCase);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> _bandChecked = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>One airport's bands from its stored real tracks (those to 200 nm fetched from the Collector first when it isn't a hub,
+    /// whose days the round keeps). False when there are no real tracks for it. One at a time.</summary>
+    private async Task<bool> BuildBands(string icao, CancellationToken ct)
+    {
+        await _bandGate.WaitAsync(ct);
+        try
+        {
+            if (airports.Data(icao) is not { } d) return false;
+            using var http = NewHttp(TimeSpan.FromMinutes(2));
+            var dir = Path.Combine(LongDir, icao);
+            if (!Hubs.Contains(icao, StringComparer.OrdinalIgnoreCase) || !Directory.Exists(dir)) await FetchLong(http, icao, dir, ct);
+            if (!Directory.Exists(dir)) return false;
+            return await Task.Run(() =>
+            {
+                Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+                try
+                {
+                    var apt = new TrafficCore.AirportModel(d);
+                    var days = Directory.GetFiles(dir, "*.json.gz").Select(f => Path.GetFileName(f)[..10]).ToList();
+                    var pw = TrafficCore.PastWinds.Load(icao, apt.Map.Lat0, apt.Map.Lon0, days, Path.Combine(Root, "winds-aloft"), http);
+                    var b = TrafficCore.RealBands.ForAirport(icao, apt, Root, TrafficCore.BandStore.Dir, pw.Hours > 0 ? pw : null);
+                    _bandChecked[icao] = DateTime.UtcNow;
+                    return b is { Bands.Count: > 0 };
+                }
+                finally { Thread.CurrentThread.Priority = ThreadPriority.Normal; }
+            }, ct);
+        }
+        finally { _bandGate.Release(); }
+    }
+
+    /// <summary>The Collector's days of an airport's tracks to 200 nm that aren't here yet.</summary>
+    private async Task FetchLong(HttpClient http, string icao, string dir, CancellationToken ct)
+    {
+        var src = Source;
+        List<string> days;
+        using (var doc = JsonDocument.Parse(await http.GetStringAsync($"{src}/api/status", ct)))
+            days = doc.RootElement.TryGetProperty("longDays", out var ld) ? ld.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x.Length == 10).ToList() : new();
+        foreach (var day in days)
+        {
+            var lf = Path.Combine(dir, day + ".json.gz");
+            if (File.Exists(lf)) continue;
+            byte[] b;
+            try { b = await http.GetByteArrayAsync($"{src}/api/long/{icao}/{day}", ct); }
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound) { b = Gzip("[]"u8.ToArray()); }
+            Directory.CreateDirectory(dir);
+            var tmp = lf + ".bands-tmp";
+            await File.WriteAllBytesAsync(tmp, b, ct);
+            File.Move(tmp, lf, true);
+        }
+    }
+
+    /// <summary>World asks for an airport's bands (a pilot signed in for it): "done", "building" (at once, ahead of the others),
+    /// "nolayout", "none" (no real tracks) or "failed".</summary>
+    public string RequestBands(string icao)
+    {
+        icao = icao.Trim().ToUpperInvariant();
+        if (_bandState.TryGetValue(icao, out var st) && st == "building") return st;
+        if (TrafficCore.BandStore.FileOf(icao) is not null && _bandChecked.TryGetValue(icao, out var at) && DateTime.UtcNow - at < TimeSpan.FromHours(26)) return _bandState[icao] = "done";
+        if (airports.Data(icao) is null) return "nolayout";
+        _bandState[icao] = "building";
+        log.LogInformation("Bands: {icao} asked for (a pilot's field) — next in line", icao);
+        _ = Task.Run(async () =>
+        {
+            try { _bandState[icao] = await BuildBands(icao, CancellationToken.None) ? "done" : "none"; }
+            catch (Exception ex) { _bandState[icao] = "failed"; log.LogInformation("Bands: {icao} not built: {m}", icao, ex.Message); }
+        });
+        return "building";
+    }
+    public string BandsState(string icao) => _bandState.GetValueOrDefault(icao.Trim(), "unknown");
+
+    // ------------------------------------------------------------------ a pilot's fields, pulled as they sign in
+
+    /// <summary>Where each pilot's field stands: pending, or done with what came of it.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (bool pending, string note, DateTime at)> Pulls = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Null when it hasn't been asked for.</summary>
+    public static (bool pending, string note)? BandPull(string icao) => Pulls.TryGetValue(icao, out var p) ? (p.pending, p.note) : null;
+
+    /// <summary>
+    /// A pilot's departure field and destination pulled straight from the Learning PC as soon as they sign in with a flight plan (user,
+    /// 30 Dec: "if a user signs in, have the system pull the users fields before injecting the sim traffic"): built there at once if
+    /// need be. The traffic waits for it (the "Real tracks for the new air core" item in UpdatePrep).
+    /// </summary>
+    private async Task PullLoop(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var engine = services.GetService<TrafficEngine>();
+                foreach (var icao in engine?.PilotFields() ?? new())
+                {
+                    if (Pulls.TryGetValue(icao, out var p) && (p.pending || DateTime.UtcNow - p.at < TimeSpan.FromHours(6))) continue;
+                    Pulls[icao] = (true, "asking the Learning PC…", DateTime.UtcNow);
+                    _ = Task.Run(async () =>
+                    {
+                        string note; var again = false;
+                        try { (note, again) = await PullBands(icao, ct); }
+                        catch (Exception ex) { note = "the Learning PC didn't answer (" + ex.Message + ")"; again = true; }
+                        if (TrafficCore.BandStore.FileOf(icao) is not null && again) note += "; using the copy here";
+                        // One that couldn't be asked is tried again after 10 minutes, not 6 hours.
+                        Pulls[icao] = (false, note, again ? DateTime.UtcNow.AddHours(-6).AddMinutes(10) : DateTime.UtcNow);
+                        log.LogInformation("Pilot's field {icao}: real-traffic bands — {note}", icao, note);
+                    }, ct);
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogInformation("Pilot's fields not looked at this time ({m})", ex.Message); }
+            try { await Task.Delay(TimeSpan.FromSeconds(3), ct); } catch { return; }
+        }
+    }
+
+    private async Task<(string note, bool again)> PullBands(string icao, CancellationToken ct)
+    {
+        var s = await FindLearning(ct);
+        if (s is null) return ("the Learning PC wasn't found", true);
+        using var http = NewHttp(TimeSpan.FromMinutes(2));
+        var ix = await FetchIndex(http, s, ct);
+        if (ix is null || ix.Version != MyVersion) return ($"the Learning PC is on {ix?.Version ?? "?"}, this server on {MyVersion}", true);
+        async Task<string> Ask(HttpMethod m)
+        {
+            using var req = new HttpRequestMessage(m, $"{s.BaseUrl}/api/bands/{icao}");
+            using var resp = await http.SendAsync(req, ct);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            return doc.RootElement.TryGetProperty("state", out var st) ? st.GetString() ?? "" : "";
+        }
+        var state = await Ask(HttpMethod.Post);
+        if (state == "nolayout" && airports.Data(icao) is { } d)
+        {
+            using (var r = await http.PostAsJsonAsync($"{s.BaseUrl}/api/airport", d, WebJson, ct)) r.EnsureSuccessStatusCode();
+            state = await Ask(HttpMethod.Post);
+        }
+        var until = DateTime.UtcNow.AddMinutes(10);
+        while (state == "building" && DateTime.UtcNow < until)
+        {
+            Pulls[icao] = (true, "the Learning PC is building it now…", DateTime.UtcNow);
+            await Task.Delay(2000, ct);
+            state = await Ask(HttpMethod.Get);
+        }
+        if (state != "done") return state switch
+        {
+            "none" => ("no real tracks for it — LAIA's own rules there", false),
+            "nolayout" => ("no layout for it yet", true),
+            "building" => ("still being built after 10 minutes", true),
+            _ => ("couldn't be built", true),
+        };
+        using var got = await http.GetAsync($"{s.BaseUrl}/api/sync/bands/{icao}", ct);
+        if (!got.IsSuccessStatusCode) return ("couldn't be fetched", true);
+        var mod = got.Headers.TryGetValues("X-LAIA-Modified", out var v) && DateTime.TryParse(v.FirstOrDefault(), null, System.Globalization.DateTimeStyles.RoundtripKind, out var dt) ? dt.ToUniversalTime() : DateTime.UtcNow;
+        if (TrafficCore.BandStore.FileOf(icao) is { } mine && File.GetLastWriteTimeUtc(mine) >= mod.AddSeconds(-1)) return ("up to date", false);
+        return TrafficCore.BandStore.Put(icao, await got.Content.ReadAsByteArrayAsync(ct), mod) ? ("newest taken from the Learning PC", false) : ("the copy fetched didn't read", true);
     }
 
     private async Task LearningLoop(CancellationToken ct)
@@ -264,15 +408,15 @@ public sealed partial class LearningService
         history.Remote = RemoteLearn;
         Status = "takes airports, models and the scoreboard from the Learning PC";
         LinkStatus = "looking for the Learning PC";
-        log.LogInformation("Hub: airports, trained models and the scoreboard come from the Learning PC (checked every hour); nothing is learned here unless the Learning PC can't be reached");
+        _ = Task.Run(() => PullLoop(ct), ct);
+        log.LogInformation("Hub: airports, trained models and the scoreboard come from the Learning PC (checked every 10 minutes); nothing is learned here unless the Learning PC can't be reached");
         try { await Task.Delay(TimeSpan.FromMinutes(2), ct); } catch { return; }
         while (!ct.IsCancellationRequested)
         {
-            var ok = false;
-            try { ok = await HubSync(ct); }
+            try { await HubSync(ct); }
             catch (Exception ex) when (!ct.IsCancellationRequested) { LinkStatus = "Learning PC: not checked (" + ex.Message + ")"; log.LogInformation("Hub: Learning PC not checked this time ({msg})", ex.Message); }
-            // Every hour once in step; every 10 minutes while it can't be (not found, or another version — after an update).
-            try { await Task.Delay(ok ? TimeSpan.FromHours(1) : TimeSpan.FromMinutes(10), ct); } catch { return; }
+            // Every 10 minutes (every hour until 30 Dec: 59 airports' bands sat finished on the Learning PC while the user flew).
+            try { await Task.Delay(TimeSpan.FromMinutes(10), ct); } catch { return; }
         }
     }
 
@@ -311,6 +455,7 @@ public sealed partial class LearningService
         history.Remote = RemoteLearn;
         Status = "takes airports, models and the timetable from the Hub";
         LinkStatus = "looking for the Hub";
+        _ = Task.Run(() => PullLoop(ct), ct);
         log.LogInformation("World: airports, models, the scoreboard and the whole-sky timetable come from the Hub (checked every 10 minutes); a new airport is asked of the Learning PC at once");
         try { await Task.Delay(TimeSpan.FromSeconds(30), ct); } catch { return; }
         while (!ct.IsCancellationRequested)

@@ -396,6 +396,9 @@ app.MapGet("/api/sync/bands/{icao}", (string icao, HttpContext ctx) =>
     ctx.Response.Headers["X-LAIA-Modified"] = File.GetLastWriteTimeUtc(f).ToString("o");
     return Results.File(f, "application/gzip");
 });
+app.MapPost("/api/bands/{icao}", (string icao, LearningService l) =>
+    ServerRole.IsLearning ? Results.Json(new { state = l.RequestBands(icao) }, jsonOpts) : Results.Json(new { state = "notlearning" }, jsonOpts, statusCode: 409));
+app.MapGet("/api/bands/{icao}", (string icao, LearningService l) => Results.Json(new { state = l.BandsState(icao) }, jsonOpts));
 app.MapGet("/api/sync/file/{name}", (string name) => LearningService.SyncFile(name) is { } f ? Results.File(f, "application/json") : Results.NotFound());
 app.MapPost("/api/learn/{icao}", (string icao, LearningService l) =>
     ServerRole.IsLearning ? Results.Json(new { state = l.RequestLearn(icao) }, jsonOpts) : Results.Json(new { state = "notlearning" }, jsonOpts, statusCode: 409));

@@ -28,10 +28,19 @@ public sealed partial class TrafficWorld
         if (bands is not null) Bands = bands;
         LivePlanning = true;
         var use = on && Bands is not null;
-        if (use == UseAirCore) { if (on && !use) AirCoreSummary = $"no real-traffic bands for {Apt.Icao} here yet — the current rules fly it"; return; }
+        if (use == UseAirCore)
+        {
+            if (on && !use && AirCoreSummary.Length == 0)
+            {
+                AirCoreSummary = $"{Apt.Icao}: no real tracks here yet — the old rules fly it";
+                Log($"New air core — {AirCoreSummary}");
+            }
+            return;
+        }
         UseAirCore = use;
-        if (!use) { foreach (var f in Flights.ToList()) f.AirCore = false; AirCoreSummary = ""; }
-        Log($"{Apt.Icao}: the new air core is {(use ? "ON (live test)" : "off — the current rules fly everything")}");
+        AirCoreSummary = use ? $"{Apt.Icao}: on" : "";
+        if (!use) foreach (var f in Flights.ToList()) f.AirCore = false;
+        Log($"{Apt.Icao}: the new air core is {(use ? "ON" : "off — the old rules fly everything")}");
     }
 
     /// <summary>An arrival just made that has no real way in although its runway has real tracks: not flown (user, 30 Dec).</summary>
