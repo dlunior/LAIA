@@ -80,9 +80,12 @@ public sealed partial class TrafficWorld
         if (!UseAirCore || f.Kind != "arrival" || f.OnGround || dth is > LiveNm or < 0.5 || f.Rwy is not { } rwy || FinalLead(f) is not { } lead) return targetIas;
         var nm = Geo2.MPerNm;
         var leadD = lead == UserArr ? LeadToGo(lead, 0) : (lead.ThrS - lead.S) / nm;
-        if (double.IsNaN(leadD) || leadD < 0.1 || leadD > dth) return targetIas;
+        if (double.IsNaN(leadD) || leadD < 0.1) return targetIas;
+        // The one ahead may have more miles to fly (from the other side, kept on its downwind): it's spaced on its landing time all the same (31 Dec,
+        // KDEN SWA1198 behind SWA3823: not slowed at all from 45 to 20 nm, 1.8 nm behind it as they merged). On the final it's the order's to sort out.
+        if (leadD > dth && (dth < 12 || LinedUp(f))) return targetIas;
         var need = FinalNeedNm(lead, f); var gap = dth - leadD;
-        f.AtpaNeedNm = need; f.AtpaGapNm = gap;
+        f.AtpaNeedNm = need; f.AtpaGapNm = Math.Max(0, gap);
         var closing = (f.Gs - (lead == UserArr ? UserGs : lead.Gs)) / 3600;   // nm a second
         double At(double t) => gap - Math.Max(0, closing) * t;
         var both = LinedUp(f) && (lead == UserArr ? leadD < 20 : LinedUp(lead));
