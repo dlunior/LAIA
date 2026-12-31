@@ -34,7 +34,7 @@ public static class ArrivalPlanner
             if ((rel + l.MeterMin < 30 && w.Automatic && !first) || rel > 180) continue;
             var flying = ((clock - l.MeterMin - l.DepMin) % 10080 + 10080) % 10080 < l.BlockMin;
             // One still on the ground can't land sooner than its flight takes.
-            legs.Add((l, flying ? clock + rel : Math.Max(clock + rel, clock + l.BlockMin), flying));
+            legs.Add((l, flying ? clock + rel : Math.Max(clock + rel, clock + l.BlockMin - Math.Min(6, l.BlockMin * 0.1)), flying));
         }
         double total = 0; var n = 0; var maxD = 0.0; var held = 0;
         // Those flying first (they can only slow down), the ones still on the ground fit in round them and wait at the gate for
