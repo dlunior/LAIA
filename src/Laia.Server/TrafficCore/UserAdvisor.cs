@@ -886,7 +886,7 @@ public sealed partial class TrafficWorld
         {
             var v = o.Pos - u;
             var clock = (int)Math.Round(Geo2.Norm(v.Bearing - UserTrack) / 30) % 12;
-            return $"{(clock == 0 ? 12 : clock)} o'clock, {v.Length / Geo2.MPerNm:0} nm, {Math.Round(o.AltFt / 100) * 100:N0} ft";
+            return $"{(clock == 0 ? 12 : clock)} o'clock, {v.Length / Geo2.MPerNm:0} nm, {Math.Round(o.AltFt / 100) * 100:N0} ft{(clock is >= 4 and <= 8 && LinedUp(o) ? ", already on the final while you're still to turn in" : "")}";
         }
         // A new sequence when the plan was re-made for the user, or their number or neighbours changed (once settled:
         // the first 10 s after they join are the sequence taking shape).
