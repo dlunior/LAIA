@@ -102,6 +102,14 @@ public sealed partial class TrafficWorld
         if (_userTrackNm is { } c && c.r == r && Time - c.at < 3)
         { UserNmHow = c.how; return Math.Max(0, c.nm - Math.Max(0, UserGs) * (Time - c.at) / 3600); }
         double res;
+        // His chart first (user, 31 Dec, KDEN: "just like the chart" — within 0.12 nm of it for 30 minutes, while the average of real
+        // flights was up to 7 nm short).
+        if (UserChartLine(r) is { } ch && ChartToGo(ch, u, UserTrack) is { } cg)
+        {
+            UserNmHow = cg.how; _userWayPts = cg.way; _userLimits[r] = cg.limits;
+            _userTrackNm = (r, Time, cg.nm, UserNmHow);
+            return cg.nm;
+        }
         var routed = UserRouteNm(r, u);
         if (!double.IsNaN(routed)) { UserNmHow = "fallback: your filed STAR into the real way off it (too few real flights near you)"; res = routed; }
         else
@@ -616,55 +624,10 @@ public sealed partial class TrafficWorld
     /// </summary>
     private double UserEtaSec(double nm, double scale)
     {
-        var vapp = Perf.For(UserType.Length > 0 ? UserType : "A320").Vapp;
-        var gs = Math.Clamp(UserGs > 60 ? UserGs : 300, 180, 650);
-        if (UserAltFt < 11000) gs = Math.Min(gs, 260);
+        // At the speeds he flies, under the published limits still ahead on his way, in the wind (UserChart.cs, 31 Dec).
         var rwy = UserArr?.Rwy ?? _expected;
-        var elev = rwy?.ElevationFt ?? Apt.ElevationFt;
         var limits = rwy is not null && _userLimits.TryGetValue(rwy, out var ul) ? ul : null;
-        // The user's own approach, as they fly it (user, 17 Nov): 210 kt indicated through the base turn onto a 10–12 mile
-        // final, 190 once established, 170 from 7.5 to 5 miles, the approach speed inside 5 — each turned into ground
-        // speed at its height in the wind there (the final's headwind; the base is across the wind, so no wind).
-        double Final(double ias, double nmOut)
-        {
-            var alt = elev + nmOut * 318;   // a 3° path
-            var tas = Wind.Tas(ias, alt);
-            var g = rwy is null ? tas : tas - WindAt(alt).Headwind(rwy.Heading);
-            // Never faster than they're flying now (a light aircraft at 110 kt doesn't do 190 on final), nor slower than
-            // 70 % of it (its approach speed may not be the one assumed for the type).
-            return UserGs > 60 ? Math.Clamp(g, UserGs * 0.7, UserGs) : g;
-        }
-        var f20 = Math.Min(UserGs > 60 ? UserGs : gs, Wind.Tas(210, elev + 4000));
-        double Base(double d) => d > 100 ? gs * scale : d > 40 ? Math.Min(gs * scale, 330) : d > 20 ? Math.Min(gs * scale, 260)
-            : d > 11 ? f20 : d > 7.5 ? Final(190, 9.25) : d > 5 ? Final(170, 6.25) : Final(vapp + 5, 2.5);
-        // A published limit, as the flight model meets one: at it 1½ nm before the fix (slowing about 5 kt a mile), and
-        // the last one passed holds until the next.
-        double Limit(double d)
-        {
-            if (limits is null || limits.Count == 0) return double.PositiveInfinity;
-            var lim = double.PositiveInfinity; double passed = double.NaN; var anyAhead = false; var passedNm = 0.0;
-            foreach (var (ln, kt) in limits)
-            {
-                if (ln < d) { anyAhead = true; lim = Math.Min(lim, kt + Math.Max(0, d - ln - 1.5) * 5); }
-                else { passed = kt; passedNm = ln; }
-            }
-            if (!double.IsNaN(passed))
-            {
-                if (anyAhead) lim = Math.Min(lim, Math.Max(passed, limits.Where(x => x.nm < d).Min(x => x.kt)));
-                else if (passedNm - d < 10) lim = Math.Min(lim, passed);
-            }
-            return lim;
-        }
-        double t = 0;
-        const double step = 0.5;
-        for (var d = nm; d > 0; d -= step)
-        {
-            var v = Base(d);
-            var lim = Limit(d);
-            if (!double.IsInfinity(lim) && d > 5) v = Math.Min(v, Wind.Tas(lim, Math.Min(UserAltFt, elev + d * 318)));
-            t += Math.Min(step, d) / Math.Max(90, v) * 3600;
-        }
-        return t;
+        return PilotEtaSec(nm, _userWayPts, limits, rwy, scale);
     }
 
     /// <summary>
@@ -767,11 +730,11 @@ public sealed partial class TrafficWorld
         if (UserNmHow == "over the runway") raw = UserEtaSec(nmTrack);
         else if (UserNmHow == "on the final")
         {
-            // On the final the miles are exact; the minutes still from the real arrivals there when there are enough.
-            raw = NearRealArrivals(f.Rwy, u, UserTrack) is { } rf && nmTrack > 2
-                ? rf.sec * nmTrack / Math.Max(0.5, rf.nm) * (!double.IsNaN(rf.kt) && UserGs > 60 && UserGs < 0.9 * rf.kt ? Math.Min(1.5, rf.kt / UserGs) : 1)
-                : UserEtaSec(nmTrack);
+            // On the final the miles are exact; the minutes at the speeds he flies it.
+            _userWayPts = new List<V2> { u, f.Rwy.Threshold };
+            raw = UserEtaSec(nmTrack);
         }
+        else if (UserNmHow.EndsWith("your chart")) raw = UserEtaSec(nmTrack);
         else if (UserRealToGo(f.Rwy, u) is not { } real) raw = UserEtaSec(nmTrack);
         else { nmRaw = real.nm; raw = real.sec; UserNmHow = real.how; }
         // No jumps: a reading can move the miles only by about what could be flown since the last; more than 2 nm (or

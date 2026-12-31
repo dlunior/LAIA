@@ -1442,6 +1442,7 @@ public sealed partial class TrafficWorld
     private void StepCore(double dt)
     {
         Time += dt;
+        SeeUser();
         if (UserPos is not null && (!UserOnGround || UserGs > 3)) _userMovedAt = Time;
         if (!HoldRunways && (ArrRwy is null || Time - _lastRunwayCheck > 120)) { SelectRunways(); _lastRunwayCheck = Time; }
         Mark("runway choice");
