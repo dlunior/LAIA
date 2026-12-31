@@ -14216,7 +14216,9 @@ public sealed partial class TrafficWorld
                     leader.KeepSpeedTo5 = true;
                     Log($"{leader.Callsign}: maintain {Math.Max(170, leader.P.Vapp + 20):0} knots to a 5-mile final, for {f.Callsign} behind ({short_:0} s short)");
                 }
-                if (!trombone && !leaderDetour && (tooClose || (short_ > 45 && OnFinal(f, dth))) && dth > 5 && dth <= 12 && Time - f.LastOrbit > 240) { BreakOff(f, $"{gapText}, {short_:0} s short at the runway"); return; }
+                // Only for spacing really lost, never for a planned time alone (user, 31 Dec: "is it because of some arbitrary timing rule or was there an
+                // aircraft on the runway?" — KDEN SWA1638, "163 s short" of UAL2085, 5 nm behind it): the runway itself is checked at the end.
+                if (!trombone && !leaderDetour && (tooClose || (!UseAirCore && short_ > 45 && OnFinal(f, dth))) && dth > 5 && dth <= 12 && Time - f.LastOrbit > 240) { BreakOff(f, $"{gapText}, {short_:0} s short at the runway"); return; }
             }
             target = AirCoreSpeed(f, Atpa(f, target, dth), dth);
             if (f.Phase == "flare") target = f.P.Vapp - 5;
@@ -14366,7 +14368,9 @@ public sealed partial class TrafficWorld
                 bool Clear(Flight o) => (o.Phase == "takeoff roll" && (o.P.Vr + 7 - o.Ias) / o.P.RollAccel < toThreshold)
                     || (o.Phase == "landing roll" && o.Rwy?.Runway == rwy.Runway && TimeToClear(o) < toThreshold);
                 var blocker = Flights.FirstOrDefault(o => o != f && !o.Done && !Clear(o) && (o.Reserve == rwy.Runway || (o.OnRunway == rwy.Runway && !(o.Kind == "departure" && !o.OnGround))));
-                if (blocker is not null) { GoAround(f, $"runway not clear: {blocker.Callsign} {blocker.Phase}"); return; }
+                // The one ahead about to turn off: a few seconds more, down to the last 700 ft, as a tower waits (KATL UAL202, 31 Dec).
+                if (blocker is { Phase: "landing roll" } && blocker.Rwy?.Runway == rwy.Runway && dth > 0.12 && TimeToClear(blocker) < toThreshold + 8) f.LandingChecked = false;
+                else if (blocker is not null) { GoAround(f, $"runway not clear: {blocker.Callsign} {blocker.Phase}"); return; }
                 // A departure on a crossing runway that won't be through the intersection in time (7110.65 3-10-4).
                 foreach (var end in Apt.Ends)
                 {

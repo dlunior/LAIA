@@ -95,7 +95,7 @@ public sealed partial class TrafficWorld
             f.TurnAskedAt = Time;
             // One coming straight in behind it, with no turn left to make: it goes first when this one would only be kept out in front of it (KLAX SWA361, 31 Dec:
             // 26 nm straight in, UAL1221 sent 7 nm further round ahead of it, 1.3 nm behind it at 6 miles).
-            if (later && lead is not null && lead != UserArr && Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.LeaderCs == f.Callsign && o.AirCore && o.Rwy?.Runway == rwy.Runway && LinedUp(o)) is { } sb
+            if (later && lead is not null && lead != UserArr && Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.LeaderCs == f.Callsign && o.AirCore && o.Rwy?.Runway == rwy.Runway && LinedUp(o) && (o.ThrS - o.S) / nm < dth + 2) is { } sb
                 && EtaToThreshold(sb, (sb.ThrS - sb.S) / nm) is var sbs && sbs < sec + EtaToThreshold(f, fromRoll) - room / 150 * 3600 + 45
                 && sbs > LandsIn(lead, (lead.ThrS - lead.S) / nm) + ThresholdGapNeeded(lead, sb, forDepartures: false) - 30 && !double.IsNaN(sb.OrderKey) && !double.IsNaN(f.OrderKey))
             {
