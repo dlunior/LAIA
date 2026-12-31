@@ -12917,7 +12917,7 @@ public sealed partial class TrafficWorld
                 var clearAhead = !Flights.Any(x => x != o && !x.OnGround && !x.Done && x.Kind == "arrival" && Math.Abs(x.AltFt - o.AltFt) < 1500
                     && (x.Pos - o.Pos).Length < 10 * nm && V2.Dot(x.Pos - o.Pos, V2.FromBearing(o.Heading)) > 0);
                 var k = faster / Math.Max(1, o.Ias);
-                if (!o.InSeq && o.SlowDv <= 0 && o.Delay < 30 && faster > o.Ias + 5 && clearAhead)
+                if (!o.InSeq && !o.BehindUser && o.SlowDv <= 0 && o.Delay < 30 && faster > o.Ias + 5 && clearAhead)
                 {
                     if (_streamLogged.Add(o.Callsign + ">you+")) Log($"{o.Callsign}: increase speed to {faster:0} knots, staying ahead of {UserCallsign} (you) on {uKey} ({(o.Pos - up).Length / nm:0.0} nm)");
                     o.BoostKt = faster; o.BoostUntil = Time + 60;
@@ -13592,7 +13592,7 @@ public sealed partial class TrafficWorld
             var faster = Math.Min(f.Ias + 20, f.AltFt > 28000 ? 320 : f.AltFt > 10500 ? 340 : 250);
             var clearAhead = !Flights.Any(o => o != f && !o.OnGround && !o.Done && o.Kind == "arrival" && Math.Abs(o.AltFt - f.AltFt) < 1500
                 && (o.Pos - f.Pos).Length < 15 * Geo2.MPerNm && V2.Dot(o.Pos - f.Pos, V2.FromBearing(f.Heading)) > 0);
-            if (faster > f.Ias + 5 && clearAhead && !Meets(faster / Math.Max(1, f.Ias)))
+            if (!f.BehindUser && faster > f.Ias + 5 && clearAhead && !Meets(faster / Math.Max(1, f.Ias)))
             {
                 if (double.IsNaN(f.BoostKt) || Time > f.BoostUntil) Log($"{f.Callsign}: increase speed to {faster:0} knots, staying ahead of {me.Callsign} (you, {(me.Pos - f.Pos).Length / Geo2.MPerNm:0} nm)");
                 f.BoostKt = faster; f.BoostUntil = Time + 60;

@@ -638,6 +638,9 @@ public sealed partial class TrafficWorld
         // moment (31 Dec flight test, KDEN: UAL566, 136 s clear at 200 nm, was slowed to 80% behind one and then level with the next;
         // 27% too close at 100 nm against 9% on the old core, which has always flown to these times).
         if (far && f.FrozenSlot > Time) { landNoSooner = f.FrozenSlot - Time; landNoLater = double.NaN; }
+        // With time still to lose for its slot, never a shorter way (31 Dec flight test, KDEN: SKW5430, 4 minutes to lose behind the pilot, was
+        // turned in 4 nm earlier to pass him wider, and was beside him at the merge).
+        if (current is not null && !double.IsNaN(landNoSooner) && landNoSooner - f.EtaSec > 45) opts = opts.Where(o => ReferenceEquals(o, current) || o.LengthNm > current.LengthNm + 0.5).ToList();
         double bestScore = double.MaxValue, bestMin = double.NaN, bestUser = double.MaxValue, bestUserT = double.NaN, bestUserNeed = 0; V2 bestUserP = default; double bestUserDir = 0; AirCore.Way? best = null; var bestSc = 1.0;
         // What's wrong with carrying on as planned (first in the loop): another plan has to be clearly better than that, as a controller
         // leaves an instruction alone once it's given (30 Dec: replanned from scratch each minute, the new core missed its landing
