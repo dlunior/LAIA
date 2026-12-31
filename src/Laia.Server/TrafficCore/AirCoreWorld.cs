@@ -373,6 +373,9 @@ public sealed partial class TrafficWorld
         if (f.Rwy is not { } rwy || Bands?.For(rwy.Ident, true) is not { } band) return double.NaN;
         if (Math.Abs(addSec) < 10) return 0;
         if (Time - f.AirCoreRetimeAt < 20) return f.AirCoreLeft;
+        // Another way only for what speed can't do, and not again straight after the last (31 Dec flight test, CYVR: WJA119 changed its
+        // way 15 times): 30 s or more to lose, a minute to make up.
+        if (addSec < 30 && addSec > -60 || Time - f.RouteChangedAt < 120) { f.AirCoreLeft = addSec; return addSec; }
         f.AirCoreRetimeAt = Time;
         // Turned in: speed only from here (agreed 31 Dec).
         if (TurnedIn(f, (f.ThrS - f.S) / Geo2.MPerNm)) { f.AirCoreLeft = addSec; return addSec; }
@@ -384,8 +387,8 @@ public sealed partial class TrafficWorld
         if (opts.Count == 0) { f.AirCoreLeft = addSec; return addSec; }
         var pick = opts.OrderBy(o => Math.Abs(o.Seconds - nowSec - addSec)).First();
         var got = pick.Seconds - nowSec;
-        if (Math.Abs(got) < 10 || Math.Abs(addSec - got) >= Math.Abs(addSec)) { f.AirCoreLeft = addSec; return addSec; }
-        var wasS = f.S; f.RouteChanges++;
+        if (Math.Abs(got) < 10 || Math.Abs(addSec - got) >= Math.Abs(addSec) - 15 - 5 * f.RouteChanges) { f.AirCoreLeft = addSec; return addSec; }
+        var wasS = f.S; f.RouteChanges++; f.RouteChangedAt = Time;
         SetAirCoreWay(f, rwy, band, pick.Pts, pick.Alt, pick.Gs, pick.How, pick.MinAircraft);
         f.S = 0; f.Frozen = false; f.EtaAt = -99;
         RefreshEta(f);
@@ -583,7 +586,7 @@ public sealed partial class TrafficWorld
         {
             var rem = (f.ThrS - f.S) / nm; var go = 0.0; var from = cw.Pts.Count - 1;
             for (var i = cw.Pts.Count - 2; i >= 0; i--) { go += (cw.Pts[i + 1] - cw.Pts[i]).Length / nm; if (go > rem - 0.3) break; from = i; }
-            if (cw.Pts.Count - from >= 3 && (cw.Pts[from] - f.Pos).Length < 8 * nm)
+            if (cw.Pts.Count - from >= 3 && ((cw.Pts[from] - f.Pos).Length < 8 * nm || Math.Abs(Geo2.Diff((cw.Pts[from] - f.Pos).Bearing, f.Heading)) < 60))
                 current = new AirCore.Way(new[] { f.Pos }.Concat(cw.Pts.Skip(from)).ToList(), new[] { double.NaN }.Concat(cw.Alt.Skip(from)).ToList(),
                     new[] { cw.Gs[from] }.Concat(cw.Gs.Skip(from)).ToList(), rem, cw.MinAircraft, cw.How);
         }
@@ -618,8 +621,15 @@ public sealed partial class TrafficWorld
         var asPlanned = double.NaN;
         // Its landing time as it's really flown (procedure limits, slowing down) against the plain medians used here.
         var bias = 0.0;
+        // Like a controller (31 Dec flight test, CYVR: routes changed up to 15 times, the planner starting over each minute): as it is when
+        // that works; then speed; another real way only when speed can't do it, not within 3 minutes of the last one (one to
+        // turn in later, by its J-ring, after 45 s), and each change needing a better reason than the one before.
+        var curBest = double.MaxValue; var keep = false;
+        var ringBad = !double.IsNaN(f.JRingNm) && f.JRingShortNm > 0.3;
+        if (current is not null && Time - f.RouteChangedAt < (ringBad ? 45 : 180)) opts = new List<AirCore.Way> { current };
         foreach (var w in opts)
         {
+            if (keep || (current is not null && !ReferenceEquals(w, current) && curBest < 30)) break;
             var cum = new double[w.Pts.Count];
             for (var i = 1; i < w.Pts.Count; i++) cum[i] = cum[i - 1] + (w.Pts[i] - w.Pts[i - 1]).Length;
             // The slowest it may fly at each point (the band's), so a speed it can't fly isn't counted as time lost.
@@ -684,17 +694,21 @@ public sealed partial class TrafficWorld
                         if (d < need) score += (need - d) * 40;
                     }
                 }
-                if (same) asPlanned = score - plain;
+                if (ReferenceEquals(w, current)) curBest = Math.Min(curBest, score - plain);
+                else if (current is not null) score += 25 + 20 * Math.Min(6, f.RouteChanges);
+                if (same) { asPlanned = score - plain; keep = asPlanned < 10 && (sc is 1.0 || Time - f.ScaleAt < 180); }
                 else if (!double.IsNaN(asPlanned)) score += 15 + 0.25 * asPlanned;
                 if (score < bestScore) { bestScore = score; best = w; bestSc = sc; bestMin = minSep; bestUser = minUser; bestUserT = minUserT; bestUserNeed = minUserNeed; bestUserP = minUserP; bestUserDir = minUserDir; }
+                if (keep) break;
             }
         }
         if (best is null) return;
         var change = !ReferenceEquals(best, current) && (Math.Abs(best.LengthNm - (f.ThrS - f.S) / nm) > 0.8 || best.How != f.AirCoreHow);
+        if (Math.Abs(f.AirCoreScale - bestSc) > 0.001) f.ScaleAt = Time;
         f.AirCoreScale = bestSc;
         if (change)
         {
-            f.RouteChanges++;
+            f.RouteChanges++; f.RouteChangedAt = Time;
             if (f.RouteChanges > 1) Log($"{f.Callsign}: route change {f.RouteChanges} — {best.How}, {best.LengthNm - (f.ThrS - f.S) / nm:+0.0;-0.0} nm ({why}{(f.JRingShortNm > 0.3 && !double.IsNaN(f.JRingNm) ? $"; J-ring {f.JRingShortNm:0.0} nm short" : "")})");
             SetAirCoreWay(f, rwy, band, best.Pts, best.Alt, best.Gs, best.How, best.MinAircraft);
             f.S = 0; f.Frozen = false; f.EtaAt = -99;

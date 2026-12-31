@@ -154,7 +154,7 @@ public sealed class Flight
     public double JRingNm = double.NaN, JRingShortNm, JRingAt = -1e9, JRingAsked = -1e9, AtpaNeedNm = double.NaN, AtpaGapNm = double.NaN;
     public V2 JRingPos; public string AtpaState = "";
     /// <summary>Times its route was changed in flight by the planner.</summary>
-    public int RouteChanges;
+    public int RouteChanges; public double RouteChangedAt = -1e9, ScaleAt = -1e9;
     public string AirCoreHow = "", AirCorePlanNote = "";
     public double[] AirCoreLo = Array.Empty<double>(), AirCoreGo = Array.Empty<double>(); public AirCore.Way? AirCoreLoFor;
     /// <summary>The ways in inside the real-data cone (shortest first), and how far inside the one flown is.</summary>

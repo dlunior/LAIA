@@ -207,14 +207,13 @@ public static class AirCore
                 for (var i = 0; i < t.P.Count - 3; i++)
                 {
                     var v = t.P[i].p - start; var d = v.Length / nm;
-                    if (d > (pass == 0 ? on : reach) || t.Go[i] < 4) continue;
+                    if (d > (pass == 0 ? on : reach) || t.Go[i] < 4 || t.Go[i] > r0 * 1.5 + 40) continue;
                     var dir = (t.P[i + 1].p - t.P[i].p).Bearing;
                     if (pass == 0) { if (Math.Abs(Geo2.Diff(dir, startDir)) > 35) continue; }
                     else
                     {
                         if (d >= 2 && (Math.Abs(Geo2.Diff(dir, v.Bearing)) > 60 || (r0 < 100 && Math.Abs(Geo2.Diff(startDir, v.Bearing)) > 100))) continue;
                         if (d < 2 && Math.Abs(Geo2.Diff(dir, startDir)) > 60) continue;
-                        if (t.Go[i] > r0 * 1.5 + 40) continue;
                     }
                     var c = d * 4 + (pass == 0 ? 0 : t.Go[i] * 0.25);
                     if (c < bc) { bc = c; bd = d; bi = i; }
@@ -263,7 +262,7 @@ public static class AirCore
         {
             if (res.Count >= max) break;
             var bin = (int)Math.Round((h.len - usual) / 1.5);
-            if (Math.Abs(h.len - usual) < 1 || had.Contains(bin)) continue;
+            if (Math.Abs(h.len - usual) < 1 || h.len > usual + 25 || had.Contains(bin)) continue;
             if (Make(h, h.len < usual ? $"an earlier turn in real flights flew, {usual - h.len:0} nm shorter" : $"the downwind or way in {h.len - usual:0} nm longer, as real flights flew") is { } w) { had.Add(bin); res.Add(w); }
         }
         return res;
