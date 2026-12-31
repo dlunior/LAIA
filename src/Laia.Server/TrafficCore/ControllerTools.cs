@@ -94,7 +94,7 @@ public sealed partial class TrafficWorld
         // The miles it may still fly until the one ahead crosses the threshold, the last of them (inside 5) at its approach speed.
         var tl = LandsIn(lead, leadD);
         if (double.IsNaN(tl) || tl < 10) return targetIas;
-        var want = FinalWantNm(lead, f) + 0.3;
+        var want = FinalWantNm(lead, f) + 0.6;
         var vappGs = Math.Max(90, f.P.Vapp - WindAt(rwy.ElevationFt + 1000).Headwind(rwy.Heading));
         var slow = want < 5 ? (5 - want) / vappGs * 3600 : 0;
         var run = dth - Math.Max(5, want);
