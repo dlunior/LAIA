@@ -126,7 +126,10 @@ public static class AirCore
                     if (len < 0.1) continue;
                     // Inside too going the way the line between the spots runs (the gate judges each point by that).
                     if (!RealBands.Look(b, nx.Centre, (nx.Centre - cur.Centre).Bearing, windKt).Inside) continue;
-                    var ng = g + len * (1 + 1.5 / Math.Log(nx.Aircraft + 1)) + Math.Abs(off) / 60.0 * 0.3;
+                    // The usual way, not the shortest: a mile where 5 real aircraft went costs nearly three where hundreds did (30 Dec, KDEN 16R
+                    // and 17R from the southwest and southeast: a shortcut flown by 5–6 real aircraft won over the way hundreds fly, for
+                    // being shorter — up to 10 nm off it).
+                    var ng = g + len * (1 + Math.Max(0, Math.Log10(300.0 / Math.Max(1, nx.Aircraft)))) + Math.Abs(off) / 60.0 * 0.3;
                     var nk = Key(nx);
                     if (came.TryGetValue(nk, out var have) && have.g <= ng) continue;
                     came[nk] = (nx, ck, ng);

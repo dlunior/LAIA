@@ -1033,3 +1033,4 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - The new core spaces its arrivals before the landing sequence too: behind whoever gets to the runway just before (the pilot included), not slowed into a pilot behind; the older 40-kt step no longer slows the same aircraft as well; one held back isn't told to speed up for the pilot.
 - The whole sky acts when two would come within 7 nm (5 nm / 1,000 ft stays the minimum).
 - The gap at 200, 100 and 40 nm logged for every arrival ("passes 40 nm for 16L, 36 s behind …").
+- The route search takes the way most real aircraft fly, not a shorter one a handful did.
