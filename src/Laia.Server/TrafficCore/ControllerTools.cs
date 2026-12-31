@@ -32,6 +32,18 @@ public sealed partial class TrafficWorld
     private double LeadToGo(Flight lead, double t)
     {
         if (double.IsNaN(lead.EtaSec) || lead.EtaSec <= 0) return double.NaN;
+        // One of LAIA's own: as it will really fly from here, being slowed for the one ahead of it included (31 Dec, KEWR UAL17: at a guessed 175 kt the one
+        // ahead looked further on than it was, the turn was "clear", 55 s behind it at the runway).
+        if (lead != UserArr && lead.Path is not null && lead.AirCore && (lead.ThrS - lead.S) / Geo2.MPerNm is > 1 and < 80 and var ld)
+        {
+            var n = (int)Math.Ceiling(ld / 0.5); var marks = new double[n]; var at = new double[n];
+            for (var i = 0; i < n; i++) marks[i] = ld - i * 0.5;
+            var total = EtaToThreshold(lead, ld, marks: marks, at: at);
+            var k = total > 1 ? 1 + Math.Max(0, lead.AtpaLate) / total : 1;
+            if (t >= total * k) return double.NaN;
+            for (var i = 1; i < n; i++) if (at[i] * k >= t) return marks[i] + 0.5 * (at[i] * k - t) / Math.Max(1, (at[i] - at[i - 1]) * k);
+            return marks[^1] * Math.Clamp((total * k - t) / Math.Max(1, (total - at[^1]) * k), 0, 1);
+        }
         var left = lead.EtaSec - (lead == UserArr ? 0 : Math.Max(0, Math.Min(30, Time - lead.EtaAt)) - lead.AtpaLate) - t;
         if (left <= 0) return double.NaN;
         var v = Math.Max(90, lead.P.Vapp - WindAt(Apt.ElevationFt + 1000).Headwind(lead.Rwy?.Heading ?? 0)) / 3600;

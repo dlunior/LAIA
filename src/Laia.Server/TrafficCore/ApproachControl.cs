@@ -84,8 +84,8 @@ public sealed partial class TrafficWorld
             if (lead is null) f.JRingNm = double.NaN;
             else { f.JRingNm = FinalNeedNm(lead, f); f.JRingPos = at; f.JRingShortNm = Math.Max(0, -room); }
             if (band is null || TurnedIn(f, dth) || Time - f.TurnAskedAt < 12) continue;
-            // Speed takes up to a sixth of what's left before the final.
-            var speedNm = Math.Max(0, toRoll - 3) * 0.16;
+            // Speed takes about a twelfth of what's left before the final (210 kt is the slowest a controller may give beyond 20 miles).
+            var speedNm = Math.Max(0, toRoll - 3) * 0.08;
             var atTurn = toTurn < 3.5 && toRoll < 25;
             var later = (room < -0.3 || high) && atTurn || room < -(speedNm + 0.7) && Time - f.RouteChangedAt > 60;
             // More room than it needs, the turn near, somebody behind it: turned in earlier, once.
@@ -103,7 +103,7 @@ public sealed partial class TrafficWorld
                 if (double.IsNaN(tr) || fr < 5) continue;
                 var rm = lead is null ? 99 : RollRoom(f, lead, Math.Max(0, sec + (tr - toRoll) / 210 * 3600), fr, comp);
                 // Right at the turn what's asked is a clear roll-out; further out, what speed can't take.
-                var enough = later ? rm >= (atTurn ? 0 : -Math.Max(0, tr - 3) * 0.16) : rm >= 0.8;
+                var enough = later ? rm >= (atTurn ? 0 : -Math.Max(0, tr - 3) * 0.08) : rm >= 0.8;
                 if (later && high && TooHigh(f, rwy, o.LengthNm + 0.5) && o.LengthNm < dth + 8) { pick = o; pickRoom = rm; continue; }
                 if (!enough) { if (later && rm > pickRoom + 0.8 && o.LengthNm < dth + 12) { pick = o; pickRoom = rm; } continue; }
                 if (n++ < 4 && PlannedMeet(f, o.Pts) is not null) continue;
@@ -117,7 +117,8 @@ public sealed partial class TrafficWorld
             }
             var was = dth;
             SetAirCoreWay(f, rwy, band, pick.Pts, pick.Alt, pick.Gs, pick.How, pick.MinAircraft);
-            f.S = 0; f.Frozen = false; f.EtaAt = -99; f.AirCoreHow = pick.How; f.AirCorePlannedAt = Time;
+            f.S = 0; f.EtaAt = -99;   // its place in the order stays (Frozen): kept on its downwind for the one ahead, nobody goes past it
+            f.AirCoreHow = pick.How; f.AirCorePlannedAt = Time;
             RefreshEta(f);
             if (atTurn || sooner) f.TurnSteps++; else { f.RouteChanges++; f.RouteChangedAt = Time; }
             if (sooner) f.TurnedEarly++;
