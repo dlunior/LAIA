@@ -5939,6 +5939,30 @@ public sealed partial class TrafficWorld
     private readonly Dictionary<string, (List<AirPoint> pts, string note)?> _coneVec = new();
     private object? _coneVecFor;
 
+    /// <summary>The share of a departure's way, 1.5 to 40 nm along it, that's inside where real departures off this runway fly, going its way there
+    /// (the real band; counted as far as the band goes that way). NaN without a band.</summary>
+    private double SidInBand(RunwayEnd rwy, List<AirPoint> pts)
+    {
+        if (!UseAirCore || Bands?.For(rwy.Ident, false) is not { } band) return double.NaN;
+        var nm = Geo2.MPerNm; double run = 0; int n = 0, ok = 0;
+        for (var i = 1; i < pts.Count; i++)
+        {
+            var d = pts[i].P - pts[i - 1].P; var len = d.Length;
+            if (len < 1) continue;
+            for (var s = 0.25 * nm; s < len; s += 0.5 * nm)
+            {
+                var at = (run + s) / nm;
+                if (at < 1.5 || at > 40) continue;
+                n++;
+                var p = pts[i - 1].P + d * (s / len);
+                // A turn at a fix is flown inside the corner: the spot beside it counts too.
+                if (RealBands.Look(band, p, d.Bearing).Inside || Math.Min(s, len - s) < 2.5 * nm && new[] { -25, 25 }.Any(x => RealBands.Look(band, p, Geo2.Norm(d.Bearing + x)).Inside)) ok++;
+            }
+            run += len;
+        }
+        return n < 10 ? double.NaN : (double)ok / n;
+    }
+
     private void PlanDeparture(Flight f)
     {
         var rwy = f.Rwy!;
@@ -5985,7 +6009,9 @@ public sealed partial class TrafficWorld
             if (sbWant is double sb && (DepReference(rwy, f.Other, BearingTo(f.Other))?.Cone ?? DepCone(rwy, sb)) is { } scone)
             {
                 var ins = scone.Score(pts.Select(q => q.P).ToList(), 25).inside;
-                if (ins < 0.70)
+                // Real departures on other SIDs to the same place don't count against it: inside where real departures off this runway fly is enough
+                // (KDEN SWA131, 1 Jan: EPKEE7 off 17L, flown by 90 real ones, "as built" left out for the vectors of the rest).
+                if (ins < 0.70 && !(f.SidKind is "pilot-nav" or "hybrid" && SidInBand(rwy, pts) >= 0.85))
                 {
                     holeNote = $"{sid.Name} as built was {ins:0%} inside real departures — flying the real-data path instead";
                     pts.RemoveRange(2, pts.Count - 2);
@@ -6134,7 +6160,25 @@ public sealed partial class TrafficWorld
         // so the take-off checks (diverging from a parallel, the way clear) judge the way it will really fly (29 Dec, KMSP:
         // planned on the old way, DAL2558 was released off 12L beside the pilot on 12R and flew the air core's way at him).
         f.AirCore = false;
-        if (AirCoreDeparture(f, rwy) is { } acPts) { pts = acPts; f.AirCore = true; f.DepRoute = (f.DepRoute.Length > 0 ? f.DepRoute + " " : "") + $"({(f.AirCoreWay?.How is { } wh && wh == AirCore.FlownOutHow ? wh : "the real median way out")})"; }
+        // Its published SID first (user, 1 Jan: "departures out of DEN arent flying their assigned SIDS" — every one was given the median way of
+        // all departures toward its destination, whatever its SID: EPKEE7 off 08 missed its fixes by 4–20 nm): flown as published where that's
+        // where real departures off this runway fly, which it checks; the median way only for vectors, or a SID real traffic here doesn't fly.
+        if (UseAirCore && !f.Test && sid is not null && f.DepRoute == sid.Name && f.SidKind is "pilot-nav" or "hybrid" && pts.Count > 2 && SidInBand(rwy, pts) is var inb && !double.IsNaN(inb))
+        {
+            if (inb >= 0.85)
+            {
+                var fine = new List<V2> { pts[0].P };
+                for (var i = 1; i < pts.Count; i++) { var d = pts[i].P - pts[i - 1].P; var n = Math.Max(1, (int)Math.Ceiling(d.Length / Geo2.MPerNm)); for (var k = 1; k <= n; k++) fine.Add(pts[i - 1].P + d * ((double)k / n)); }
+                f.AirCoreWay = new AirCore.Way(fine, fine.Select(_ => double.NaN).ToList(), fine.Select(_ => double.NaN).ToList(), 0, 0, "its published SID");
+                f.AirCore = true;
+            }
+            else
+            {
+                Log($"{f.Callsign}: {sid.Name} off {rwy.Ident} is only {inb:0%} where real departures fly — the real way out instead");
+                f.DepRoute = sid.Name + " (as real departures fly it)"; f.SidKind = "vectors"; f.DepConeNote = "";
+            }
+        }
+        if (!f.AirCore && AirCoreDeparture(f, rwy) is { } acPts) { pts = acPts; f.AirCore = true; f.DepRoute = (f.DepRoute.Length > 0 ? f.DepRoute + " " : "") + $"({(f.AirCoreWay?.How is { } wh && wh == AirCore.FlownOutHow ? wh : "the real median way out")})"; }
         f.DepPlan = pts;
         // The course about 4 nm after the runway end (for diverging-departure spacing).
         var want = 4 * Geo2.MPerNm; var run = 0.0; var course = rwy.Heading;
