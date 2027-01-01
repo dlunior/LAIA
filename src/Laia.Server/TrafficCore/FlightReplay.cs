@@ -228,7 +228,9 @@ public static class FlightReplay
             var parked = w.SpawnParked(spot, leg);
             var d = w.StartDeparture(parked, 1, leg);
             if (d is null) { why = "couldn't start as a departure"; return false; }
-            if (apt.Ends.FirstOrDefault(x => x.Ident == a.Runway) is { } r) d.Rwy = r;
+            // Off the runway it was recorded on, unless real departures on the SID it has now don't use that one and do use the one chosen for it
+            // (1 Jan: ASA675, ORCKA5, chosen for 24L, was put back on 25R and turned the other way).
+            if (apt.Ends.FirstOrDefault(x => x.Ident == a.Runway) is { } r && !(d.Rwy is { } own && w.SidUse(d, own) >= 3 && w.SidUse(d, r) < 3)) d.Rwy = r;
             return true;
         }
         why = $"recorded as {a.Kind}";

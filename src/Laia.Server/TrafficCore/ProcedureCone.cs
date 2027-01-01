@@ -25,7 +25,7 @@ public sealed partial class TrafficWorld
                 {
                     if (Apt.Ends.FirstOrDefault(e => e.Ident == smp.Runway) is not { } end) continue;
                     var t = smp.Points.Where(q => q.Length >= 2).Select(q => Apt.Map.ToXY(q[0], q[1])).ToList();
-                    if (t[^1].Length < 10 * Geo2.MPerNm) continue;
+                    if (t[^1].Length < 10 * Geo2.MPerNm || LoopGuard.Turning(t) >= 300) continue;   // never one that came round (KLAX KYLOW1 off 24L)
                     var s = RealSidOf(t, end);
                     if (s is "?" or "vectors") continue;
                     var k = (smp.Runway, AirportRules.Base(s));
@@ -37,6 +37,9 @@ public sealed partial class TrafficWorld
             return _sidTr.GetValueOrDefault((rwy, AirportRules.Base(sid))) ?? new();
         }
     }
+
+    /// <summary>How many real departures on this flight's SID used a runway.</summary>
+    internal int SidUse(Flight f, RunwayEnd rwy) => f.SidPick is { } s ? SidTracks(rwy.Ident, s.p.Name).Count : 0;
 
     private static double NmTo(V2 p, IReadOnlyList<V2> line)
     {

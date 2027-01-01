@@ -154,7 +154,7 @@ public sealed class Flight
     public double JRingNm = double.NaN, JRingShortNm, JRingAt = -1e9, JRingAsked = -1e9, AtpaNeedNm = double.NaN, AtpaGapNm = double.NaN;
     public V2 JRingPos; public string AtpaState = "";
     /// <summary>Times its route was changed in flight by the planner.</summary>
-    public double LetPassUntil = -1e9, UserCloseUntil = -1e9, UserCloseAskedAt = -1e9; public double UserCapUntil = -1e9, UserCapFt; public double AtpaLate; public int RouteChanges, TurnSteps, TurnedEarly; public double TurnAskedAt = -1e9; public bool BreakingOff; public double RouteChangedAt = -1e9, ScaleAt = -1e9, SpeedLogAt = -1e9, SpeedLogDv;
+    public double LetPassUntil = -1e9, UserCloseUntil = -1e9, UserCloseAskedAt = -1e9; public double UserClimbUntil = -1e9, UserCapUntil = -1e9, UserCapFt; public double AtpaLate; public int RouteChanges, TurnSteps, TurnedEarly; public double TurnAskedAt = -1e9; public bool BreakingOff; public double RouteChangedAt = -1e9, ScaleAt = -1e9, SpeedLogAt = -1e9, SpeedLogDv;
     public string AirCoreHow = "", AirCorePlanNote = "";
     public double[] AirCoreLo = Array.Empty<double>(), AirCoreGo = Array.Empty<double>(); public AirCore.Way? AirCoreLoFor;
     /// <summary>The ways in inside the real-data cone (shortest first), and how far inside the one flown is.</summary>
@@ -6172,9 +6172,11 @@ public sealed partial class TrafficWorld
             {
                 var end = typ[^1];
                 var rest = pts.Where(q => q.P.Length > end.Length + 2 * Geo2.MPerNm).ToList();
+                var charted = pts;
                 pts = pts.Take(2).Concat(Simplify(typ, 0.3 * Geo2.MPerNm).Where(q => rwy.Along(q) > rwy.LengthM + Geo2.MPerNm).Select(q => new AirPoint(q, ""))).Concat(rest).ToList();
-                Log($"{f.Callsign}: {sid.Name} off {rwy.Ident} as published is {sin:0%} where the {sn} real departures on it fly — flown as the most usual of them");
-                f.DepConeNote = $"as the most usual of {sn} real departures on it";
+                if (LoopGuard.Turning(pts.Select(q => q.P)) >= 300) pts = charted;   // joined up, it would come round: as charted
+                else Log($"{f.Callsign}: {sid.Name} off {rwy.Ident} as published is {sin:0%} where the {sn} real departures on it fly — flown as the most usual of them");
+                if (!ReferenceEquals(pts, charted)) f.DepConeNote = $"as the most usual of {sn} real departures on it";
             }
             {
                 var fine = new List<V2> { pts[0].P };
@@ -13213,6 +13215,7 @@ public sealed partial class TrafficWorld
         }
         if (agl >= 800) AirCoreClimbRate(f, ref targetVs);
         if (needFpm > targetVs && agl > 400) targetVs = Math.Min(Math.Max(f.P.ClimbFpm * 1.35, f.RealClimbFollowed ? MaxClimbFpm(f) : 0), needFpm * 1.1);
+        if (Time < f.UserClimbUntil) targetVs = Math.Max(targetVs, MaxClimbFpm(f));   // above the pilot climbing out beside it: out of his way
         f.DbgWant = needFt; f.DbgFloor = needFt; f.DbgPlan = double.NaN;
         // The SID's "at or below" restrictions ahead: level off at them until the fix is passed.
         var cap = f.AltLimits.Where(c => c.Max > 0 && c.S > f.S - 0.2 * Geo2.MPerNm).Select(c => c.Max).DefaultIfEmpty(double.MaxValue).Min();
