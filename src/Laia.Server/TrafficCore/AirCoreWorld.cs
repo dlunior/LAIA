@@ -659,15 +659,12 @@ public sealed partial class TrafficWorld
         // With time still to lose for its slot, never a shorter way (31 Dec flight test, KDEN: SKW5430, 4 minutes to lose behind the pilot, was
         // turned in 4 nm earlier to pass him wider, and was beside him at the merge).
         if (current is not null && !double.IsNaN(landNoSooner) && landNoSooner - f.EtaSec > 45) opts = opts.Where(o => ReferenceEquals(o, current) || o.LengthNm > current.LengthNm + 0.5).ToList();
-        var sameLand = !far ? new List<(double eta, double need)>() : Flights.Where(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.EtaSec > 0 && o.Phase != "go-around")
-            .Concat(UserArr is { } usl && usl.Rwy?.Runway == rwy.Runway && usl.EtaSec > 0 ? new[] { usl } : Array.Empty<Flight>())
-            .Select(o => (o.EtaSec + o.AtpaLate, o.EtaSec < f.EtaSec ? ThresholdGapNeeded(o, f, forDepartures: false) : ThresholdGapNeeded(f, o, forDepartures: false))).ToList();
         // Far out, never a shorter way that puts it closer behind (or in front of) another than the runway takes when it isn't now: shortcuts of 8–17 nm were
         // given to catch up with a slot, and it came to 40 nm 45–60 s behind someone (31 Dec flight tests).
         if (far && current is not null && f.EtaSec > 0)
         {
             var land = Flights.Where(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.EtaSec > 0 && o.Phase != "go-around").Select(o => (eta: o.EtaSec + o.AtpaLate, o)).ToList();
-            if (UserArr is { } usl && usl.Rwy?.Runway == rwy.Runway && usl.EtaSec > 0) land.Add((usl.EtaSec, usl));
+            if (UserArr is { } ulnd && ulnd.Rwy?.Runway == rwy.Runway && ulnd.EtaSec > 0) land.Add((ulnd.EtaSec, ulnd));
             double Short(double at) { var w = 0.0; foreach (var (e, o) in land) w = Math.Max(w, (e < at ? ThresholdGapNeeded(o, f, forDepartures: false) : ThresholdGapNeeded(f, o, forDepartures: false)) - Math.Abs(at - e)); return w; }
             var now0 = Short(f.EtaSec);
             opts = opts.Where(o => ReferenceEquals(o, current) || o.LengthNm > current.LengthNm - 1 || Short(f.EtaSec - (current.LengthNm - o.LengthNm) / 250 * 3600) <= Math.Max(5, now0 - 10)).ToList();
@@ -707,9 +704,6 @@ public sealed partial class TrafficWorld
                 var plain = score;
                 if (!double.IsNaN(landNoLater)) score += Math.Min(400, Math.Max(0, lands - landNoLater)) * 1.5;
                 if (!double.IsNaN(landNoSooner)) score += Math.Min(400, Math.Max(0, landNoSooner - lands)) * 1.5;
-                // Not onto another's landing time, whatever its own slot says (31 Dec: shorter ways of 8–17 nm taken to catch up with a slot, 45–60 s behind
-                // someone at 40 nm).
-                foreach (var (e, n) in sameLand) { var x = Math.Abs(lands - e); if (x < n) score += (n - x) * 1.5; }
                 var sAlong = 0.0; var ringed = ringLead is null; var k = 1; var tEnd = Math.Min(1200, lands);
                 for (var t = 15.0; t <= tEnd; t += 15)
                 {
