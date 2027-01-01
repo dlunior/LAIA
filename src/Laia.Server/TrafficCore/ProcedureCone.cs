@@ -4,8 +4,8 @@ namespace Laia.Server.TrafficCore;
 
 /// <summary>
 /// The cone rule by procedure (user, 1 Jan: "must stay in cone for assigned SID/STAR and Runway combination?"): an aircraft is held to where real flights on
-/// its own SID or STAR, to or from its own runway, fly — not to where any real flight off that runway does. Too few real ones on it: the procedure as
-/// published.
+/// its own SID or STAR, to or from its own runway, fly — not to where any real flight off that runway does. No real ones on a
+/// SID off its runway: a runway in use where there are (DepartureRunwayFor), else the SID as charted.
 /// </summary>
 public sealed partial class TrafficWorld
 {
@@ -76,20 +76,7 @@ public sealed partial class TrafficWorld
         return tr.Count == 0 ? null : tr.OrderBy(t => tr.Average(o => t.Where((_, i) => i % 3 == 0).Average(q => NmTo(q, o)))).First();
     }
 
-    /// <summary>A SID that real departures off this runway fly toward the destination, when none of them fly the one it has (KDEN: EPKEE7 off 25, given
-    /// to two of 29 on 1 Jan; real ones off 25 never fly it). Null when the one it has is flown there, is radar vectors, or too little is known.</summary>
-    private (Procedure p, Transition? t)? SidFlownOff(RunwayEnd rwy, Procedure pick, Transition? tr, string? other)
-    {
-        // Where it's going; not known: where the SID it has goes.
-        var dir = BearingTo(other) ?? (ExitFix(pick, tr) is { } ex ? Apt.Map.ToXY(ex.Lat, ex.Lon).Bearing : (double?)null);
-        if (!UseAirCore || dir is not { } want || !NamesFixes(pick, rwy) || SidTracks(rwy.Ident, pick.Name).Count >= 3) return null;
-        var all = Apt.Data.Departures.Where(d => Serves(d, rwy)).Select(d => (d, n: SidTracks(rwy.Ident, d.Name).Count)).ToList();
-        if (all.Sum(x => x.n) < 30) return null;
-        var best = all.Where(x => x.n >= 5).Select(x => (x.d, x.n, t: TransitionToward(x.d, want))).Select(x => (x.d, x.n, x.t, sc: Score(want, ExitFix(x.d, x.t))))
-            .Where(x => x.sc <= 45).OrderBy(x => Math.Round(x.sc / 10)).ThenByDescending(x => x.n).ToList();
-        return best.Count == 0 ? null : (best[0].d, best[0].t);
-    }
-
+    /// <summary>A SID that names fixes to fly (not a radar-vector one).</summary>
     private static bool NamesFixes(Procedure sid, RunwayEnd rwy) =>
         SidKind((sid.RunwayTransitions.FirstOrDefault(t => t.Name == rwy.Ident)?.Legs ?? new()).Concat(sid.Legs).ToList()) != "vectors";
 

@@ -1067,4 +1067,4 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - A flight where the pilot flew a full circle himself is left out of the flight tests (user, 31 Dec).
 - Far out, no shorter way onto another's landing time. (Scoring every way by it, and 70 kt of slowing in the sequence, were tried and made it worse: 6 go-arounds, 3 close calls.)
 - 1 Jan: departures on the new core fly their published SID where that is where real departures off the runway fly (85% of its first 40 nm); before, every one flew the median way toward its destination. How near each passes its fixes is logged.
-- 1 Jan (user): the cone rule is by procedure — the real flights on the same SID or STAR and the same runway; under 10 of them, as published. A SID no real departure off its runway flies is changed for one they do (ProcedureCone.cs).
+- 1 Jan (user): the cone rule is by procedure — the real flights on the same SID or STAR and the same runway; under 10 of them, as charted. A SID no real departure off a runway flies goes off a runway in use where they do; when none, as charted (user, 1 Jan) (ProcedureCone.cs).

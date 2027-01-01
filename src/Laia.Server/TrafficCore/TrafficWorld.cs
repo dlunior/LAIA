@@ -6009,9 +6009,9 @@ public sealed partial class TrafficWorld
             if (sbWant is double sb && (DepReference(rwy, f.Other, BearingTo(f.Other))?.Cone ?? DepCone(rwy, sb)) is { } scone)
             {
                 var ins = scone.Score(pts.Select(q => q.P).ToList(), 25).inside;
-                // Real departures on other SIDs to the same place don't count against it: inside where real departures off this runway fly is enough
+                // Not on the new core: real departures on other SIDs to the same place say nothing about this one; it's held to its own (below).
                 // (KDEN SWA131, 1 Jan: EPKEE7 off 17L, flown by 90 real ones, "as built" left out for the vectors of the rest).
-                if (ins < 0.70 && !(f.SidKind is "pilot-nav" or "hybrid" && (SidCone(rwy, sid.Name, pts) is var own && own.n >= 10 ? own.inside >= 0.85 : SidInBand(rwy, pts) >= 0.85)))
+                if (ins < 0.70 && !(UseAirCore && f.SidKind is "pilot-nav" or "hybrid" && NamesFixes(sid, rwy)))
                 {
                     holeNote = $"{sid.Name} as built was {ins:0%} inside real departures — flying the real-data path instead";
                     pts.RemoveRange(2, pts.Count - 2);
@@ -6163,10 +6163,10 @@ public sealed partial class TrafficWorld
         // Its published SID first (user, 1 Jan: "departures out of DEN arent flying their assigned SIDS" — every one was given the median way of
         // all departures toward its destination, whatever its SID: EPKEE7 off 08 missed its fixes by 4–20 nm): flown as published where that's
         // where real departures off this runway fly, which it checks; the median way only for vectors, or a SID real traffic here doesn't fly.
-        if (UseAirCore && !f.Test && sid is not null && f.DepRoute == sid.Name && f.SidKind is "pilot-nav" or "hybrid" && pts.Count > 2 && Bands?.For(rwy.Ident, false) is not null && NamesFixes(sid, rwy)
-            && (SidTracks(rwy.Ident, sid.Name).Count >= 10 || SidInBand(rwy, pts) is var sib && (double.IsNaN(sib) || sib >= 0.85)))   // radar-vector SIDs, and one nobody flies here: the real way out
+        if (UseAirCore && !f.Test && sid is not null && f.DepRoute == sid.Name && f.SidKind is "pilot-nav" or "hybrid" && pts.Count > 2 && Bands?.For(rwy.Ident, false) is not null && NamesFixes(sid, rwy))   // radar-vector SIDs: the real way out
         {
-            // Held to the real flights on this SID off this runway (ProcedureCone.cs); under 10 of them, as published.
+            // Held to the real flights on this SID off this runway (ProcedureCone.cs); under 10 of them, as charted (user, 1 Jan: no data for the pairing —
+            // a runway that uses that departure (DepartureRunwayFor), and "if that's not available then just fly the charted departure as depicted").
             var (sn, sin) = SidCone(rwy, sid.Name, pts);
             if (sn >= 10 && sin < 0.85 && SidTypical(rwy, sid.Name) is { } typ)
             {
@@ -6183,7 +6183,7 @@ public sealed partial class TrafficWorld
                 f.AirCore = true;
             }
         }
-        if (!f.AirCore && UseAirCore && sid is not null && f.DepRoute == sid.Name && Bands?.For(rwy.Ident, false) is not null) { f.DepRoute = sid.Name + " (radar vectors, as real departures)"; f.SidKind = "vectors"; }
+        if (!f.AirCore && UseAirCore && sid is not null && f.DepRoute == sid.Name && !NamesFixes(sid, rwy) && Bands?.For(rwy.Ident, false) is not null) { f.DepRoute = sid.Name + " (radar vectors, as real departures)"; f.SidKind = "vectors"; }
         if (!f.AirCore && AirCoreDeparture(f, rwy) is { } acPts) { pts = acPts; f.AirCore = true; f.DepRoute = (f.DepRoute.Length > 0 ? f.DepRoute + " " : "") + $"({(f.AirCoreWay?.How is { } wh && wh == AirCore.FlownOutHow ? wh : "the real median way out")})"; }
         f.DepPlan = pts;
         // The course about 4 nm after the runway end (for diverging-departure spacing).
@@ -6847,11 +6847,6 @@ public sealed partial class TrafficWorld
         var choice = f.SidPick is { } sp && Serves(sp.p, rwy) ? sp : ChooseSid(new[] { rwy }, f.Other, f.Callsign);
         if (choice is null) return null;
         var (pick, tr) = choice.Value;
-        if (!f.Test && SidFlownOff(rwy, pick, tr, f.Other) is { } real && real.p.Name != pick.Name)
-        {
-            Log($"{f.Callsign}: {real.p.Name} instead of {pick.Name} — no real departure off {rwy.Ident} flies {pick.Name}; {SidTracks(rwy.Ident, real.p.Name).Count} fly {real.p.Name}");
-            (pick, tr) = real; f.SidPick = real;
-        }
         var rt = pick.RunwayTransitions.FirstOrDefault(t => t.Name == rwy.Ident);
         if (rt is not null) legs.AddRange(rt.Legs);
         legs.AddRange(pick.Legs);
@@ -7149,6 +7144,16 @@ public sealed partial class TrafficWorld
             var ruled = serving.Where(i => rule.Runways.Contains(list[i].Ident)).ToList();
             if (ruled.Count > 0) serving = ruled;
             else { ruleNote = $"its AAUP runway ({string.Join("/", rule.Runways)}) isn't in use, so the ATIS wins"; rule = null; }
+        }
+        // A runway real departures on its SID use, when there is one in use (user, 1 Jan): EPKEE7 off 25 at KDEN, which nobody flies, goes off 17L or 08.
+        if (UseAirCore && !f.Test && serving.Count > 1 && sid is { } su && NamesFixes(su.p, list[serving[0]]))
+        {
+            var used = serving.Where(i => SidTracks(list[i].Ident, su.p.Name).Count >= 3).ToList();
+            if (used.Count > 0 && used.Count < serving.Count)
+            {
+                ruleNote += (ruleNote.Length > 0 ? "; " : "") + $"real departures on {su.p.Name} use {string.Join(", ", used.Select(i => $"{list[i].Ident} ({SidTracks(list[i].Ident, su.p.Name).Count})"))}, not {string.Join("/", serving.Except(used).Select(i => list[i].Ident))}";
+                serving = used;
+            }
         }
         // Real departures second (user, 7 Dec: "AAUP should be factor 1, ADSB data should be factor two. the ATIS is a
         // cross reference for both"): among the runways in use (the ATIS's, else live traffic's or the wind's) and the
