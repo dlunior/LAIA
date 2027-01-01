@@ -5963,11 +5963,11 @@ public sealed partial class TrafficWorld
         return n < 10 ? double.NaN : (double)ok / n;
     }
 
-    /// <summary>How far a way out turns one way in its first 60 nm (degrees).</summary>
+    /// <summary>How far a way out turns one way in its first 150 nm (degrees).</summary>
     private static double ComesRound(PathGeom path)
     {
         var l = new List<V2>();
-        for (var s = 0.0; s < Math.Min(path.Length, 60 * Geo2.MPerNm); s += 0.5 * Geo2.MPerNm) l.Add(path.At(s).p);
+        for (var s = 0.0; s < Math.Min(path.Length, 150 * Geo2.MPerNm); s += 0.5 * Geo2.MPerNm) l.Add(path.At(s).p);
         return LoopGuard.Turning(l);
     }
 
@@ -6252,7 +6252,7 @@ public sealed partial class TrafficWorld
         pts.Add(new AirPoint(last + (last - prev).Unit * (30 * Geo2.MPerNm), ""));
         f.Path = DeparturePath(pts.Select(p => p.P).ToList(), out var depMap, rwy);
         // The last look (1 Jan: five departures off KLAX 24L flew a full circle): a way out that comes round is flown as its SID is charted.
-        if (f.AirCore && f.DepCharted is { Count: > 2 } ch && ComesRound(f.Path) is var cr && cr >= 270)
+        if (f.AirCore && f.DepCharted is { Count: > 2 } ch && ComesRound(f.Path) is var cr && cr >= 240)
         {
             var cp = new List<AirPoint> { new(f.Pos, "") }; cp.AddRange(ch);
             var l3 = cp[^1].P; cp.Add(new AirPoint(l3 + (l3 - cp[^2].P).Unit * (30 * Geo2.MPerNm), ""));
