@@ -227,6 +227,7 @@ public sealed partial class TrafficWorld
                 // Its place in the plan decides, not who'd get to the merge first (31 Dec flight test, KEWR: UAL1079, planned behind the pilot,
                 // was sped up "merging ahead of" him and flew the final 0.3 nm from him): planned behind him, it's slowed.
                 if (ahead && o.BehindUser && o.Rwy?.Runway == UserArr.Rwy?.Runway) { ahead = false; o.UserBoostUntil = Math.Min(o.UserBoostUntil, Time); }
+                if (ahead && Time < o.LetPassUntil) ahead = false;   // let him go by (below)
                 rel = c.onNow ? (ahead ? Relation.AheadSameWay : Relation.BehindSameWay) : (ahead ? Relation.MergingAhead : Relation.MergingBehind);
             }
             // Crossing judged on both ways as they'll be flown, not only straight on (29 Dec flight test, KLAX: UAL1221 turning
@@ -280,6 +281,14 @@ public sealed partial class TrafficWorld
                         Log($"{o.Callsign}: increase speed to {faster:0} knots — {RelWords(n.Rel)} {UserCallsign} (you), {n.ApartNm:0.0} nm apart, would close to {n.MinNm:0.0} nm ({target:0} kept for you){(c2.minNm >= target ? "" : $"; still {c2.minNm:0.0} nm at its best — you're told too")}");
                     if (c2.minNm >= target) continue;
                 }
+                // For another runway, slower than him and no room to keep it ahead: it's slowed and he goes by, well before they come together (KLAX SWA1399 for
+                // 24R, the pilot for 25L, 31 Dec: 33 nm ahead and slower, kept "ahead" until he'd caught it, then ten minutes side by side).
+                if (o.Rwy?.Runway != UserArr.Rwy?.Runway && n.MinNm < FloorNm(o.Pos, Math.Max(o.AltFt, UserAltFt)) + 1 && n.ApartNm < 35 && UserGs > o.Gs + 15 && (o.ThrS - o.S) / nm > 50)
+                {
+                    o.LetPassUntil = Time + 1200; o.UserBoostUntil = Math.Min(o.UserBoostUntil, Time);
+                    Log($"{o.Callsign}: slower than {UserCallsign} (you) ({o.Gs:0} against {UserGs:0} kt) and for another runway, {n.ApartNm:0.0} nm apart, would close to {n.MinNm:0.0} nm — slowed, you go by");
+                    continue;
+                }
                 // 2. The pilot told, with a realistic speed that keeps the gap.
                 if (advice is null && SpeedFor(o, target) is { } sp)
                 {
@@ -299,6 +308,13 @@ public sealed partial class TrafficWorld
             }
             else if (n.Rel is Relation.BehindSameWay or Relation.MergingBehind)
             {
+                // Heading under the minimum, minutes ahead: planned clear now, not once it's there (KEWR ASA288, 31 Dec: "would pass 1.9 nm from you in 8 min",
+                // only slowed, its longer way in given ten minutes later 2.2 nm from him).
+                if (o.AirCore && n.MinNm < FloorNm(o.Pos, Math.Max(o.AltFt, UserAltFt)) + 1.5 && (o.ThrS - o.S) / nm > 12)
+                {
+                    o.UserCloseUntil = Time + 40;
+                    if (Time - o.UserCloseAskedAt > 30) { o.UserCloseAskedAt = Time; o.AirCoreUrgent = true; }
+                }
                 // 3. The one behind the pilot slowed.
                 var floor = o.P.Family == "turboprop" ? 180 : o.AltFt < 11500 ? 210 : 250;
                 var slower = Math.Max(floor, o.Ias - 20);

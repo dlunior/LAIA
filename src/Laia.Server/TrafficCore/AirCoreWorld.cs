@@ -350,7 +350,8 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>The share of the real speeds it flies: its planner's, or what the slot's speed reduction (of about 280 kt) asks for.</summary>
-    private static double AirScale(Flight f, double dNm) => f.SlowDv > 0 && dNm > 20 ? Math.Min(f.AirCoreScale, 1 - f.SlowDv / 280) : f.AirCoreScale;
+    private static double AirScale(Flight f, double dNm) => f.SlowDv > 0 && dNm > LiveNm ?   // its slot is made by the time approach takes over (31 Dec: counted on to 20 nm, and approach at 45 dropped it: 15% too close at 40)
+        Math.Min(f.AirCoreScale, 1 - f.SlowDv / 280) : f.AirCoreScale;
 
     private double AirCoreSpeed(Flight f, double targetIas, double dth)
     {
@@ -599,11 +600,12 @@ public sealed partial class TrafficWorld
         // often not among them, and the spacing ran out on the final — 24 go-arounds in 232 landings against 8 in 230).
         var far = !f.InSeq && (f.ThrS - f.S) / nm > 40;
         // Its speed is the slot's (AssignSequenceSpeed) to 22 nm and ATPA's from 25; here only the way — but near the pilot, speed too.
-        var slotSpeed = far || !(UserArr is not null && UserPos is { } upp && !UserOnGround && (upp - f.Pos).Length < 25 * nm);
+        var userClose = Time < f.UserCloseUntil;   // heading under the minimum beside the pilot: speed and all the longer ways, from as far out as it's seen
+        var slotSpeed = !userClose && far || !(UserArr is not null && UserPos is { } upp && !UserOnGround && (upp - f.Pos).Length < (userClose ? 60 : 25) * nm);
         if (slotSpeed) f.AirCoreScale = 1;
         var ahead0 = far ? AheadByTime(f, rwy) : f.Seq > 1 ? Flights.FirstOrDefault(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.Seq == f.Seq - 1) : null;
         var short0 = far && f.FrozenSlot > Time ? f.FrozenSlot - Time - f.EtaSec : ahead0 is not null && ahead0.EtaSec > 0 && f.EtaSec > 0 ? ahead0.EtaSec + ThresholdGapNeeded(ahead0, f, forDepartures: false) + 10 - f.EtaSec : 0;
-        var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, short0 > 30 ? 16 : 6);
+        var opts = AirCore.Options(band, rwy, f.Pos, f.Heading, tail, short0 > 30 || userClose ? 16 : 6);
         if (opts.Count == 0) return;
         var median = opts.FirstOrDefault(o => !o.How.StartsWith("an earlier") && !o.How.StartsWith("the downwind")) ?? opts[0];
         // The way it's flying now is one of the choices, and the one kept unless another is clearly better (30 Dec: picked afresh every
@@ -669,7 +671,7 @@ public sealed partial class TrafficWorld
         // turn in later, by its J-ring, after 45 s), and each change needing a better reason than the one before.
         var curBest = double.MaxValue; var keep = false;
         var ringBad = !double.IsNaN(f.JRingNm) && f.JRingShortNm > 0.3;
-        if (current is not null && Time - f.RouteChangedAt < (ringBad ? 45 : 180)) opts = new List<AirCore.Way> { current };
+        if (current is not null && Time - f.RouteChangedAt < (ringBad ? 45 : userClose ? 90 : 180)) opts = new List<AirCore.Way> { current };
         foreach (var w in opts)
         {
             if (keep || (current is not null && !ReferenceEquals(w, current) && curBest < 30)) break;

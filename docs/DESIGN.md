@@ -1062,3 +1062,5 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - The injection rule (10 nm, 7 on the same STAR) also for what an airport starts with and for its schedule, not only traffic handed over from the whole sky; further back up to 60 nm, else later. Checked again where a hand-over is finally placed.
 - PTLs (user, 31 Dec): 1–3 min track lines for all traffic on the live map; the pilot's own, with his turn, used when it leaves his expected way by more than 1.2 nm within a minute.
 - ATPA from 45 nm: the same share off the real speeds; what one is slowed counts for the one behind it, also when the one ahead has more miles to fly. The order stands while one is kept on its downwind.
+- Beside the pilot: one that will come under the minimum is replanned (speed and longer real ways) as soon as it's seen, minutes ahead; one for another runway that he's catching is slowed and he goes by.
+- Far-out slots are made by 45 nm, where approach takes over.
