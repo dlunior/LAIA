@@ -662,6 +662,16 @@ public sealed partial class TrafficWorld
         var sameLand = !far ? new List<(double eta, double need)>() : Flights.Where(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.EtaSec > 0 && o.Phase != "go-around")
             .Concat(UserArr is { } usl && usl.Rwy?.Runway == rwy.Runway && usl.EtaSec > 0 ? new[] { usl } : Array.Empty<Flight>())
             .Select(o => (o.EtaSec + o.AtpaLate, o.EtaSec < f.EtaSec ? ThresholdGapNeeded(o, f, forDepartures: false) : ThresholdGapNeeded(f, o, forDepartures: false))).ToList();
+        // Far out, never a shorter way that puts it closer behind (or in front of) another than the runway takes when it isn't now: shortcuts of 8–17 nm were
+        // given to catch up with a slot, and it came to 40 nm 45–60 s behind someone (31 Dec flight tests).
+        if (far && current is not null && f.EtaSec > 0)
+        {
+            var land = Flights.Where(o => o != f && !o.Done && !o.OnGround && o.Kind == "arrival" && o.Rwy?.Runway == rwy.Runway && o.EtaSec > 0 && o.Phase != "go-around").Select(o => (eta: o.EtaSec + o.AtpaLate, o)).ToList();
+            if (UserArr is { } usl && usl.Rwy?.Runway == rwy.Runway && usl.EtaSec > 0) land.Add((usl.EtaSec, usl));
+            double Short(double at) { var w = 0.0; foreach (var (e, o) in land) w = Math.Max(w, (e < at ? ThresholdGapNeeded(o, f, forDepartures: false) : ThresholdGapNeeded(f, o, forDepartures: false)) - Math.Abs(at - e)); return w; }
+            var now0 = Short(f.EtaSec);
+            opts = opts.Where(o => ReferenceEquals(o, current) || o.LengthNm > current.LengthNm - 1 || Short(f.EtaSec - (current.LengthNm - o.LengthNm) / 250 * 3600) <= Math.Max(5, now0 - 10)).ToList();
+        }
         double bestScore = double.MaxValue, bestMin = double.NaN, bestUser = double.MaxValue, bestUserT = double.NaN, bestUserNeed = 0; V2 bestUserP = default; double bestUserDir = 0; AirCore.Way? best = null; var bestSc = 1.0;
         // What's wrong with carrying on as planned (first in the loop): another plan has to be clearly better than that, as a controller
         // leaves an instruction alone once it's given (30 Dec: replanned from scratch each minute, the new core missed its landing

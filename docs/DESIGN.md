@@ -1066,3 +1066,4 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - Far-out slots are made by 45 nm, where approach takes over.
 - A flight where the pilot flew a full circle himself is left out of the flight tests (user, 31 Dec).
 - Far out a way is also judged by whose landing time it would fall on; 70 kt of slowing in the sequence too.
+- Far out, no shorter way onto another's landing time. (Scoring every way by it, and 70 kt of slowing in the sequence, were tried and made it worse: 6 go-arounds, 3 close calls.)
