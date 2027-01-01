@@ -215,6 +215,10 @@ public sealed partial class TrafficWorld
         if (LinedUp(f) && pts.Any(p => Math.Abs(rwy.Offset(p)) > 0.8 * nm)) return "it's lined up on its final and would leave it";
         // Sooner in, but too high to get down by there (KDEN UAL338, 31 Dec: turned in 5 nm sooner, 900 ft above the glidepath at the runway).
         var len = 0.0; for (var i = 1; i < pts.Count; i++) len += (pts[i] - pts[i - 1]).Length / nm;
+        // Well ahead of the pilot and sent so far round that it lands in his place (KSJC ASA839, 31 Dec: 22 nm longer, from four minutes ahead of him to one,
+        // 1.6 nm from him at the merge).
+        if (f.Path is not null && UserArr is { } me && me.EtaSec > 0 && me.Rwy?.Runway == rwy.Runway && f.UserSideKnown && !f.BehindUser && !double.IsNaN(f.EtaSec) && f.EtaSec < me.EtaSec - 90
+            && len > (f.ThrS - f.S) / nm + 1 && f.EtaSec + (len - (f.ThrS - f.S) / nm) / 230 * 3600 > me.EtaSec - Math.Min(150, me.EtaSec - f.EtaSec - 10)) return "it would land in the pilot's place";
         if (len < 40 && f.Path is not null && len < (f.ThrS - f.S) / nm - 0.5 && TooHigh(f, rwy, len)) return "it's too high to be in that soon";
         var run = 0.0;
         for (var i = 1; i < pts.Count && run < 3 * nm; i++)
