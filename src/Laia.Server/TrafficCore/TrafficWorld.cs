@@ -10928,7 +10928,7 @@ public sealed partial class TrafficWorld
         // their slot at 100 nm, where these leave most within 5 s). Its planner far out only picks the way.
         // Inside 45 miles approach works live (ApproachControl.cs): spacing behind the one ahead, not a time.
         if (LiveApproach(f)) { f.SlowDv = 0; f.Mgr = f.Phase == "holding" ? "holding" : "sequenced"; return; }
-        var most = UseAirCore && f.AirCore && !f.InSeq ? 70.0 : 40.0;
+        var most = UseAirCore && f.AirCore ? 70.0 : 40.0;
         var old = f.SlowDv;
         // One decision per arrival close in (KMSP, 24 Nov, SWA696: its base turn was brought in for a gap too big
         // behind DAL2078, and three seconds later speed control slowed it 40 kt for its slot — then vectors and a
