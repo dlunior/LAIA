@@ -6260,6 +6260,9 @@ public sealed partial class TrafficWorld
             }
         }
         CheckLoops(f, "departure route");
+        // How near its path goes to its SID's fixes (1 Jan: nothing showed they weren't flown).
+        if (pts.Where(q => q.Fix.Length > 0 && q.P.Length < 60 * Geo2.MPerNm).ToList() is { Count: > 0 } fixes && f.Path is { } sp1)
+            Log($"{f.Callsign}: {f.DepRoute} off {rwy.Ident} flown past {string.Join(", ", fixes.Select(q => $"{q.Fix} {(sp1.At(sp1.Project(q.P)).p - q.P).Length / Geo2.MPerNm:0.0}"))} nm");
         SetSpeedLimits(f, pts, depMap);
         if (f.AirCore) AirCoreClimbLimits(f, rwy);
         else if (f.DepRef is { } dr2) RealClimbBand(f, rwy, dr2); else RealClimbCeilings(f, rwy);
