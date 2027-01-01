@@ -48,11 +48,19 @@ public sealed partial class TrafficWorld
         return best / Geo2.MPerNm;
     }
 
+    /// <summary>Those that went on the same way: on its transition too (KLAX KYLOW1 off 24L: the usual real ones left KYLOW another way, and copying them,
+    /// then back to its own transition, was a full circle). Where each was last seen, within 6 nm of the way.</summary>
+    private static List<List<V2>> SameWayOn(List<List<V2>> tracks, List<AirPoint> pts)
+    {
+        var way = pts.Select(q => q.P).ToList();
+        return way.Count < 2 ? new() : tracks.Where(t => NmTo(t[^1], way) < 6).ToList();
+    }
+
     /// <summary>How many real departures flew this SID off this runway, and the share of a way within 1 nm of one of them (from 1.5 nm along it,
     /// as far out as half of them were seen).</summary>
     private (int n, double inside) SidCone(RunwayEnd rwy, string sid, List<AirPoint> pts)
     {
-        var tr = SidTracks(rwy.Ident, sid);
+        var tr = SameWayOn(SidTracks(rwy.Ident, sid), pts);
         if (tr.Count == 0) return (0, double.NaN);
         var nm = Geo2.MPerNm; var reach = tr.Select(t => t[^1].Length).OrderBy(x => x).ElementAt(tr.Count / 2);
         double run = 0; int n = 0, ok = 0;
@@ -73,9 +81,9 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>The most usual of the real departures on a SID off a runway: the one nearest the rest.</summary>
-    private List<V2>? SidTypical(RunwayEnd rwy, string sid)
+    private List<V2>? SidTypical(RunwayEnd rwy, string sid, List<AirPoint> pts)
     {
-        var tr = SidTracks(rwy.Ident, sid).TakeLast(40).ToList();
+        var tr = SameWayOn(SidTracks(rwy.Ident, sid), pts).TakeLast(40).ToList();
         return tr.Count == 0 ? null : tr.OrderBy(t => tr.Average(o => t.Where((_, i) => i % 3 == 0).Average(q => NmTo(q, o)))).First();
     }
 

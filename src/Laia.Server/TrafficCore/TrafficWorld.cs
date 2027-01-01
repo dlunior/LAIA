@@ -239,7 +239,7 @@ public sealed class Flight
     /// <summary>The planned departure route (planned when lining up, so the spacing can look at where it goes).</summary>
     public List<AirPoint>? DepPlan;
     /// <summary>The runway DepPlan was planned from: a different runway now (a runway change) means planning again.</summary>
-    public RunwayEnd? DepPlanRwy;
+    public RunwayEnd? DepPlanRwy; public List<AirPoint>? DepCharted;
     public string DepRoute = "";
     /// <summary>How its SID is flown ("pilot-nav", "hybrid", "vectors"), and the vectors chosen against the real-data cone.</summary>
     public string SidKind = "", DepConeNote = "";
@@ -5963,11 +5963,19 @@ public sealed partial class TrafficWorld
         return n < 10 ? double.NaN : (double)ok / n;
     }
 
+    /// <summary>How far a way out turns one way in its first 60 nm (degrees).</summary>
+    private static double ComesRound(PathGeom path)
+    {
+        var l = new List<V2>();
+        for (var s = 0.0; s < Math.Min(path.Length, 60 * Geo2.MPerNm); s += 0.5 * Geo2.MPerNm) l.Add(path.At(s).p);
+        return LoopGuard.Turning(l);
+    }
+
     private void PlanDeparture(Flight f)
     {
         var rwy = f.Rwy!;
         f.DepPlanRwy = rwy;
-        f.SidKind = ""; f.DepConeNote = "";
+        f.SidKind = ""; f.DepConeNote = ""; f.DepCharted = null;
         var pts = new List<AirPoint> { new(rwy.FarEnd, ""), new(rwy.FarEnd + rwy.Dir * Geo2.MPerNm, "") };
         f.DepRoute = "";
         var sid = PickSid(f, rwy, out var sidLegs);
@@ -5994,6 +6002,7 @@ public sealed partial class TrafficWorld
             // navigation starts, or a later one, as controllers clear them direct) chosen against where real departures
             // fly — the real-data cone — keeping the published fixes from there on.
             f.SidKind = SidKind(sidLegs);
+            var charted0 = sp.ToList();
             if (f.SidKind == "hybrid" && sp.Count > 0 && DepCone(rwy, BearingTo(f.Other) ?? sp[^1].P.Bearing) is { } dcone && HybridParts(sidLegs, sp) is { } hp
                 && ConeVectors(dcone, rwy, pts.Concat(hp.pre).ToList(), hp.tails,
                        $"{rwy.Ident}|{sid.Name}|{string.Join(",", sp.Select(q => q.Fix))}|{Math.Round(Geo2.Norm(BearingTo(f.Other) ?? sp[^1].P.Bearing) / 15) % 24}", hp.published) is { } cv)
@@ -6001,6 +6010,7 @@ public sealed partial class TrafficWorld
                 sp = hp.pre.Concat(cv.pts).ToList();
                 f.DepConeNote = cv.note;
             }
+            f.DepCharted = charted0.Count == 0 ? null : pts.Concat(charted0).ToList();
             if (sp.Count > 0) { pts.AddRange(sp); f.DepRoute = sid.Name; }
             // The real-data safety net (option A, 70%): the departure as built is checked against where real departures
             // this way fly (its first 25 nm); less than 70% inside, it flies the real-data path instead — the vectors
@@ -6168,7 +6178,7 @@ public sealed partial class TrafficWorld
             // Held to the real flights on this SID off this runway (ProcedureCone.cs); under 10 of them, as charted (user, 1 Jan: no data for the pairing —
             // a runway that uses that departure (DepartureRunwayFor), and "if that's not available then just fly the charted departure as depicted").
             var (sn, sin) = SidCone(rwy, sid.Name, pts);
-            if (sn >= 10 && sin < 0.85 && SidTypical(rwy, sid.Name) is { } typ)
+            if (sn >= 10 && sin < 0.85 && SidTypical(rwy, sid.Name, pts) is { } typ)
             {
                 var end = typ[^1];
                 var rest = pts.Where(q => q.P.Length > end.Length + 2 * Geo2.MPerNm).ToList();
@@ -6241,6 +6251,18 @@ public sealed partial class TrafficWorld
         var last = pts[^1].P; var prev = pts[^2].P;
         pts.Add(new AirPoint(last + (last - prev).Unit * (30 * Geo2.MPerNm), ""));
         f.Path = DeparturePath(pts.Select(p => p.P).ToList(), out var depMap, rwy);
+        // The last look (1 Jan: five departures off KLAX 24L flew a full circle): a way out that comes round is flown as its SID is charted.
+        if (f.AirCore && f.DepCharted is { Count: > 2 } ch && ComesRound(f.Path) is var cr && cr >= 270)
+        {
+            var cp = new List<AirPoint> { new(f.Pos, "") }; cp.AddRange(ch);
+            var l3 = cp[^1].P; cp.Add(new AirPoint(l3 + (l3 - cp[^2].P).Unit * (30 * Geo2.MPerNm), ""));
+            var cpath = DeparturePath(cp.Select(q => q.P).ToList(), out var cmap, rwy);
+            if (ComesRound(cpath) < cr - 30)
+            {
+                Log($"{f.Callsign}: {f.DepRoute} as built turns {cr:0}° one way — flown as charted ({ComesRound(cpath):0}°)");
+                f.Path = cpath; depMap = cmap; pts = cp;
+            }
+        }
         // A turning budget from the real departures it's flown like (user, 15 Dec, KEWR 04L: 16 of 17 departures turned
         // 312–612° in their first 25 nm and came back within 2–4.6 nm of the field at 7,500–10,700 ft; of 800 real 04L
         // departures the middle turned 195°, 90% under 318°, and 8% came back like that): turning more than 90% of them
