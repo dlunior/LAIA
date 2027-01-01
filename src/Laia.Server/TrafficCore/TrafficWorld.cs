@@ -154,7 +154,7 @@ public sealed class Flight
     public double JRingNm = double.NaN, JRingShortNm, JRingAt = -1e9, JRingAsked = -1e9, AtpaNeedNm = double.NaN, AtpaGapNm = double.NaN;
     public V2 JRingPos; public string AtpaState = "";
     /// <summary>Times its route was changed in flight by the planner.</summary>
-    public double LetPassUntil = -1e9, UserCloseUntil = -1e9, UserCloseAskedAt = -1e9; public double AtpaLate; public int RouteChanges, TurnSteps, TurnedEarly; public double TurnAskedAt = -1e9; public bool BreakingOff; public double RouteChangedAt = -1e9, ScaleAt = -1e9, SpeedLogAt = -1e9, SpeedLogDv;
+    public double LetPassUntil = -1e9, UserCloseUntil = -1e9, UserCloseAskedAt = -1e9; public double UserCapUntil = -1e9, UserCapFt; public double AtpaLate; public int RouteChanges, TurnSteps, TurnedEarly; public double TurnAskedAt = -1e9; public bool BreakingOff; public double RouteChangedAt = -1e9, ScaleAt = -1e9, SpeedLogAt = -1e9, SpeedLogDv;
     public string AirCoreHow = "", AirCorePlanNote = "";
     public double[] AirCoreLo = Array.Empty<double>(), AirCoreGo = Array.Empty<double>(); public AirCore.Way? AirCoreLoFor;
     /// <summary>The ways in inside the real-data cone (shortest first), and how far inside the one flown is.</summary>
@@ -6163,7 +6163,8 @@ public sealed partial class TrafficWorld
         // Its published SID first (user, 1 Jan: "departures out of DEN arent flying their assigned SIDS" — every one was given the median way of
         // all departures toward its destination, whatever its SID: EPKEE7 off 08 missed its fixes by 4–20 nm): flown as published where that's
         // where real departures off this runway fly, which it checks; the median way only for vectors, or a SID real traffic here doesn't fly.
-        if (UseAirCore && !f.Test && sid is not null && f.DepRoute == sid.Name && f.SidKind is "pilot-nav" or "hybrid" && pts.Count > 2 && Bands?.For(rwy.Ident, false) is not null)
+        if (UseAirCore && !f.Test && sid is not null && f.DepRoute == sid.Name && f.SidKind is "pilot-nav" or "hybrid" && pts.Count > 2 && Bands?.For(rwy.Ident, false) is not null && NamesFixes(sid, rwy)
+            && (SidTracks(rwy.Ident, sid.Name).Count >= 10 || SidInBand(rwy, pts) is var sib && (double.IsNaN(sib) || sib >= 0.85)))   // radar-vector SIDs, and one nobody flies here: the real way out
         {
             // Held to the real flights on this SID off this runway (ProcedureCone.cs); under 10 of them, as published.
             var (sn, sin) = SidCone(rwy, sid.Name, pts);
@@ -6182,6 +6183,7 @@ public sealed partial class TrafficWorld
                 f.AirCore = true;
             }
         }
+        if (!f.AirCore && UseAirCore && sid is not null && f.DepRoute == sid.Name && Bands?.For(rwy.Ident, false) is not null) { f.DepRoute = sid.Name + " (radar vectors, as real departures)"; f.SidKind = "vectors"; }
         if (!f.AirCore && AirCoreDeparture(f, rwy) is { } acPts) { pts = acPts; f.AirCore = true; f.DepRoute = (f.DepRoute.Length > 0 ? f.DepRoute + " " : "") + $"({(f.AirCoreWay?.How is { } wh && wh == AirCore.FlownOutHow ? wh : "the real median way out")})"; }
         f.DepPlan = pts;
         // The course about 4 nm after the runway end (for diverging-departure spacing).
@@ -6845,7 +6847,7 @@ public sealed partial class TrafficWorld
         var choice = f.SidPick is { } sp && Serves(sp.p, rwy) ? sp : ChooseSid(new[] { rwy }, f.Other, f.Callsign);
         if (choice is null) return null;
         var (pick, tr) = choice.Value;
-        if (!f.Test && SidFlownOff(rwy, pick, f.Other) is { } real && real.p.Name != pick.Name)
+        if (!f.Test && SidFlownOff(rwy, pick, tr, f.Other) is { } real && real.p.Name != pick.Name)
         {
             Log($"{f.Callsign}: {real.p.Name} instead of {pick.Name} — no real departure off {rwy.Ident} flies {pick.Name}; {SidTracks(rwy.Ident, real.p.Name).Count} fly {real.p.Name}");
             (pick, tr) = real; f.SidPick = real;
@@ -13209,6 +13211,8 @@ public sealed partial class TrafficWorld
         f.DbgWant = needFt; f.DbgFloor = needFt; f.DbgPlan = double.NaN;
         // The SID's "at or below" restrictions ahead: level off at them until the fix is passed.
         var cap = f.AltLimits.Where(c => c.Max > 0 && c.S > f.S - 0.2 * Geo2.MPerNm).Select(c => c.Max).DefaultIfEmpty(double.MaxValue).Min();
+        // Kept under the pilot climbing out beside it (UserPicture.cs).
+        if (Time < f.UserCapUntil) cap = Math.Min(cap, Math.Max(f.UserCapFt, f.AltFt));
         // Departure control: stop the climb below an arrival it would otherwise climb into (radar vectors or not).
         if (Time - f.ProbeAt >= 2) { f.ProbeAt = Time; f.ClimbStop = ProbeArrivals(f, f.P.ClimbFpm * 0.8); }
         // A stop below where it already is holds the altitude it had when the stop came — not "where it is now" every

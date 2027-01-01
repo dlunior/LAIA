@@ -78,9 +78,11 @@ public sealed partial class TrafficWorld
 
     /// <summary>A SID that real departures off this runway fly toward the destination, when none of them fly the one it has (KDEN: EPKEE7 off 25, given
     /// to two of 29 on 1 Jan; real ones off 25 never fly it). Null when the one it has is flown there, is radar vectors, or too little is known.</summary>
-    private (Procedure p, Transition? t)? SidFlownOff(RunwayEnd rwy, Procedure pick, string? other)
+    private (Procedure p, Transition? t)? SidFlownOff(RunwayEnd rwy, Procedure pick, Transition? tr, string? other)
     {
-        if (!UseAirCore || BearingTo(other) is not { } want || !NamesFixes(pick, rwy) || SidTracks(rwy.Ident, pick.Name).Count >= 3) return null;
+        // Where it's going; not known: where the SID it has goes.
+        var dir = BearingTo(other) ?? (ExitFix(pick, tr) is { } ex ? Apt.Map.ToXY(ex.Lat, ex.Lon).Bearing : (double?)null);
+        if (!UseAirCore || dir is not { } want || !NamesFixes(pick, rwy) || SidTracks(rwy.Ident, pick.Name).Count >= 3) return null;
         var all = Apt.Data.Departures.Where(d => Serves(d, rwy)).Select(d => (d, n: SidTracks(rwy.Ident, d.Name).Count)).ToList();
         if (all.Sum(x => x.n) < 30) return null;
         var best = all.Where(x => x.n >= 5).Select(x => (x.d, x.n, t: TransitionToward(x.d, want))).Select(x => (x.d, x.n, x.t, sc: Score(want, ExitFix(x.d, x.t))))

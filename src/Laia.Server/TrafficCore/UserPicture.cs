@@ -399,6 +399,23 @@ public sealed partial class TrafficWorld
         if (UserPos is not { } u || UserOnGround || UserArr is not null || UserAltFt - Apt.ElevationFt < 300 || UserAltFt > 18000) return;
         var nm = Geo2.MPerNm;
         var uv = V2.FromBearing(UserTrack) * (Math.Max(UserGs, 120) * Kt);
+        // LAIA's departures too (1 Jan; KLAX KAI97 and DAL858, 31 Dec replays: off the parallel a minute before him, 1.8 nm and level with him at 4,400 ft):
+        // one he'd be beside within a minute and a half stays 1,000 ft under him — it's the one told to level off, he climbs on.
+        foreach (var o in Flights)
+        {
+            if (o.Done || o.OnGround || o.Kind != "departure" || o.Path is null || o.Test || o.AltFt > UserAltFt + 700) continue;
+            if ((o.Pos - u).Length > 8 * nm || o.AltFt < Apt.ElevationFt + 1500) continue;
+            var close = double.MaxValue;
+            for (var t = 0.0; t <= 90; t += 10)
+            {
+                var op = o.Path.At(Math.Min(o.Path.Length, o.S + Math.Max(o.Gs, 150) * Kt * t)).p;
+                if (Math.Abs(o.AltFt + o.Vs * t / 60 - (UserAltFt + Math.Clamp(UserVs, 0, 5000) * t / 60)) < 1100) close = Math.Min(close, (op - (u + uv * t)).Length / nm);
+            }
+            if (close >= 3.3) continue;
+            var capFt = Math.Max(Apt.ElevationFt + 3000, Math.Floor((UserAltFt - 1000) / 100) * 100);
+            if (Time > o.UserCapUntil) Log($"{o.Callsign}: level at {Math.Max(capFt, o.AltFt):N0} ft for {UserCallsign} (you) climbing out {(o.Pos - u).Length / nm:0.0} nm from it — would be {close:0.0} nm apart near your height");
+            o.UserCapFt = capFt; o.UserCapUntil = Time + 20;
+        }
         foreach (var o in Flights)
         {
             if (o.Done || o.OnGround || o.Kind != "arrival" || o.Path is null || o.Test) continue;
