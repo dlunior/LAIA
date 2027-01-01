@@ -183,6 +183,10 @@ public sealed partial class TrafficWorld
             if (_airCoreNoted.Add("nomed" + f.Callsign)) Log($"{f.Callsign}: no real way to {rwy.Ident} from {(p0 - rwy.Threshold).Length / nm:0} nm out ({AirCore.LastWhy})");
             return false;
         }
+        // On its own STAR far out (ProcedureCone.cs): another real flight's way that is, when this one isn't.
+        if (OffItsStar(f, lead.Prepend(start).Concat(way.Pts).ToList()) > 4
+            && AirCore.FromLibrary(band, rwy, p0, dir0, TailwindKt(Math.Max(f.AltFt, 3000), dir0), 24).Where(o => OffItsStar(f, lead.Prepend(start).Concat(o.Pts).ToList()) <= 4)
+                .OrderBy(o => Math.Abs(o.LengthNm - way.LengthNm)).FirstOrDefault() is { } onStar) way = onStar;
         // The gate, from where it has joined the band: never a way that leaves it.
         // (From the spot where it joins — the way's own join, not the first point that happens to look inside toward the field.)
         if (way.How != AirCore.FlownHow && AirCore.Gate(band, way.Pts.Skip(Math.Max(0, way.Join)).ToList()) is { } outAt)
@@ -627,6 +631,7 @@ public sealed partial class TrafficWorld
         // pilot, was given a way 28 nm shorter 22 s later and rolled onto the final 1 nm in front of him).
         if (current is not null && (f.Rejoin || Time - f.LastOrbit < 300)) opts = opts.Where(o => o.LengthNm > current.LengthNm - 1).ToList();
         if (current is not null) opts = new[] { current }.Concat(opts).ToList();
+        if (current is not null) { var offNow = OffItsStar(f, current.Pts); opts = opts.Where(o => ReferenceEquals(o, current) || OffItsStar(f, o.Pts) <= Math.Max(4, offNow + 0.5)).ToList(); }
         if (current is not null && TurnedIn(f, (f.ThrS - f.S) / nm)) opts = new List<AirCore.Way> { current };   // turned in: speed only
         if (opts.Count == 0) return;   // it keeps the way it has
         // Behind another for the runway, in the last 45 flying miles: each way and speed judged by its J-ring too.

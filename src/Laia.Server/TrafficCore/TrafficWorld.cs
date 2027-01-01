@@ -6011,7 +6011,7 @@ public sealed partial class TrafficWorld
                 var ins = scone.Score(pts.Select(q => q.P).ToList(), 25).inside;
                 // Real departures on other SIDs to the same place don't count against it: inside where real departures off this runway fly is enough
                 // (KDEN SWA131, 1 Jan: EPKEE7 off 17L, flown by 90 real ones, "as built" left out for the vectors of the rest).
-                if (ins < 0.70 && !(f.SidKind is "pilot-nav" or "hybrid" && SidInBand(rwy, pts) >= 0.85))
+                if (ins < 0.70 && !(f.SidKind is "pilot-nav" or "hybrid" && (SidCone(rwy, sid.Name, pts) is var own && own.n >= 10 ? own.inside >= 0.85 : SidInBand(rwy, pts) >= 0.85)))
                 {
                     holeNote = $"{sid.Name} as built was {ins:0%} inside real departures — flying the real-data path instead";
                     pts.RemoveRange(2, pts.Count - 2);
@@ -6163,19 +6163,23 @@ public sealed partial class TrafficWorld
         // Its published SID first (user, 1 Jan: "departures out of DEN arent flying their assigned SIDS" — every one was given the median way of
         // all departures toward its destination, whatever its SID: EPKEE7 off 08 missed its fixes by 4–20 nm): flown as published where that's
         // where real departures off this runway fly, which it checks; the median way only for vectors, or a SID real traffic here doesn't fly.
-        if (UseAirCore && !f.Test && sid is not null && f.DepRoute == sid.Name && f.SidKind is "pilot-nav" or "hybrid" && pts.Count > 2 && SidInBand(rwy, pts) is var inb && !double.IsNaN(inb))
+        if (UseAirCore && !f.Test && sid is not null && f.DepRoute == sid.Name && f.SidKind is "pilot-nav" or "hybrid" && pts.Count > 2 && Bands?.For(rwy.Ident, false) is not null)
         {
-            if (inb >= 0.85)
+            // Held to the real flights on this SID off this runway (ProcedureCone.cs); under 10 of them, as published.
+            var (sn, sin) = SidCone(rwy, sid.Name, pts);
+            if (sn >= 10 && sin < 0.85 && SidTypical(rwy, sid.Name) is { } typ)
+            {
+                var end = typ[^1];
+                var rest = pts.Where(q => q.P.Length > end.Length + 2 * Geo2.MPerNm).ToList();
+                pts = pts.Take(2).Concat(Simplify(typ, 0.3 * Geo2.MPerNm).Where(q => rwy.Along(q) > rwy.LengthM + Geo2.MPerNm).Select(q => new AirPoint(q, ""))).Concat(rest).ToList();
+                Log($"{f.Callsign}: {sid.Name} off {rwy.Ident} as published is {sin:0%} where the {sn} real departures on it fly — flown as the most usual of them");
+                f.DepConeNote = $"as the most usual of {sn} real departures on it";
+            }
             {
                 var fine = new List<V2> { pts[0].P };
                 for (var i = 1; i < pts.Count; i++) { var d = pts[i].P - pts[i - 1].P; var n = Math.Max(1, (int)Math.Ceiling(d.Length / Geo2.MPerNm)); for (var k = 1; k <= n; k++) fine.Add(pts[i - 1].P + d * ((double)k / n)); }
                 f.AirCoreWay = new AirCore.Way(fine, fine.Select(_ => double.NaN).ToList(), fine.Select(_ => double.NaN).ToList(), 0, 0, "its published SID");
                 f.AirCore = true;
-            }
-            else
-            {
-                Log($"{f.Callsign}: {sid.Name} off {rwy.Ident} is only {inb:0%} where real departures fly — the real way out instead");
-                f.DepRoute = sid.Name + " (as real departures fly it)"; f.SidKind = "vectors"; f.DepConeNote = "";
             }
         }
         if (!f.AirCore && AirCoreDeparture(f, rwy) is { } acPts) { pts = acPts; f.AirCore = true; f.DepRoute = (f.DepRoute.Length > 0 ? f.DepRoute + " " : "") + $"({(f.AirCoreWay?.How is { } wh && wh == AirCore.FlownOutHow ? wh : "the real median way out")})"; }
@@ -6841,6 +6845,11 @@ public sealed partial class TrafficWorld
         var choice = f.SidPick is { } sp && Serves(sp.p, rwy) ? sp : ChooseSid(new[] { rwy }, f.Other, f.Callsign);
         if (choice is null) return null;
         var (pick, tr) = choice.Value;
+        if (!f.Test && SidFlownOff(rwy, pick, f.Other) is { } real && real.p.Name != pick.Name)
+        {
+            Log($"{f.Callsign}: {real.p.Name} instead of {pick.Name} — no real departure off {rwy.Ident} flies {pick.Name}; {SidTracks(rwy.Ident, real.p.Name).Count} fly {real.p.Name}");
+            (pick, tr) = real; f.SidPick = real;
+        }
         var rt = pick.RunwayTransitions.FirstOrDefault(t => t.Name == rwy.Ident);
         if (rt is not null) legs.AddRange(rt.Legs);
         legs.AddRange(pick.Legs);
