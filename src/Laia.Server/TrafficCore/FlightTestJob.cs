@@ -66,6 +66,7 @@ public sealed class FlightTestJob
             var c = File.Exists(path) ? FlightCase.FromJson(File.ReadAllText(path)) : null;
             if (c is null) { lines.Add($"{Path.GetFileNameWithoutExtension(path)}: couldn't be read"); continue; }
             if (Excluded.TryGetValue(c.Name, out var whyOut)) { lines.Add($"{c.Name}: left out — {whyOut}"); skipped++; continue; }
+            if (c.UserFlewALoop) { lines.Add($"{c.Name}: left out — you flew a full circle yourself ({c.UserTurning():0}° of turning)"); skipped++; continue; }
             progress?.Invoke(c.Name);
             if (!Airports.TryGetValue(c.Airport, out var af) || !File.Exists(af)) { lines.Add($"{c.Name}: no airport file for {c.Airport} here — not run"); continue; }
             AirportProfile? prof = null;

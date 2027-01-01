@@ -1064,3 +1064,4 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - ATPA from 45 nm: the same share off the real speeds; what one is slowed counts for the one behind it, also when the one ahead has more miles to fly. The order stands while one is kept on its downwind.
 - Beside the pilot: one that will come under the minimum is replanned (speed and longer real ways) as soon as it's seen, minutes ahead; one for another runway that he's catching is slowed and he goes by.
 - Far-out slots are made by 45 nm, where approach takes over.
+- A flight where the pilot flew a full circle himself is left out of the flight tests (user, 31 Dec).

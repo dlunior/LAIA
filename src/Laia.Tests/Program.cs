@@ -178,6 +178,8 @@ Console.WriteLine("== Flight tests: a recorded flight read back and flown again 
         Check(!c.Outbound && c.Airport == "TEST" && c.UserCallsign == "DAL1196" && c.UserType == "A359", $"it's DAL1196 (A359) into TEST ({c.Name})");
         Check(c.Traffic.Count == 1 && c.Traffic[0].Callsign == "TST100" && c.Traffic[0].AtStart, "LAIA's arrival in it, there from the start");
         Check(c.ArrRunways.SequenceEqual(new[] { "27" }), "runway 27 in use");
+        var ring = new FlightCase { User = Enumerable.Range(0, 60).Select(i => new CasePoint(i * 10, 40 + 0.1 * Math.Sin(i * Math.PI / 20), -100 + 0.1 * Math.Cos(i * Math.PI / 20), 3000 - i, 200, 0, false)).ToList() };
+        Check(!c.UserFlewALoop && ring.UserFlewALoop, $"a flight where the pilot flew a full circle is left out ({c.UserTurning():0}° against {ring.UserTurning():0}°)");
         Check(c.Minutes > 10, $"the whole flight in, to stopping ({c.Minutes:0.0} min)");
         var back = FlightCase.FromJson(c.ToJson());
         Check(back is not null && back.User.Count == c.User.Count && back.Traffic.Count == 1, "kept as a file and read back the same");

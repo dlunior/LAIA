@@ -33,6 +33,18 @@ public sealed class FlightCase
     public List<CasePoint> User { get; set; } = new();
     public List<CaseAircraft> Traffic { get; set; } = new();
 
+    /// <summary>How far he turned one way in the air, within 60 nm of where the flight was lowest (degrees).</summary>
+    public double UserTurning()
+    {
+        var air = User.Where(p => !p.OnGround).ToList();
+        if (air.Count < 5) return 0;
+        var home = air.MinBy(p => p.AltFt)!; var cos = Math.Cos(home.Lat * Math.PI / 180);
+        return LoopGuard.Turning(air.Select(p => new V2((p.Lon - home.Lon) * 60 * cos * Geo2.MPerNm, (p.Lat - home.Lat) * 60 * Geo2.MPerNm)).Where(q => q.Length < 60 * Geo2.MPerNm));
+    }
+
+    /// <summary>He flew a full circle himself: not a flight to test or learn from (user, 31 Dec: "I wouldn't use any flight of mine where I had to do a loop").</summary>
+    [JsonIgnore] public bool UserFlewALoop => UserTurning() >= LoopGuard.Circle;
+
     [JsonIgnore] public double Minutes => (EndT - StartT) / 60;
 
     public static readonly JsonSerializerOptions Json = new() { WriteIndented = false, NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals };
