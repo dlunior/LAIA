@@ -176,6 +176,7 @@ public sealed partial class TrafficWorld
         foreach (var o in OtherTaxiers(f))
         {
             if (o.F is { } of && ((f.Ignore == of || f.IgnoreAll?.Contains(of) == true) && Time < f.IgnoreUntil || of.LaneFor == f)) continue;
+            if (o.F is null && AheadOnUserRoute(f)) continue;            // going his way, in front of him: he follows it
             if ((o.Pos - f.Pos).Length > 2000 || HeadOn(r, i0, into, 1200, o) is not { } h) continue;
             if (h.meS < 15) continue;                                   // already in it
             double tm = h.meS / 7, tmEnd = tm + h.shared / 7, v = Math.Max(o.Gs, 10) * Kt, to = h.itS / v, toEnd = to + h.shared / v;
