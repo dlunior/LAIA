@@ -646,7 +646,7 @@ public sealed partial class TrafficWorld
     /// <summary>The user's landing runway is given this far out, before they start down (user, 1 Jan: it was set at take-off, 1,225 nm out). Further out it's only
     /// what to expect: it follows the ATIS, their STAR and the traffic, and none of that is their one change.</summary>
     private const double UserRwyGivenNm = 150;
-    private bool _userRwyGiven;
+    private bool _userRwyGiven; private RunwayEnd? _userOther; private double _userOtherAt;
     internal bool UserRunwayGiven => _userRwyGiven;
 
     /// <summary>
@@ -748,6 +748,20 @@ public sealed partial class TrafficWorld
             _userRwyChanges++;
             _userSlot = double.NaN;
             Log($"{f.Callsign} (you): runway changed from {old.Ident} to {f.Rwy.Ident} (the only change; none below 10,000 ft)");
+        }
+        // Plainly on another runway's final (20 s on its line): that's where he's landing, and the traffic there and behind him goes by it (1 Jan replay, KLAX:
+        // given 24R, flew the 25s, and the 25L traffic was spaced as if he weren't there).
+        {
+            var on = Apt.Ends.Where(r => r.Along(u) is var al && al < -0.5 * Geo2.MPerNm && al > -12 * Geo2.MPerNm && Math.Abs(r.Offset(u)) < 0.12 * Geo2.MPerNm && Math.Abs(Geo2.Diff(UserTrack, r.Heading)) < 8)
+                .OrderBy(r => Math.Abs(r.Offset(u))).FirstOrDefault();
+            if (on is null || on.Runway == f.Rwy!.Runway) _userOther = null;
+            else if (_userOther != on) { _userOther = on; _userOtherAt = Time; }
+            else if (Time - _userOtherAt >= 20)
+            {
+                Log($"{f.Callsign} (you): on the final to {on.Ident}, not {f.Rwy.Ident} — landing {on.Ident} from here");
+                f.Rwy = on; _userOther = null; _userSlot = double.NaN; _userNmSm = double.NaN;
+                foreach (var o in Flights) { o.BehindUser = false; o.UserSideKnown = false; o.UserSwapSince = double.NaN; }
+            }
         }
         f.OnGround = false; f.Gear = false;
         f.Pos = u; f.AltFt = UserAltFt; f.Gs = UserGs; f.Ias = Math.Min(UserGs, 250); f.Heading = UserTrack;
