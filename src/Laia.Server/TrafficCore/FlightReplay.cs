@@ -291,6 +291,11 @@ public sealed class FlightChecks
         }
         _noticeLog.RemoveAll(e => now - e.t > 600);
 
+        // As the pilot comes over the runway's start to land: nobody on it in front of them (1 Jan, KRSW SWA1283).
+        if (!_w.UserOnGround && !_c.Outbound && _w.UserAltFt - _w.Apt.ElevationFt < 200 && _w.UserVs < 300 && _w.Apt.Ends.FirstOrDefault(e => Math.Abs(e.Offset(u)) < 60 && e.Along(u) is > -600 and < 600 && Math.Abs(Geo2.Diff(e.Heading, _w.UserTrack)) < 20) is { } over)
+            foreach (var f in _w.Flights.Where(f => !f.Done && f.OnGround && f.OnRunway == over.Runway && over.Along(f.Pos) > over.Along(u)))
+                Fail(now, "runway occupied", f.Callsign, $"{f.Callsign} ({f.Type}) on runway {over.Ident} ({f.Phase}) as you came in to land on it");
+
         var fwd = V2.FromBearing(_w.UserTrack);
         if (!_w.UserOnGround && _w.UserAltFt - _w.Apt.ElevationFt > 300)
         {

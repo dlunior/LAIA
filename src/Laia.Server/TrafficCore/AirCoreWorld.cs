@@ -875,7 +875,7 @@ public sealed partial class TrafficWorld
         // Those already on the way in when it came on (30 Dec, KDEN: 16 of 64 on it five minutes after its bands arrived): two a pass,
         // each tried again after 5 minutes when no real way fitted.
         foreach (var f in Flights.Where(x => !x.AirCore && !x.Test && x.Kind == "arrival" && !x.Done && !x.OnGround && x.Path is not null && x.Rwy is not null && x.Phase != "go-around" && !x.WentAround
-                     && !x.RealGoAround && (x.ThrS - x.S) / Geo2.MPerNm > 30 && (!_acTried.TryGetValue(x, out var at) || Time - at > 300)).OrderBy(x => x.ThrS - x.S).Take(2).ToList())
+                     && !x.RealGoAround && (x.ThrS - x.S) / Geo2.MPerNm > 12 && (!_acTried.TryGetValue(x, out var at) || Time - at > ((x.ThrS - x.S) / Geo2.MPerNm > 30 ? 300 : 20))).OrderBy(x => x.ThrS - x.S).Take(2).ToList())
         {
             _acTried[f] = Time;
             var sw = System.Diagnostics.Stopwatch.StartNew();

@@ -186,6 +186,12 @@ Console.WriteLine("== Flight tests: a recorded flight read back and flown again 
         c.FillFromLog(new[] { "2026-12-28 12:49:03 INFO SimBriefService: SimBrief plan: DAL1196 KATL-TEST SID NASSA2 cruise 40000 route NASSA2 YAALL J14 GABBL HLYWD1",
             "2026-12-28 17:00:31 INFO TrafficEngine: TEST prepared in 4 s (your destination): METAR wind: 250° at 6 kt (x)" });
         Check(c.UserStar == "HLYWD1", $"the pilot's STAR from the log ({c.UserStar})");
+        // The destination's recording starting before he has taken off somewhere else (1 Jan): still a flight in.
+        var early = new List<string>();
+        for (var t = -4000.0; t < -3000; t += 50) early.Add($"{{\"t\":{t0 + t:0},\"w\":\"TEST\",\"f\":[{Row("DAL1196 (you)", "A359", "user", new V2(600 * nmM, 0), 10, 0, 270, "ground", "")}]}}");
+        for (var t = -3000.0; t < 0; t += 50) early.Add($"{{\"t\":{t0 + t:0},\"w\":\"TEST\",\"f\":[{Row("DAL1196 (you)", "A359", "user", new V2((40 - t * 0.18) * nmM, 0), 30000, 450, 270, "air", "")}]}}");
+        var ec = FlightCase.FromRecording(early.Concat(lines), _ => apt0);
+        Check(ec.Count == 1 && !ec[0].Outbound && ec[0].Traffic.Count == 1 && ec[0].User[0].T > t0 - 1700, $"a destination recorded from before his take-off is a flight in, from 300 nm out ({string.Join(", ", ec.Select(x => x.Name + " " + x.Traffic.Count))})");
         var r = FlightReplay.Run(new AirportModel(TestAirport.Build(false)), null, c, "test");
         Console.WriteLine("    " + r.Line());
         foreach (var f in r.Failures.Take(6)) Console.WriteLine($"      {f.Check}: {f.Text}");
@@ -3686,6 +3692,26 @@ Console.WriteLine("== En-route separation of the whole-sky flights (RVSM: 1,000 
     foreach (var e in ev2.Take(2)) Console.WriteLine("  " + e);
     Console.WriteLine($"  the user 1,000 ft below its level (read 20 ft high): {n2} limits given, closest {w2:N0} ft within 5 nm");
     Check(n2 == 0, "1,000 ft from the user's level is left alone (RVSM), even with the user's altitude read a little off");
+    // The pilot climbing up underneath it to a level above its own (1 Jan, DAL2043: held "above" him at 36,000 while he climbed to 38,000):
+    // it's over his cruise level before he gets there, or well to the side as he comes through its level.
+    {
+        var sep = new EnRouteSeparation(); var one = new List<Laia.Server.TrafficCore.NetLeg> { Leg("N9", "900", 600, 700) };
+        var c9 = NetworkModel.At(one[0], 650)!; var worst9 = double.MaxValue; var said9 = new List<string>();
+        for (var c = 645.0; c < 662; c += 2.0 / 60)
+        {
+            var at = NetworkModel.At(one[0], c)!;
+            // Going along with it, 2 nm to the side, from 7,000 ft below its level at 1,800 ft/min to 2,000 ft above it.
+            var uAlt = Math.Min(c9.AltFt + 2000, c9.AltFt - 7000 + (c - 645) * 1800);
+            var me = new EnRouteSeparation.Obstacle("DAL1196 (you)", at.Lat + 2 / 60.0, at.Lon, at.Heading, at.GsKt, uAlt, uAlt < c9.AltFt + 2000 ? 1800 : 0, 6, c9.AltFt + 2000);
+            foreach (var e in sep.Update(c, 40, -95, one, new List<EnRouteSeparation.Obstacle> { me })) said9.Add($"{c:0.0} {e.Leg.Callsign} {e.Text} for {e.Who}");
+            var now = NetworkModel.At(one[0], c)!;
+            if (Geo2.DistanceNm(now.Lat, now.Lon, me.Lat, me.Lon) < 5) worst9 = Math.Min(worst9, Math.Abs(sep.Alt(one[0], c, now.AltFt) - uAlt));
+        }
+        foreach (var e in said9.Take(6)) Console.WriteLine("  " + e);
+        Console.WriteLine($"  the pilot climbing through its level: closest {worst9:N0} ft within 5 nm");
+        Check(worst9 >= 900, "a flight in the way of the pilot's climb is out of it before he comes up through its level");
+        Check(said9.Count <= 3, $"and is told once, not back and forth ({said9.Count})");
+    }
     // A little faster on the same route and level: kept in trail by speed — the one ahead a little faster first — no level
     // change (user, 25 Nov: speed up the one ahead, "that's usually the first thing they'll do").
     // A long route (1,400 nm) so the catching up happens in the cruise: an A320 and, 3 minutes behind it after take-off,

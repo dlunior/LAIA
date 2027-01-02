@@ -32,6 +32,8 @@ public sealed partial class TrafficWorld
     /// <summary>The user's filed STAR (SimBrief) and the fix their route joins it at.</summary>
     public string? UserStar { get; set; }
     public string? UserStarFrom { get; set; }
+    /// <summary>The user's filed SID (SimBrief).</summary>
+    public string? UserSid { get; set; }
 
     /// <summary>The user as a member of the arrival sequence (never drawn, never moved by LAIA), or null.</summary>
     public Flight? UserArr { get; private set; }
@@ -63,7 +65,8 @@ public sealed partial class TrafficWorld
         var nm = u.Length / Geo2.MPerNm;
         // On the runway or just off it, not coming down (29 Dec flight test, KATL: the pilot rolling on 27R, read as off the
         // ground at 1,018 ft, was made an arrival to 26R — "number 0", every arrival re-ordered behind him).
-        if (nm < 3 && UserAltFt - Apt.ElevationFt < 300 && UserVs > -300) return false;
+        // (In the flare he's still landing: he dropped out of the order 30 ft up, 1 Jan.)
+        if (nm < 3 && UserAltFt - Apt.ElevationFt < 300 && UserVs > -300 && !(Time - _userShortAt < 60 && UserVs < 500)) return false;
         // With a flight plan to here: in the sequence from 200 nm, as far out as LAIA takes its own arrivals over, so
         // the arrival manager slows the traffic behind in good time (user, 16 Nov, KGPI: "LAIA should be able to read
         // my groundspeed and slow the other plane in time without having it to do a loop or hold" — the user joined
@@ -639,7 +642,12 @@ public sealed partial class TrafficWorld
     public string? ExpectedRunway { get; private set; }
     public string? ExpectedApproach { get; private set; }
     private RunwayEnd? _expected;
-    private string _expectedFor = "";
+    private string _expectedFor = ""; private double _expectedAt = -1e9;
+    /// <summary>The user's landing runway is given this far out, before they start down (user, 1 Jan: it was set at take-off, 1,225 nm out). Further out it's only
+    /// what to expect: it follows the ATIS, their STAR and the traffic, and none of that is their one change.</summary>
+    private const double UserRwyGivenNm = 150;
+    private bool _userRwyGiven;
+    internal bool UserRunwayGiven => _userRwyGiven;
 
     /// <summary>
     /// The user's landing runway, chosen as an AI arrival's is (user, 5 Dec, KMSP: "why was i assigned 12R instead of 12L
@@ -658,7 +666,19 @@ public sealed partial class TrafficWorld
         if (serving.Count == 1) return serving[0];
         double? brg = star is not null && EntryFix(star, null) is { } ef ? Apt.Map.ToXY(ef.Lat, ef.Lon).Bearing : u.Bearing;
         if (RealWeights(serving, star?.Name, brg, UserCallsign.Length >= 4 ? UserCallsign : null) is { } w && w.Values.Sum() > 0)
-            return serving.OrderByDescending(r => w.GetValueOrDefault(r)).ThenBy(r => UserTrackNm(r, u)).First();
+        {
+            var main = serving.OrderByDescending(r => w.GetValueOrDefault(r)).ThenBy(r => UserTrackNm(r, u)).First();
+            // The line for each counts too (user, 1 Jan): those landing in the 10 minutes before him. Another runway real flights on his way use
+            // (one in ten or more) when its line is 3 or more shorter; kept until the lines are level again.
+            if (UserArr is { EtaSec: > 0 } me)
+            {
+                int Line(RunwayEnd r) => Flights.Count(o => o.Kind == "arrival" && !o.Done && !o.OnGround && o.Rwy?.Runway == r.Runway && o.EtaSec > 0 && o.EtaSec < me.EtaSec && o.EtaSec > me.EtaSec - 600);
+                var tot = w.Values.Sum();
+                var alt = serving.Where(r => r != main && w.GetValueOrDefault(r) >= 0.1 * tot).OrderBy(Line).ThenByDescending(r => w.GetValueOrDefault(r)).FirstOrDefault();
+                if (alt is not null && Line(main) - Line(alt) >= (_expected == alt ? 1 : 3)) return alt;
+            }
+            return main;
+        }
         return serving.OrderBy(r => UserTrackNm(r, u)).First();
     }
 
@@ -670,8 +690,9 @@ public sealed partial class TrafficWorld
         // Chosen again whenever the runways in use change, until the user is given one (5 Dec, KMSP: picked 2 s before
         // the ATIS came in, when 12R alone was in use by the wind, and kept once the ATIS said 12R and 12L).
         var inUse = string.Join(",", arrs.Select(r => r.Ident));
-        if (UserArr?.Rwy is { } given) _expected = given;
-        else if (_expected is null || !arrs.Contains(_expected) || inUse != _expectedFor) _expected = arrs.Count == 0 ? null : UserRunwayChoice(arrs, u);
+        if (_userRwyGiven && UserArr?.Rwy is { } given) _expected = given;
+        // Until then looked at again every 5 minutes.
+        else if (_expected is null || !arrs.Contains(_expected) || inUse != _expectedFor || Time - _expectedAt > 300) { _expectedAt = Time; _expected = arrs.Count == 0 ? null : UserRunwayChoice(arrs, u); }
         _expectedFor = inUse;
         ExpectedRunway = _expected?.Ident;
         ExpectedApproach = _expected is null ? null : ApproachFor(_expected) is { } a ? ApproachLabel(a) : "vectors to final";
@@ -697,7 +718,7 @@ public sealed partial class TrafficWorld
         {
             if (UserArr is not null) foreach (var o in Flights) { o.BehindUser = false; o.UserSideKnown = false; o.UserSwapSince = double.NaN; }
             _userInSeq = false;
-            UserArr = null; Sequence = null; _userSlot = double.NaN; _userEtaAbs = double.NaN; _userNmSm = double.NaN; _etaSamples.Clear(); _seqSig = ""; _userRwyChanges = 0; _userHoldLogged = false; return;
+            UserArr = null; Sequence = null; _userSlot = double.NaN; _userEtaAbs = double.NaN; _userNmSm = double.NaN; _etaSamples.Clear(); _seqSig = ""; _userRwyChanges = 0; _userRwyGiven = false; _userHoldLogged = false; return;
         }
         var arrs = ArrRwys.Count > 0 ? ArrRwys : ArrRwy is null ? new List<RunwayEnd>() : new() { ArrRwy };
         if (arrs.Count == 0) return;
@@ -709,7 +730,17 @@ public sealed partial class TrafficWorld
         // The runway: given once, on the user's side of the field. Changed at most once, and never below 10,000 ft
         // (user, 13 Nov: changed "at the last moment … no more than one runway change and never below 10000ft"):
         // otherwise the user keeps it even if the airport has stopped landing there, and LAIA's traffic works around them.
-        if (f.Rwy is null) f.Rwy = _expected is { } ex && arrs.Contains(ex) ? ex : UserRunwayChoice(arrs, u);
+        if (!_userRwyGiven || f.Rwy is null)
+        {
+            var exp = _expected is { } ex && arrs.Contains(ex) ? ex : UserRunwayChoice(arrs, u);
+            if (f.Rwy is { } had && had != exp)
+            {
+                Log($"{f.Callsign} (you): expect {exp.Ident} now, not {had.Ident} ({u.Length / Geo2.MPerNm:0} nm out; not given yet)");
+                _userSlot = double.NaN; _userNmSm = double.NaN;
+            }
+            f.Rwy = exp;
+            if (u.Length < UserRwyGivenNm * Geo2.MPerNm) { _userRwyGiven = true; Log($"{f.Callsign} (you): runway {exp.Ident} given, {u.Length / Geo2.MPerNm:0} nm out"); }
+        }
         else if (!arrs.Contains(f.Rwy) && UserAltFt >= 10000 && _userRwyChanges < 1)
         {
             var old = f.Rwy;
@@ -768,6 +799,11 @@ public sealed partial class TrafficWorld
         else if (Time - _userEtaJumpAt >= 10) { _userEtaAbs = etaAbs; _userEtaJumpAt = double.NaN; }
         _userEtaSeen = Time;
         f.EtaSec = _userEtaAbs - Time;
+        // Behind another and still to turn in: no sooner than the room behind that one lets them (1 Jan, KRSW: turned in 14 nm out behind DAL1225 where the
+        // chart's 10.5 was counted on, 81 s later than said).
+        if (nm < 45 && UserNmHow != "on the final" && f.LeaderCs is { Length: > 0 } lcs && Flights.FirstOrDefault(o => o.Callsign == lcs && o.Kind == "arrival" && !o.Done && !o.OnGround && !o.BehindUser && !o.Rejoin && !o.WentAround && o.Rwy?.Runway == f.Rwy.Runway) is { EtaSec: > 0 } ldr)
+            f.EtaSec = Math.Max(f.EtaSec, ldr.EtaSec + ThresholdGapNeeded(ldr, f, forDepartures: false));
+        if (f.EtaSec < 60 && f.Rwy is { } sr && Math.Abs(sr.Offset(u)) < 0.3 * Geo2.MPerNm && sr.Along(u) < sr.LengthM && Math.Abs(Geo2.Diff(UserTrack, sr.Heading)) < 25) _userShortAt = Time;
         // The planned slot follows the user smoothly (closing any difference over 15 s with a time constant of about
         // 45 s), so the aircraft around them adjust with speed while there's time — instead of the slot holding still
         // until the user was 90 s off it and then jumping (the old way).
@@ -826,6 +862,27 @@ public sealed partial class TrafficWorld
         }
     }
     private double _userLogAt = -1e9;
+
+    /// <summary>In the last minute and a quarter: an aircraft on the runway he's landing on that won't be off it (or away) as he gets there; null when clear.</summary>
+    internal string? UserRunwayOccupied(V2 u)
+    {
+        if (UserOnGround || UserArr is not { Rwy: { } r } me || double.IsNaN(me.EtaSec) || me.EtaSec > 75 || !UserLandingNow(u) || r.Along(u) > 0) return null;
+        foreach (var o in Flights)
+        {
+            if (o.Done || !o.OnGround || !(o.OnRunway == r.Runway || (o.Rwy?.Runway == r.Runway && o.Phase is "lining up" or "lined up" or "takeoff roll"))) continue;
+            var (sec, what) = o.Phase switch
+            {
+                "lining up" => (LineUpSec(o) * 0.5 + TimeToClearForArrival(o), "lining up on it"),
+                "lined up" => (TimeToClearForArrival(o) + 3, "lined up on it"),
+                "takeoff roll" => (o.Gs > 70 ? 0 : TimeToClearForArrival(o), "starting its take-off"),
+                "landing roll" => (TimeToClear(o), "still on it after landing"),
+                _ => (o.Gs < 2 ? 30.0 : 12, "crossing it"),
+            };
+            if (sec + 5 < me.EtaSec) continue;
+            return $"Runway {r.Ident} occupied: {o.Callsign} ({o.Type}) is {what} — {(me.EtaSec < 35 ? "go around if it isn't clear" : "be ready to go around")}";
+        }
+        return null;
+    }
 
     /// <summary>After the sequencing: the user's number and who's either side, for the notice.</summary>
     private void DescribeUserSequence(List<Flight> ordered)
@@ -1244,6 +1301,20 @@ public sealed partial class TrafficWorld
         var changed = _userDepRwy is not null;
         RunwayEnd pick = inUse.OrderBy(e => (e.Threshold - u).Length).First();
         var why = "the nearest in use (too few real departures to tell)";
+        // His SID first (user, 1 Jan): the runways in use it's published for, the airport's own rule for it, then those real departures on it use.
+        var sidWhy = "";
+        if (inUse.Count > 1 && UserSid is { Length: > 2 } usn && (Apt.Data.Departures.FirstOrDefault(d => d.Name.Equals(usn, StringComparison.OrdinalIgnoreCase))
+                ?? Apt.Data.Departures.FirstOrDefault(d => AirportRules.Base(d.Name) == AirportRules.Base(usn))) is { } sidP)
+        {
+            var can = inUse.Where(e => Serves(sidP, e)).ToList();
+            if (can.Count > 0 && Rules?.ForSid(sidP.Name, LocalMinuteNow) is { } sru && can.Where(e => sru.Runways.Contains(e.Ident)).ToList() is { Count: > 0 } ruled) can = ruled;
+            if (can.Count > 1 && can.Where(e => SidTracks(e.Ident, sidP.Name).Count >= 3).ToList() is { Count: > 0 } flown) can = flown;
+            if (can.Count > 0 && can.Count < inUse.Count)
+            {
+                sidWhy = $"{sidP.Name} goes off {string.Join(", ", can.Select(e => e.Ident))}";
+                inUse = can; pick = inUse.OrderBy(e => (e.Threshold - u).Length).First(); why = sidWhy;
+            }
+        }
         if (inUse.Count > 1 && Learned is { Departures100.Count: > 0 } lp)
         {
             var dest = UserDestination ?? "";
@@ -1260,7 +1331,7 @@ public sealed partial class TrafficWorld
             {
                 var shares = to.GroupBy(dd => dd.Runway).Select(g => (r: g.Key, n: g.Count())).OrderByDescending(x => x.n).ToList();
                 pick = inUse.First(e => e.Ident == shares[0].r);
-                why = $"{how}: {string.Join(", ", shares.Select(x => $"{x.r} {100.0 * x.n / to.Count:0}%"))}";
+                why = $"{(sidWhy.Length > 0 ? sidWhy + "; " : "")}{how}: {string.Join(", ", shares.Select(x => $"{x.r} {100.0 * x.n / to.Count:0}%"))}";
             }
         }
         _userDepRwy = pick; _userDepSet = set;
@@ -1512,7 +1583,8 @@ public sealed partial class TrafficWorld
         if (!UserOnGround)
         {
             if (Sequence is { InSeq: false } sq0)
-                list.Add(new Notice("seq", $"Landing {sq0.Runway} — the landing sequence starts within 40 nm and 8,000 ft of the field" +
+                list.Add(!_userRwyGiven ? new Notice("seq", $"Expect {sq0.Runway} at {Apt.Icao} for now — your runway is given about {UserRwyGivenNm:0} nm out", false)
+                    : new Notice("seq", $"Landing {sq0.Runway} — the landing sequence starts within 40 nm and 8,000 ft of the field" +
                     (sq0.SpeedAdvice is null ? "" : $". {char.ToUpper(sq0.SpeedAdvice[0])}{sq0.SpeedAdvice[1..]}"), false));
             else if (Sequence is { } sq)
             {
@@ -1523,6 +1595,8 @@ public sealed partial class TrafficWorld
                     (sq.AheadWhere is null ? "" : $" — {sq.AheadCallsign} is at your {sq.AheadWhere}") +
                     (sq.SpeedAdvice is null ? "" : $". {char.ToUpper(sq.SpeedAdvice[0])}{sq.SpeedAdvice[1..]}"), sq.Replanned));
             }
+            // His runway won't be clear in time: said before he's there (1 Jan, KRSW: SWA1283 stood on 06 and the first word of it came after touchdown).
+            if (UserRunwayOccupied(u) is { } occ) list.Add(new Notice("rwyocc", occ, true));
             // Closing on traffic ahead on the way in, whatever its STAR or runway (the shared picture, 28 Dec).
             if (_spaceAdvice is { } spa) list.Add(new Notice("space-" + spa.cs, spa.text, true));
             // The restriction taken away is said (user, 29 Dec: "that stays in the notice untill its removed, and if its remove, a

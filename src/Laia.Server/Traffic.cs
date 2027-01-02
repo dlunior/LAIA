@@ -734,7 +734,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             {
                 // The whole sky at the very moment the positions are stamped (the airports' clock was set at the start of
                 // the update, which can be a second or two earlier after a slow one).
-                var clock = _world is null ? NetClock : NetClock + (_stampMs - _clockSetMs) / 60000.0;
+                var clock = _world is null ? WeekMinuteAt(_stampMs) : NetClock + (_stampMs - _clockSetMs) / 60000.0;
                 foreach (var l in _enroute)
                     if (drawn.Contains(l.Id) && EnRouteAircraft(l, clock) is { } a) list.Add(a);
             }
@@ -1606,7 +1606,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         var obs = new List<EnRouteSeparation.Obstacle>();
         foreach (var o in PilotObstacles(sim.Lat, sim.Lon, DrawRadiusNm + 60)) obs.Add(o);
         if (!sim.OnGround && !UserIgnored)
-            obs.Add(new((UserCallsignOf(sim) is { Length: > 0 } cs ? cs : "your aircraft") + " (you)", sim.Lat, sim.Lon, sim.HeadingTrue, sim.GroundSpeed, UserLevelFt(sim), sim.VerticalSpeed, 6));
+            obs.Add(new((UserCallsignOf(sim) is { Length: > 0 } cs ? cs : "your aircraft") + " (you)", sim.Lat, sim.Lon, sim.HeadingTrue, sim.GroundSpeed, UserLevelFt(sim), sim.VerticalSpeed, 6, PlanNow is { CruiseFt: > 5000 } pc0 ? pc0.CruiseFt : double.NaN));
         foreach (var w in Worlds())
             foreach (var f in w.Flights)
             {
@@ -1915,9 +1915,12 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         log.LogInformation("Your sim's clock is {d:0} min {dir} real time: the traffic follows real time (the server's clock), not the sim's", Math.Abs(d), d > 0 ? "ahead of" : "behind");
     }
 
-    private static double WeekMinuteNow()
+    /// <summary>The week's minute at the moment the positions are stamped with. Between airports the clock had been read after the update's work, up to 100 ms
+    /// later on the one a second with more of it, so every cruise aircraft hitched once a second (1 Jan).</summary>
+    private static double WeekMinuteAt(long unixMs) => WeekMinute(DateTimeOffset.FromUnixTimeMilliseconds(unixMs).UtcDateTime);
+    private static double WeekMinuteNow() => WeekMinute(DateTime.UtcNow);
+    private static double WeekMinute(DateTime n)
     {
-        var n = DateTime.UtcNow;
         return (((int)n.DayOfWeek + 6) % 7) * 1440 + n.TimeOfDay.TotalMinutes;
     }
 
@@ -2022,7 +2025,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
             // at their timetable positions).
             if (drawnIds is not null)
             {
-                var clock = _world is null ? NetClock : NetClock + (_stampMs - _clockSetMs) / 60000.0;
+                var clock = _world is null ? WeekMinuteAt(_stampMs) : NetClock + (_stampMs - _clockSetMs) / 60000.0;
                 foreach (var l in _enroute)
                 {
                     if (!drawnIds.Contains(l.Id) || EnRouteAircraft(l, clock) is not { } a) continue;
@@ -3134,6 +3137,7 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
                             w.OtherPilotGates = pg;
                             network.UserFlight = plan is { Callsign.Length: > 0, Origin.Length: > 0, Destination.Length: > 0 } up0 ? (up0.Callsign, up0.Origin, up0.Destination) : null;
                             w.UserStar = plan?.Star;
+                            w.UserSid = plan?.Sid;
                             w.UserStarFrom = plan?.Star is { Length: > 0 } pst && plan.Route.Split(' ', StringSplitOptions.RemoveEmptyEntries) is { Length: > 1 } toks
                                 && Array.FindLastIndex(toks, x => x.Equals(pst, StringComparison.OrdinalIgnoreCase)) is > 0 and var si ? toks[si - 1] : null;
                         }

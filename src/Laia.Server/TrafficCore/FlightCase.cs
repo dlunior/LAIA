@@ -109,7 +109,10 @@ public sealed class FlightCase
         // A flight in: starts airborne, ends parked (a minute on the ground at under 1 kt). A flight out: starts on the
         // ground, ends 10 minutes after take-off (or where the recording of that airport ends).
         int first, end;
-        var outbound = S(st[0].you, 8) == "ground";
+        // On the ground at this airport, not at the one he comes from: a destination is prepared before he takes off now (1 Jan: KIND, KIAD
+        // and KRSW kept as flights "out" of there, with no traffic in them).
+        double Away(int i) => apt is null ? 0 : apt.Map.ToXY(D(st[i].you, 3), D(st[i].you, 4)).Length / Geo2.MPerNm;
+        var outbound = S(st[0].you, 8) == "ground" && Away(0) < 10;
         if (outbound)
         {
             first = 0; end = st.Count - 1;
@@ -119,7 +122,9 @@ public sealed class FlightCase
         }
         else
         {
-            first = st.FindIndex(x => S(x.you, 8) == "air");
+            // From 300 nm out, as before the destination was prepared early.
+            first = -1;
+            for (var i = 0; i < st.Count && first < 0; i++) if (S(st[i].you, 8) == "air" && Away(i) < 300) first = i;
             if (first < 0) return null;
             end = st.Count - 1;
             double stillSince = double.NaN;

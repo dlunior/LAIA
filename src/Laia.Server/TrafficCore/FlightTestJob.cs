@@ -50,6 +50,7 @@ public sealed class FlightTestJob
     private List<string> RunAll(Func<bool>? keepGoing, Action<string>? progress)
     {
         var lines = new List<string>();
+        Cases = ReadAgain(Cases);
         var atc = AtcModel is { } ap && File.Exists(ap) ? TrafficCore.AtcModel.Load(ap) : null;
         var tech = Techniques is { } tp && File.Exists(tp) ? TechniqueModel.Load(tp) : null;
         var models = new Dictionary<string, AirportModel>(StringComparer.OrdinalIgnoreCase);
@@ -66,6 +67,7 @@ public sealed class FlightTestJob
             var c = File.Exists(path) ? FlightCase.FromJson(File.ReadAllText(path)) : null;
             if (c is null) { lines.Add($"{Path.GetFileNameWithoutExtension(path)}: couldn't be read"); continue; }
             if (Excluded.TryGetValue(c.Name, out var whyOut)) { lines.Add($"{c.Name}: left out — {whyOut}"); skipped++; continue; }
+            if (c.Traffic.Count == 0) { lines.Add($"{c.Name}: left out — none of LAIA's aircraft in it"); skipped++; continue; }
             if (c.UserFlewALoop) { lines.Add($"{c.Name}: left out — you flew a full circle yourself ({c.UserTurning():0}° of turning)"); skipped++; continue; }
             progress?.Invoke(c.Name);
             if (!Airports.TryGetValue(c.Airport, out var af) || !File.Exists(af)) { lines.Add($"{c.Name}: no airport file for {c.Airport} here — not run"); continue; }
@@ -133,6 +135,69 @@ public sealed class FlightTestJob
         }
         catch { }
         return lines;
+    }
+
+    /// <summary>Cases kept with none of LAIA's aircraft in them are read from the recordings again (1 Jan: three arrivals had been kept as empty
+    /// flights out of their destination). What's made goes in its own folder, never over a kept case.</summary>
+    private List<string> ReadAgain(List<string> cases)
+    {
+        var res = new List<string>(); var have = cases.Select(c => Path.GetFileNameWithoutExtension(c)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var empty = new List<FlightCase>();
+        foreach (var p in cases)
+        {
+            var c = File.Exists(p) ? FlightCase.FromJson(File.ReadAllText(p)) : null;
+            if (c is { Traffic.Count: 0 }) empty.Add(c); else res.Add(p);
+        }
+        if (empty.Count == 0) return res;
+        try
+        {
+            var root = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(cases[0])))!;
+            var rec = Path.Combine(root, "recordings"); var dir = Path.Combine(root, "cases-again");
+            if (!Directory.Exists(rec)) return res;
+            Directory.CreateDirectory(dir);
+            var models = new Dictionary<string, AirportModel>(StringComparer.OrdinalIgnoreCase);
+            AirportModel? Model(string icao)
+            {
+                if (models.TryGetValue(icao, out var m)) return m;
+                return Airports.TryGetValue(icao, out var af) && File.Exists(af) ? models[icao] = new AirportModel(JsonSerializer.Deserialize<AirportData>(File.ReadAllText(af), WebJson)!) : null;
+            }
+            foreach (var machine in Directory.GetDirectories(rec))
+            {
+                var tracks = Path.Combine(machine, "tracks");
+                if (!Directory.Exists(tracks)) continue;
+                foreach (var e in empty)
+                {
+                    // That flight's hours only.
+                    var a = DateTimeOffset.FromUnixTimeSeconds((long)e.StartT - 3600).UtcDateTime; var b = DateTimeOffset.FromUnixTimeSeconds((long)e.StartT + 8 * 3600).UtcDateTime;
+                    string K(DateTime d) => $"tracks-{d:yyyyMMdd-HH}";
+                    var files = Directory.GetFiles(tracks, "tracks-*").GroupBy(x => Path.GetFileName(x).Split('.')[0]).Where(g => string.CompareOrdinal(g.Key, K(a)) >= 0 && string.CompareOrdinal(g.Key, K(b)) <= 0)
+                        .OrderBy(g => g.Key, StringComparer.Ordinal).Select(g => g.FirstOrDefault(x => !x.EndsWith(".gz", StringComparison.Ordinal)) ?? g.First()).ToList();
+                    IEnumerable<string> Lines()
+                    {
+                        foreach (var x in files)
+                        {
+                            using var fs = new FileStream(x, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                            using Stream s = x.EndsWith(".gz", StringComparison.Ordinal) ? new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionMode.Decompress) : fs;
+                            using var r = new StreamReader(s);
+                            string? line; while ((line = r.ReadLine()) is not null) if (line.Contains("\"" + e.Airport + "\"", StringComparison.Ordinal)) yield return line;
+                        }
+                    }
+                    List<FlightCase> made; try { made = FlightCase.FromRecording(Lines(), Model); } catch { continue; }
+                    foreach (var c in made.Where(c => c.Airport == e.Airport && c.Traffic.Count > 0 && !c.Outbound && c.EndT < DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 300 && have.Add(c.Name)))
+                    {
+                        foreach (var d in new[] { -1, 0 })
+                        {
+                            var lf = Path.Combine(machine, "logs", $"server-{DateTimeOffset.FromUnixTimeSeconds((long)c.StartT).ToLocalTime().AddDays(d):yyyy-MM-dd}.log");
+                            if (File.Exists(lf)) try { c.FillFromLog(File.ReadLines(lf)); } catch { }
+                        }
+                        var o = Path.Combine(dir, c.Name + ".json");
+                        File.WriteAllText(o, c.ToJson()); res.Add(o);
+                    }
+                }
+            }
+        }
+        catch (Exception ex) { try { File.AppendAllText(Path.Combine(OutDir, "streams-errors.log"), $"{DateTime.Now:u} reading cases again: {ex}\n"); } catch { } }
+        return res;
     }
 
     /// <summary>The real arrival streams at the tested airports, from the Learning PC's stored real tracks (next to the logs

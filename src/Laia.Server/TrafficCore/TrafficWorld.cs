@@ -153,6 +153,10 @@ public sealed class Flight
     /// <summary>The controller tools (ControllerTools.cs): the J-ring where it will roll onto the final, and ATPA's cone on it.</summary>
     public double JRingNm = double.NaN, JRingShortNm, JRingAt = -1e9, JRingAsked = -1e9, AtpaNeedNm = double.NaN, AtpaGapNm = double.NaN;
     public V2 JRingPos; public string AtpaState = "";
+    /// <summary>The one it was last following on the approach (worked live): a new one, and its way is looked at again.</summary>
+    public string? LiveLeadCs;
+    /// <summary>Waiting before a taxi lane another is coming out of.</summary>
+    public Flight? LaneFor; public string? LaneSaid; public double LaneAt = -1e9, LaneSince, LaneFreeUntil = -1e9;
     /// <summary>Times its route was changed in flight by the planner.</summary>
     public double LetPassUntil = -1e9, UserCloseUntil = -1e9, UserCloseAskedAt = -1e9; public double UserClimbUntil = -1e9, UserCapUntil = -1e9, UserCapFt; public double AtpaLate; public int RouteChanges, TurnSteps, TurnedEarly; public double TurnAskedAt = -1e9; public bool BreakingOff; public double RouteChangedAt = -1e9, ScaleAt = -1e9, SpeedLogAt = -1e9, SpeedLogDv;
     public string AirCoreHow = "", AirCorePlanNote = "";
@@ -4984,7 +4988,9 @@ public sealed partial class TrafficWorld
         // wait for a landing ahead to turn off or the wake behind a departure; then the roll until it's airborne and
         // 6,000 ft down the runway, before the next arrival crosses the threshold (3-10-3); and 10 s to spare.
         var rollOut = behind.Where(o => o.Kind == "arrival").Select(TimeToClear).DefaultIfEmpty(0).Max();
-        var needed = Math.Max(Math.Max(LineUpSec(f), rollOut), WakeRemaining(f)) + TimeToClearForArrival(f) + 10;
+        // The pilot next to land here: more in hand (1 Jan, KRSW: SWA1283 went out with 103 s where 102 were needed, and he landed over it).
+        var pilotNext = UserArr is { Rwy: { } pnr } pn && pnr.Runway == r && !double.IsNaN(pn.EtaSec) && pn.EtaSec <= eta + 1;
+        var needed = Math.Max(Math.Max(LineUpSec(f), rollOut), WakeRemaining(f)) + TimeToClearForArrival(f) + (pilotNext ? 25 : 10);
         var crossers = CrossersWaiting(r).ToList();
         var crossSec = crossers.Select(c => CrossSec(c.f, c.st)).DefaultIfEmpty(0).Max();
         // Aircraft waiting to cross go before the departure when they can really go in this gap — nothing in their way
@@ -5016,6 +5022,13 @@ public sealed partial class TrafficWorld
         // Don't line up and wait on the runway while arrivals to a crossing runway keep the takeoff from happening:
         // only line up when the takeoff can follow the line-up (about 30 s later).
         if (!CrossingRunwayClearForTakeoff(f, extraSec: 30)) { f.HoldWhy = "arrivals to a crossing runway"; return false; }
+        // With an arrival due it goes straight into its roll or not at all (user, 1 Jan: "did it really need to line up?"): what would keep it
+        // standing on the runway — traffic its way out would meet, the pilot just off ahead of it — is asked here, not once it's out there.
+        if (eta < needed + 90)
+        {
+            if (UserJustOffAhead(f) is not null) { f.HoldWhy = $"{UserCallsign} (you), just off ahead of it"; return false; }
+            if (DepartureConflict(f) is { } dcl) { f.HoldWhy = $"its way out would meet {dcl}'s, and an arrival {eta:0} s out"; return false; }
+        }
         Log($"{f.Callsign}: lining up runway {f.Rwy.Ident} (next arrival {(double.IsInfinity(eta) ? "none" : eta.ToString("0") + " s")})");
         _lastLineUp[r] = Time;
         return true;
@@ -5142,15 +5155,25 @@ public sealed partial class TrafficWorld
         // The pilot just off this runway, or a close parallel, ahead of it (29 Dec flight test, KATL: DAL3193 rolled 50 s after
         // the pilot off 27R and climbed into him 2.9 nm on): not until the pilot is 5 nm past the runway's end (about two
         // minutes; 7110.65 5-8-3 needs only 1 nm diverging, but the pilot's way isn't known — a logged rule).
-        if (UserPos is { } upd && !UserOnGround && UserAltFt - Apt.ElevationFt < 10000 && UserDepartedFrom(upd) is { } ud
-            && (ud.Runway == r || CloseParallel(ud, f.Rwy)) && Math.Abs(Geo2.Diff(ud.Heading, f.Rwy.Heading)) < 10
-            && (upd - f.Rwy.FarEnd).Length < 5 * Geo2.MPerNm)
+        if (UserJustOffAhead(f) is { } ud)
         {
             if (f.HoldWhy != "you") { f.HoldWhy = "you"; Log($"{f.Callsign}: waits on {f.Rwy.Ident} until {UserCallsign} (you), just off {ud.Ident} ahead of it, is 5 nm past the runway"); }
             return false;
         }
         return DepartureConflict(f) is null;
     }
+
+    /// <summary>The runway the pilot has just taken off from, when it's this departure's or a close parallel and he isn't 5 nm past it yet.
+    /// Never one he's landing on (1 Jan, KRSW: in the flare, 30 ft up, he read as just taken off).</summary>
+    private RunwayEnd? UserJustOffAhead(Flight f) =>
+        UserPos is { } u && !UserOnGround && !UserLandingNow(u) && UserAltFt - Apt.ElevationFt < 10000 && f.Rwy is { } fr && UserDepartedFrom(u) is { } ud
+            && (ud.Runway == fr.Runway || CloseParallel(ud, fr)) && Math.Abs(Geo2.Diff(ud.Heading, fr.Heading)) < 10
+            && (u - fr.FarEnd).Length < 5 * Geo2.MPerNm ? ud : null;
+
+    private double _userShortAt = -1e9;
+    /// <summary>The pilot is on the final of his runway, coming down to land: he's landing, not flying on over it (a go-around is).</summary>
+    private bool UserLandingNow(V2 u) => !UserOnGround && UserVs < 500 && (Time - _userShortAt < 60
+        || UserArr is { Rwy: { } r } && Math.Abs(r.Offset(u)) < 0.6 * Geo2.MPerNm && r.Along(u) < 0 && r.Along(u) > -15 * Geo2.MPerNm && Math.Abs(Geo2.Diff(UserTrack, r.Heading)) < 25);
 
     /// <summary>
     /// A departure ahead whose path this one would meet in its first 5 minutes (within 3 nm and 1,000 ft), both flown on
@@ -5205,7 +5228,7 @@ public sealed partial class TrafficWorld
         // 27R were released as if he'd fly straight out; he turned toward them): when known, it's looked at even for side by
         // side departures, past the first 4 nm.
         var userWay = UserPos is { } uw0 && (userEnd ?? (UserOnGround ? null : UserDepartedFrom(uw0))) is { } uEnd && uw0.Length < 12 * nm ? UserWayOut(uEnd, uw0) : null;
-        if (UserPos is { } up && (!UserOnGround || userRolling || userNext) && up.Length < 30 * nm && LegalDepartingBeside(f, up) is var beside && (!beside || userWay is not null))
+        if (UserPos is { } up && (!UserOnGround || userRolling || userNext) && up.Length < 30 * nm && !UserLandingNow(up) && LegalDepartingBeside(f, up) is var beside && (!beside || userWay is not null))
         {
             var ground = userRolling || userNext;
             var uDir = ground ? userEnd!.Heading : UserTrack;
@@ -10897,7 +10920,7 @@ public sealed partial class TrafficWorld
             var frozen = d < FrozenNm || du < FrozenNm;
             // Far out, one that has drifted level with him gives way (no room for it in front).
             var other = behind ? eO < meEta - (Time - o.BehindUserAt < 900 ? 300 : 180) :   // behind stays behind: slowed for him, or held up by others, its own time says little (it went behind, ahead and behind again)
-                 eO > meEta + (InFront() ? 300 : d > 80 && du > 60 && sameRwy ? -30
+                 eO > meEta + (InFront() ? 300 : d > 80 && du > 60 && sameRwy && o.UserSwaps == 0 && d > du - 10 ? -30
                      // Coming together inside 60 miles with less than a minute and a half between them, from different sides: no room for it in front
                      // of him (KSJC ASA839, 31 Dec: a longer way round for others, then 0.8 min ahead of him at the merge, 1.9 nm on the final).
                      : UseAirCore && o.AirCore && sameRwy && !oFinal && du < 60 && d > 22 && !sameWay ? -90 : SwapBy);
@@ -12449,6 +12472,66 @@ public sealed partial class TrafficWorld
     }
 
     /// <summary>
+    /// The same for a whole lane (1 Jan, KDEN ramp: SWA2406, FFT1323 and UAL1309 each taxied into a lane another was coming out of, met it nose to
+    /// nose and had to be taken away): the stretch ahead that both will use, opposite ways. Not in it yet, and the other is, or will be first:
+    /// wait before it until that one is out. At most 4 minutes, then the ground rules take it from there.
+    /// </summary>
+    private Flight? LaneTraffic(Flight f)
+    {
+        if (f.Phase is not ("taxi" or "taxi in") || f.TaxiRoute is not { Count: > 1 } r || Time < f.LaneFreeUntil) return null;
+        if (Time - f.LaneAt < 1) return f.LaneFor is { Done: false } lf ? lf : null;
+        f.LaneAt = Time; f.LaneFor = null;
+        var i0 = LaneIndex(f, out var into);
+        if (i0 < 0) return null;
+        // The next 700 m: each line of it, and how far to where it starts.
+        var mine = new Dictionary<(int, int), double>(); var run = -into;
+        for (var i = i0; i + 1 < r.Count && run < 700; i++)
+        {
+            mine[(r[i], r[i + 1])] = run;
+            run += (Apt.Nodes[r[i + 1]] - Apt.Nodes[r[i]]).Length;
+        }
+        foreach (var o in Flights)
+        {
+            if (o == f || o.Done || !o.OnGround || o.Phase is not ("taxi" or "taxi in") || o.TaxiRoute is not { Count: > 1 } q || (o.Pos - f.Pos).Length > 1200) continue;
+            if ((f.Ignore == o || f.IgnoreAll?.Contains(o) == true) && Time < f.IgnoreUntil) continue;
+            var j0 = LaneIndex(o, out var ointo);
+            if (j0 < 0) continue;
+            double meS = double.MaxValue, itS = double.MaxValue, shared = 0; var go = -ointo;
+            for (var j = j0; j + 1 < q.Count && go < 1500; j++)
+            {
+                var len = (Apt.Nodes[q[j + 1]] - Apt.Nodes[q[j]]).Length;
+                if (mine.TryGetValue((q[j + 1], q[j]), out var at)) { meS = Math.Min(meS, at); itS = Math.Min(itS, go); shared += len; }
+                go += len;
+            }
+            if (shared < 40) continue;                    // a junction, not a lane
+            if (meS < 15) continue;                       // already in it
+            if (meS > 30 + 2 * f.Gs * Kt + f.P.LengthM) continue;   // not there yet
+            if (itS > meS && o.LaneFor != f && itS > 60) continue;   // it's further from the lane than this one: this one goes
+            if (o.LaneFor == f) continue;                 // it's already waiting for this one
+            f.LaneFor = o;
+            if (f.LaneSaid != o.Callsign) { f.LaneSaid = o.Callsign; f.LaneSince = Time; Log($"{f.Callsign}: waits before the lane {o.Callsign} is coming out of"); }
+            if (Time - f.LaneSince > 240) { f.LaneFreeUntil = Time + 180; f.LaneFor = null; f.LaneSaid = null; }
+            return f.LaneFor;
+        }
+        f.LaneSaid = null;
+        return null;
+    }
+
+    /// <summary>Which line of its route it's on, and how far into it (m); -1: on none.</summary>
+    private int LaneIndex(Flight f, out double into)
+    {
+        into = 0; var r = f.TaxiRoute!; var best = -1; var bd = 30.0; var fwd = V2.FromBearing(f.Heading);
+        for (var i = 0; i + 1 < r.Count; i++)
+        {
+            var a = Apt.Nodes[r[i]]; var ab = Apt.Nodes[r[i + 1]] - a; var len = ab.Length;
+            if (len < 1) continue;
+            var t = Math.Clamp(V2.Dot(f.Pos - a, ab) / (len * len), 0, 1); var off = (f.Pos - (a + ab * t)).Length;
+            if (off < bd && V2.Dot(ab.Unit, fwd) > 0.3) { bd = off; best = i; into = t * len; }
+        }
+        return best;
+    }
+
+    /// <summary>
     /// An arrival taxiing in holds short of a push-back in its way (user, 16 Dec: "could LAIA hold the one aircraft short
     /// of the alley if it knew it was gonna push someone back?"): an aircraft pushing back, or just pushed and still near
     /// its stand, within 45 m of the arrival's way 60–350 m ahead — it waits there, before the lane, until that one is
@@ -12508,7 +12591,7 @@ public sealed partial class TrafficWorld
         // Waiting at a junction for traffic on a single taxiway: a block like any other, so a ring of aircraft waiting
         // for each other is found and broken (MCO: SWA6325 waited for ASA301 to come off the single lane while ASA301
         // waited behind SWA6325 — both sat 5 minutes until SWA6325 was removed).
-        by = SingleLaneTraffic(f);
+        by = SingleLaneTraffic(f) ?? LaneTraffic(f);
         if (by is null)
         foreach (var o in Flights)
         {
@@ -13184,7 +13267,11 @@ public sealed partial class TrafficWorld
         // SWA4387 at 230–240 kt, caught it — 0.9–1.1 nm and about 550 ft for minutes): it gets the speed it needs, within
         // 250 kt below 10,000 ft.
         f.UserCatchIas = double.NaN;
-        if (agl > 1500 && UserTraffic() is { } me && me.Phase == "user" && Math.Abs(Geo2.Diff(me.Track, f.Heading)) < 60)
+        // Really on his departure: he took off from here, it's ahead of him and not miles off to the side, and both are still climbing out
+        // (1 Jan: said of SWA2865 42 nm away, and of JZA824 off KDCA while he was arriving at KIAD).
+        if (agl > 1500 && UserTraffic() is { } me && me.Phase == "user" && Math.Abs(Geo2.Diff(me.Track, f.Heading)) < 60
+            && (UserOrigin is not { Length: > 0 } uog || uog.Equals(Apt.Icao, StringComparison.OrdinalIgnoreCase)) && UserArr is null
+            && me.Pos.Length < 60 * Geo2.MPerNm && me.AltFt < 18000 && Math.Abs(V2.Cross(V2.FromBearing(me.Track), f.Pos - me.Pos)) < 3 * Geo2.MPerNm)
         {
             var rel = f.Pos - me.Pos;
             var behind = V2.Dot(rel, V2.FromBearing(me.Track));

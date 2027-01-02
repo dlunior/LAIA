@@ -20,7 +20,7 @@ namespace Laia.Server.TrafficCore;
 /// </summary>
 public sealed class EnRouteSeparation
 {
-    public sealed record Obstacle(string Name, double Lat, double Lon, double Track, double GsKt, double AltFt, double Vs, double SepNm);
+    public sealed record Obstacle(string Name, double Lat, double Lon, double Track, double GsKt, double AltFt, double Vs, double SepNm, double TargetFt = double.NaN);
     public sealed record Event(NetLeg Leg, string Text, string Who);
     /// <summary>Acted on when two would come this near (the minimum is 5 nm): room to hold 5, not brush it (user, 30 Dec).</summary>
     public const double ActNm = 7;
@@ -31,6 +31,7 @@ public sealed class EnRouteSeparation
         public double Cap = double.PositiveInfinity, Floor = double.NegativeInfinity, Lvl;
         public string? Why;
         public int? Side; public bool? SideUp;   // kept once chosen: above (+1) or below (−1) the other; up or down for a level change
+        public double CapAt = double.NegativeInfinity, FloorAt = double.NegativeInfinity;   // when each limit was last needed
         public double ClearSince = double.NaN;   // when it was first seen clear (the decision is kept a while after)
         public double Target = double.NaN;       // the height it was last sent to (every change is logged)
         public double AltAt(double clock) => Shown + Rate * (clock - At) * 1;   // clock in minutes, rate in ft/min
@@ -55,7 +56,7 @@ public sealed class EnRouteSeparation
     {
         if (!_spdAt.ContainsKey(l.Id) && from._spdAt.Remove(l.Id, out var at)) _spdAt[l.Id] = at;
         if (_st.ContainsKey(l.Id) || !from._st.TryGetValue(l.Id, out var s)) return;
-        _st[l.Id] = new State { Shown = s.Shown, Rate = s.Rate, At = s.At, Cap = s.Cap, Floor = s.Floor, Lvl = s.Lvl, Why = s.Why, Side = s.Side, SideUp = s.SideUp };
+        _st[l.Id] = new State { Shown = s.Shown, Rate = s.Rate, At = s.At, Cap = s.Cap, Floor = s.Floor, Lvl = s.Lvl, Why = s.Why, Side = s.Side, SideUp = s.SideUp, CapAt = s.CapAt, FloorAt = s.FloorAt, Target = s.Target };
         from._st.Remove(l.Id);
     }
 
@@ -142,7 +143,7 @@ public sealed class EnRouteSeparation
                 eff[i, k] = a;     // what the others see of it: with the limits it was given last time
             }
         }
-        var obs = obstacles.Select(o => (o.Name, p0: map.ToXY(o.Lat, o.Lon), v: V2.FromBearing(o.Track, o.GsKt * Geo2.MpsPerKt), o.AltFt, vs: Math.Clamp(o.Vs, -4000, 4000), o.SepNm, o.Track, o.GsKt)).ToList();
+        var obs = obstacles.Select(o => (o.Name, p0: map.ToXY(o.Lat, o.Lon), v: V2.FromBearing(o.Track, o.GsKt * Geo2.MpsPerKt), o.AltFt, vs: Math.Clamp(o.Vs, -4000, 4000), o.SepNm, o.Track, o.GsKt, climbTo: o.Vs > 300 && o.TargetFt > o.AltFt + 500 ? o.TargetFt : double.NaN)).ToList();
         var newSpd = new double[n];
         var spdWhy = new string?[n];
         var resolved = new HashSet<(int, int)>();
@@ -241,7 +242,7 @@ public sealed class EnRouteSeparation
             // sent to 35,000 — through the pilot's level 0.8 nm away).
             var cur = st0 is not null ? st0.AltAt(clock) : alt[i, 0];
             double pFloor = double.NegativeInfinity, pCap = double.PositiveInfinity;   // the limits a pilot set (they win)
-            var vectorFor = (string?)null; var vectorSign = 0;
+            var vectorFor = (string?)null; var vectorSign = 0; var vectorWhy = "no level free";
             if (_trailObs.TryGetValue(l0.Id, out var to))
             {
                 var ob = obs.FirstOrDefault(x => x.Name == to.other);
@@ -262,12 +263,29 @@ public sealed class EnRouteSeparation
                     // allowed 200 ft either way of its level (user, 16 Nov: "1000ft of separation is okay in RVSM airspace
                     // as long as planes are following east-west altitude rules" — SWA3049 at FL370 was moved up to FL380
                     // for the user at FL360, whose altitude read a few feet above 36,000).
-                    if ((pos[i, k] - (o.p0 + o.v * t)).Length >= o.SepNm * nm || Math.Abs(alt[i, k] - oAlt) >= 800) continue;
+                    // A pilot climbing to a level his plan gives (1 Jan: DAL2043, "above" him at 36,000 while he was climbing to 38,000, was still there as
+                    // he came up through it): anywhere between a slow climb and his usual one, up to that level, all the way ahead.
+                    var climbing = !double.IsNaN(o.climbTo);
+                    double oLow = oAlt, oHigh = oAlt;
+                    if (climbing) { oAlt = oHigh = Math.Min(o.climbTo, o.AltFt + o.vs * t / 60); oLow = Math.Min(o.climbTo, o.AltFt + 0.5 * o.vs * t / 60); }
+                    var mineFt = climbing && Math.Abs(alt[i, k] - cur) >= 1500 ? cur : alt[i, k];
+                    if ((pos[i, k] - (o.p0 + o.v * t)).Length >= o.SepNm * nm || mineFt <= oLow - 800 || mineFt >= oHigh + 800) continue;
                     var isUser = o.Name.EndsWith("(you)");
                     var sameWay = Math.Abs(Geo2.Diff(hdg[i], o.Track)) <= 60 && o.GsKt > 60;
                     var onLevelChange = st0 is { Lvl: not 0, Why: not null };   // already given a level: kept, not switched back
                     // Already kept above or below this one: that side stays for the whole encounter (handled below).
                     var sideKept = st0 is { Side: not null, Why: not null } && st0.Why == o.Name;
+                    if (climbing && cur > o.AltFt && cur < o.climbTo + 1000)
+                    {
+                        // In the way of his climb: over the top of it while there's time to get there before him; otherwise out of his way to the side too.
+                        var top = DirLevel(l0, o.climbTo + 1000, true);
+                        var upRate = Math.Max(1500, Math.Abs(baseRate[i]));
+                        var ahead = cur - o.AltFt + Math.Min(0, upRate - o.vs) * Math.Max(0, (o.climbTo - o.AltFt) / o.vs);
+                        if (top <= 41000) { if (top > floor) { floor = top; why = o.Name; } if (isUser) pFloor = Math.Max(pFloor, top); }
+                        if (top > 41000 || ahead < 1200)
+                        { vectorFor = o.Name; vectorSign = V2.Cross(V2.FromBearing(hdg[i], 1), o.p0 - pos[i, 0]) > 0 ? -1 : 1; vectorWhy = "clear of its climb"; }
+                        break;
+                    }
                     if (level[i] && Math.Abs(o.AltFt - cur) < 500 && sameWay && !onLevelChange && !sideKept)
                     {
                         // At its level going the same way: in trail by speed if it can be (user, 25 Nov: speed up the one
@@ -378,7 +396,7 @@ public sealed class EnRouteSeparation
                 if (!double.IsNaN(l0.VecStart)) l0.SepLagMin += NetworkModel.VecLagMin(l0, clock);
                 l0.VecStart = clock; l0.VecOutMin = outMin; l0.VecAngle = vectorSign * ang;
                 Limits++;
-                events.Add(new Event(l0, $"turns {ang:0}° {(vectorSign > 0 ? "right" : "left")} for {outMin:0.#} min, then back on its route (no level free)", vectorFor));
+                events.Add(new Event(l0, $"turns {ang:0}° {(vectorSign > 0 ? "right" : "left")} for {outMin:0.#} min, then back on its route ({vectorWhy})", vectorFor));
             }
             var leg = legs[i];
             var baseNow = alt[i, 0];
@@ -388,7 +406,16 @@ public sealed class EnRouteSeparation
             // least 2 minutes clear, and for a pilot, until they're 15 nm away or 3,000 ft apart.
             if (_st.TryGetValue(leg.Id, out var sk) && sk.Why is not null)
             {
-                if (limited) sk.ClearSince = double.NaN;
+                // Each limit on its own (1 Jan, DAL8817: kept above the pilot and under another, the second came and went every few seconds and with it the level
+                // it was sent to, nine times in two minutes): one that's gone stays 2 minutes.
+                if (limited)
+                {
+                    if (!double.IsInfinity(cap) && cap <= sk.Cap) sk.CapAt = clock;
+                    else if (!double.IsInfinity(sk.Cap) && (clock - sk.CapAt) * 60 < 120) cap = sk.Cap;
+                    if (!double.IsInfinity(floor) && floor >= sk.Floor) sk.FloorAt = clock;
+                    else if (!double.IsInfinity(sk.Floor) && (clock - sk.FloorAt) * 60 < 120) floor = sk.Floor;
+                    sk.ClearSince = double.NaN;
+                }
                 else
                 {
                     if (double.IsNaN(sk.ClearSince)) sk.ClearSince = clock;
@@ -407,7 +434,7 @@ public sealed class EnRouteSeparation
             if (!_st.TryGetValue(leg.Id, out var s))
             {
                 if (!limited) continue;
-                s = new State { Shown = baseNow, Rate = baseRate[i], At = clock };
+                s = new State { Shown = baseNow, Rate = baseRate[i], At = clock, CapAt = clock, FloorAt = clock };
                 _st[leg.Id] = s;
             }
             var shown = s.AltAt(clock);
@@ -423,7 +450,7 @@ public sealed class EnRouteSeparation
             if (limited && why is not null && (s.Why is null || double.IsNaN(s.Target) || Math.Abs(target2 - s.Target) >= 500))
             {
                 Limits++;
-                var what = lvl != 0 ? $"to {target2:N0} ft (level change)" : held < baseNow ? $"levels at {target2:N0} ft, below" : $"levels at {target2:N0} ft, above";
+                var what = lvl != 0 ? $"to {target2:N0} ft (level change)" : held < baseNow && !(held == floor && why.EndsWith("(you)")) ? $"levels at {target2:N0} ft, below" : $"levels at {target2:N0} ft, above";
                 events.Add(new Event(leg, s.Why is null ? what : "now " + what, why));
             }
             s.Target = limited ? target2 : double.NaN;
