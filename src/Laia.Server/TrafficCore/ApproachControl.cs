@@ -95,7 +95,9 @@ public sealed partial class TrafficWorld
             var later = (room < -0.3 || high) && atTurn || room < -(speedNm + 0.7) && Time - f.RouteChangedAt > 60;
             // More room than it needs: turned in earlier (user, 1 Jan: "it's like it set a path and ignored that there was plenty of room"). Whoever
             // is behind it, the pilot included, and with nobody ahead of it too. Only where real flights turned.
-            var sooner = !later && !high && room > 2.5 && f.TurnedEarly < 3 && Time - f.RouteChangedAt > 30 && toTurn > 1 && !double.IsInfinity(toTurn) && fromRoll > 8
+            // The room a departure between the two needs is left too (flight tests, 1 Jan: KATL EDV5209 turned in and took a departure's gap).
+            var gapNm = lead is null ? 0 : Math.Max(0, ThresholdGapNeeded(lead, f) - ThresholdGapNeeded(lead, f, forDepartures: false)) / 3600 * 140;
+            var sooner = !later && !high && room > 3 + gapNm && f.TurnedEarly < 3 && Time - f.RouteChangedAt > 30 && toTurn > 1 && !double.IsInfinity(toTurn) && fromRoll > 8
                 && (lead is null ? !f.BehindUser : !lead.Rejoin && !lead.WentAround);
             if (!later && !sooner) continue;
             f.TurnAskedAt = Time;
@@ -120,7 +122,7 @@ public sealed partial class TrafficWorld
                 if (double.IsNaN(tr) || fr < (sooner ? 7 : 5) || (sooner && TooHigh(f, rwy, o.LengthNm))) continue;
                 var rm = lead is null ? 99 : RollRoom(f, lead, Math.Max(0, sec + (tr - toRoll) / 210 * 3600), fr, comp);
                 // Right at the turn what's asked is a clear roll-out; further out, what speed can't take.
-                var enough = later ? rm >= (atTurn ? 0 : -Math.Max(0, tr - 3) * 0.08) : rm >= (lead == UserArr && lead is not null ? 2 : 1.2);
+                var enough = later ? rm >= (atTurn ? 0 : -Math.Max(0, tr - 3) * 0.08) : rm >= 2 + gapNm;
                 if (later && high && TooHigh(f, rwy, o.LengthNm + 0.5) && o.LengthNm < dth + 8) { pick = o; pickRoom = rm; continue; }
                 if (!enough) { if (later && rm > pickRoom + 0.8 && o.LengthNm < dth + 12) { pick = o; pickRoom = rm; } continue; }
                 if (n++ < 4 && PlannedMeet(f, o.Pts) is not null) continue;
@@ -128,6 +130,8 @@ public sealed partial class TrafficWorld
             }
             if (pick is null)
             {
+                // No room behind the pilot by any real way: the order is looked at again while he's still on his downwind (UserAmongArrivals).
+                if (later && lead is not null && lead == UserArr) { f.NoFitAt = Time; f.NoFitNm = -room; }
                 if (later && _airCoreNoted.Add("nolater" + f.Callsign))
                     Log($"{f.Callsign}: {-room:0.0} nm short of the room behind {lead?.Callsign ?? "nobody"} as it rolls onto the final ({toRoll:0} nm ahead, {fromRoll:0} nm out), no longer real way from here ({opts.Count} looked at) — speed");
                 continue;

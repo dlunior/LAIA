@@ -4844,6 +4844,38 @@ Console.WriteLine("== Route library (31 Dec): real flights' own ways, changed on
     Check(late.Count == 2 && late.All(o => !o.How.StartsWith("an earlier") || o.LengthNm > 15), $"past the first turn-in, only the two still ahead ({late.Count})");
 }
 
+Console.WriteLine("== Departures on vectors (1 Jan): runway heading, one or two turns on course where real departures go; the FAA's exempted parallels");
+{
+    var apt = new AirportModel(TestAirport.Build(false)); var e27 = apt.Ends.First(e => e.Ident == "27"); var nm = Geo2.MPerNm;
+    // 30 real departures: out on the runway heading 4–7 nm, then north and out to 65 nm, spread over a few miles.
+    var flown = new List<int[]>(); var cells = new Dictionary<(int ring, int x, int y, int bk), HashSet<int>>();
+    for (var k = 0; k < 30; k++)
+    {
+        var p = e27.FarEnd; var h = e27.Heading; var l = new List<int>(); var turnAt = 4 + k % 7 * 0.5; var north = Geo2.Diff(e27.Heading, 0) >= 0 ? 1 : -1;
+        for (var d = 0.0; d < 65; d += 0.25)
+        {
+            if (d > turnAt && Math.Abs(Geo2.Diff(h, k % 5 * 4)) > 1) h = Geo2.Norm(h + north * Math.Min(8, Math.Abs(Geo2.Diff(h, k % 5 * 4))));
+            p += V2.FromBearing(h) * (0.25 * nm);
+            l.Add((int)(p.X / nm * 100)); l.Add((int)(p.Y / nm * 100)); l.Add((int)(1000 + d * 400)); l.Add(250);
+            var r = p.Length / nm; var cs = r < 10 ? 0.5 : r < 30 ? 1 : r < 80 ? 2 : 4; var ring = r < 10 ? 0 : r < 30 ? 1 : r < 80 ? 2 : 3;
+            var key = (ring, (int)Math.Floor(p.X / (cs * nm)), (int)Math.Floor(p.Y / (cs * nm)), (int)Math.Floor(Geo2.Norm(h) / 30) % 12);
+            (cells.TryGetValue(key, out var set) ? set : cells[key] = new()).Add(k);
+        }
+        flown.Add(l.ToArray());
+    }
+    var size = new[] { 0.5, 1.0, 2.0, 4.0 };
+    var band = new RealBands.Band { Tracks = 30, Flown = flown, Spots = cells.Select(c => new[] { (int)Math.Round((c.Key.x + 0.5) * size[c.Key.ring] * 10), (int)Math.Round((c.Key.y + 0.5) * size[c.Key.ring] * 10), c.Key.bk, c.Value.Count,
+        2000, 4000, 6000, 200, 250, 300, c.Key.ring, c.Key.bk * 30 + 15, int.MinValue }).ToList() };
+    var way = AirCore.Departure(band, e27, 5);
+    Check(way is not null && way.How == AirCore.VectorsHow, $"runway heading, then vectors ({way?.How}, {way?.LengthNm:0} nm, {AirCore.LastWhy})");
+    Check(way is not null && AirCore.Turned(way.Pts) < 125, $"turning about the 90 degrees to its course and no more ({(way is null ? 0 : AirCore.Turned(way.Pts)):0}; real ones at most {AirCore.MostTurn(band):0})");
+    Check(way is not null && AirCore.Gate(band, way.Pts.Skip(way.Join).ToList()) is null, "every part of it where real departures went");
+    var zig = Enumerable.Range(0, 20).Select(i => new V2((i % 2) * 1.5 * nm, i * 1.5 * nm)).ToList();
+    Check(AirCore.Turned(zig) > AirCore.MostTurn(band), $"a zigzag turns more than they do ({AirCore.Turned(zig):0}): refused");
+    Check(TrafficWorld.ExemptPair("KSFO", "28R", "28L") && TrafficWorld.ExemptPair("KBOS", "4L", "04R") && TrafficWorld.ExemptPair("KSEA", "16C", "16R"), "SFO 28s, BOS 4s and SEA 16C/16R: a mile on the diagonal");
+    Check(!TrafficWorld.ExemptPair("KSEA", "16L", "16R") && !TrafficWorld.ExemptPair("KLAX", "24L", "24R"), "SEA 16L/16R and LAX 24s aren't");
+}
+
 Console.WriteLine("== Real streams (29 Dec): a pair with no real route of its own joins the real stream into its destination from its direction");
 {
     // Real routes into KEWR: from CYHZ (from the north-east, dog-legging through 41.5°N 72°W) and from KATL (from the south-west).

@@ -1413,7 +1413,7 @@ public sealed partial class TrafficWorld
         }
         return null;
     }
-    private string _userTaxiFor = "";
+    private string _userTaxiFor = ""; private double _oncomingTriedAt = -1e9;
 
     /// <summary>The taxiways and runway crossings along a ground route, as said: "SC, M, cross 27L at SC, A".</summary>
     private string RouteWords(List<int> route)
@@ -1467,7 +1467,7 @@ public sealed partial class TrafficWorld
             if (ProtectedSpot is not { } g && SpotLabelled(UserArrGate) is not { } g2) { UserTaxi = null; return; }
             var gate = ProtectedSpot ?? SpotLabelled(UserArrGate)!;
             if ((u - gate.P).Length < gate.RadiusM + 20) { UserTaxi = null; return; }
-            to = gate.Access; head = $"Expect gate {gate.Label}"; key = "arr" + gate.Label;
+            to = gate.Access; head = $"Expect gate {(gate.Label.StartsWith("Gate ", StringComparison.OrdinalIgnoreCase) ? gate.Label[5..] : gate.Label)}"; key = "arr" + gate.Label;
             // Still on the runway: the exit isn't known yet (user, 16 Dec, KEWR: "via J", then "P3, P, M", then "K" as
             // each exit went by) — the route comes once the user has turned off.
             if (Apt.Ends.Any(e => Math.Abs(e.Offset(u)) < e.WidthM / 2 + 5 && e.Along(u) > -30 && e.Along(u) < e.LengthM + 30)) { UserTaxi = null; _userTaxiRoute = null; return; }
@@ -1485,14 +1485,20 @@ public sealed partial class TrafficWorld
         // nose to nose situation" — it was worked out again every 30 s and the traffic changed its pick): as the user
         // follows it only the part behind them drops off; it's worked out again only when they leave it (more than 60 m
         // off — another way) or an aircraft is coming at them on the stretch ahead.
-        var off = UserTaxi is { } ut && ut.pts.Count > 1 ? ut.pts.Select(q => (Apt.Map.ToXY(q[0], q[1]) - u).Length).Min() : double.MaxValue;
+        // (To its lines, not its points, and 40 m: on the next taxiway he's off it, and LAIA goes by the way he took at once.)
+        var off = double.MaxValue;
+        if (UserTaxi is { } ut && ut.pts.Count > 1)
+        {
+            var q0 = ut.pts.Select(q => Apt.Map.ToXY(q[0], q[1])).ToList();
+            for (var i = 1; i < q0.Count; i++) off = Math.Min(off, DistToSegment(u, q0[i - 1], q0[i]));
+        }
         string? oncoming = null;
-        if (key == _userTaxiFor && off < 60 && _userTaxiRoute is { Count: > 1 } kept)
+        if (key == _userTaxiFor && off < 40 && _userTaxiRoute is { Count: > 1 } kept)
         {
             // Where the user is along it: the nearest of its points; everything before that is behind them.
             var at = 0; var best = double.MaxValue;
             for (var i = 0; i < kept.Count; i++) { var d = (Apt.Nodes[kept[i]] - u).Length; if (d < best) { best = d; at = i; } }
-            oncoming = OncomingOn(kept, at, u);
+            oncoming = Time - _oncomingTriedAt > 15 ? OncomingOn(kept, at, u) : null;
             if (oncoming is null)
             {
                 var rest = kept.Skip(at).ToList();
@@ -1519,6 +1525,13 @@ public sealed partial class TrafficWorld
         var route = Apt.Route(from, to, arriving ? ActiveRunways() : null, null, TaxiCost(me));
         // No route from here this time (a moment between taxiway lines): the last one stays shown.
         if (route is null || route.Count < 2) { AddTaxiNotice(arriving, list); return; }
+        // Somebody coming at him and no other way: the route stands, and nothing is called a re-route (1 Jan, KMSP: "Re-routed" over the taxiway he was already on).
+        if (oncoming is not null && _userTaxiRoute is { Count: > 1 } had)
+        {
+            _oncomingTriedAt = Time;
+            var at = OnRoute(had, u, UserTrack, out _);
+            if (RouteWords(route) == RouteWords(had.Skip(at).ToList())) { AddTaxiNotice(arriving, list); return; }
+        }
         var words = RouteWords(route);
         var text = $"{head}{(words.Length > 0 ? " via " + words : "")}{(_flow?.KnowsLines == true ? " (the way real traffic goes)" : "")}";
         if (oncoming is not null) { text = $"Re-routed — {oncoming} coming at you ahead. " + text; Log($"{UserCallsign} (you): taxi route worked out again — {oncoming} coming at you on the way ahead"); }
@@ -1794,6 +1807,9 @@ public sealed partial class TrafficWorld
         // out again from his heading as he turned, and two wordings for the same hold): the side is decided at the first
         // notice and kept; one wording; it stays shown 10 s past a flicker; a new one only after a minute without it.
         var shown = new HashSet<string>();
+        var pushing = PushAheadOfUser(u);
+        string On() => TaxiwayAt(u, UserTrack) is { } tw ? $" on {tw}" : "";
+        if (pushing is not null) list.Add(new Notice("gw-" + pushing.Id, $"Hold{On()}, {pushing.Callsign} ({pushing.Type}) is pushing back ahead", true));
         void Holding(Flight o, string side)
         {
             if (!_gwKept.TryGetValue(o.Id, out var k) || Time - k.last > 60) k = (side, Time);
@@ -1802,13 +1818,13 @@ public sealed partial class TrafficWorld
         }
         foreach (var o in Flights)
         {
-            if (o.Done || !o.OnGround || o.Path is null || o.Phase is "landing roll" or "takeoff roll" or "lined up" or "lining up" or "parked" or "boarding" or "at gate") continue;
+            if (o == pushing || o.Done || !o.OnGround || o.Path is null || o.Phase is "landing roll" or "takeoff roll" or "lined up" or "lining up" or "parked" or "boarding" or "at gate") continue;
             var v = o.Pos - u;
             if (v.Length > 600 || v.Length < 20) continue;
             var side = Geo2.Diff(v.Bearing, UserTrack) < 0 ? "left" : "right";
             // One decision for both (user, 24 Dec, CYUL: TSC45 was holding for him while he was told to give way to it):
             // when LAIA's aircraft is holding for the user, the user is told so — never to give way to it as well.
-            if (o.HeadOnHold && !AheadOnUserRoute(o))
+            if ((o.HeadOnHold || o.LaneUser) && !AheadOnUserRoute(o))
             {
                 Holding(o, side);
                 continue;
@@ -1818,7 +1834,7 @@ public sealed partial class TrafficWorld
             var ahead = V2.Dot(v, fwd); var lateral = Math.Abs(v.X * fwd.Y - v.Y * fwd.X);
             if (ahead > 0 && ahead < 400 && lateral < 30 && Math.Abs(Geo2.Diff(o.Heading, UserTrack)) > 150 && o.Phase != "pushback")
             {
-                list.Add(new Notice("headon-" + o.Id, $"Oncoming: {o.Callsign} ({o.Type}) on your taxiway — {(o.HeadOnHold ? "holding for you" : "it will turn off or wait for you")}", true));
+                list.Add(new Notice("headon-" + o.Id, $"Hold{On()}, {o.Callsign} ({o.Type}) is coming the other way ahead", true));
                 continue;
             }
             // Where its route ahead first comes within 30 m of the user's way ahead.
@@ -1846,7 +1862,7 @@ public sealed partial class TrafficWorld
             if (tA <= tU || (Math.Abs(tA - tU) < 15 && sA < sU))
                 list.Add(new Notice("gw-" + o.Id, theirs is not null && theirs != mine && o.Phase != "pushback"
                     ? $"Hold short of {theirs}{(mine is not null ? $" on {mine}" : "")} for {o.Callsign} ({o.Type}) crossing from the {side}"
-                    : $"Give way: {o.Callsign} ({o.Type}) {what} ahead from the {side}", true));
+                    : o.Phase == "pushback" ? $"Hold{On()}, {o.Callsign} ({o.Type}) is pushing back ahead" : $"Give way: {o.Callsign} ({o.Type}) {what} ahead from the {side}", true));
             else if (o.Phase != "pushback")
                 Holding(o, side);
         }

@@ -779,7 +779,11 @@ public sealed partial class TrafficWorld
         // "closest 0.4 nm" crossing the pilot for a minute, then 0.7 nm / 975 ft): 1,000 ft from the pilot instead, planned
         // before they meet — below them when it's below, above when above — and only where real traffic flew that height
         // (inside the band at this spot); the separation watch's later steps stay as the last net.
-        if (userOn && bestUser < bestUserNeed + 1 && bestUserT <= 480 && Time >= f.UserSepUntil)
+        // (Not where they'd each be on their own parallel final: nothing is held there.)
+        var onOwn = userOn && UserArr?.Rwy is { } uor && uor.Runway != rwy.Runway && Math.Abs(Geo2.Diff(uor.Heading, rwy.Heading)) < 10 && rwy.Along(bestUserP) < 0
+            && Math.Abs(rwy.Offset(bestUserP)) < 0.35 * nm && Math.Abs(Geo2.Diff(bestUserDir, rwy.Heading)) < 15 && bestUserT < 9000
+            && PointOnUserWay(UserS(bestUserT, uScale)) is var uAt && uor.Along(uAt) < 0 && Math.Abs(uor.Offset(uAt)) < 0.35 * nm && ParallelFinalsAllowed(rwy, uor);
+        if (userOn && !onOwn && bestUser < bestUserNeed + 1 && bestUserT <= 480 && Time >= f.UserSepUntil)
         {
             // The real heights where they'd meet (where it is now, when it's not yet inside the band).
             var lk = RealBands.Look(band, bestUserP, bestUserDir, tail);

@@ -156,6 +156,9 @@ public sealed class Flight
     /// <summary>The one it was last following on the approach (worked live): a new one, and its way is looked at again.</summary>
     public string? LiveLeadCs;
     /// <summary>Waiting before a taxi lane another is coming out of.</summary>
+    public bool LaneUser, PushWayHeld; public List<int>? PushWay; public double PushWayAt = -1e9, PushWaySince = double.NaN, SideStepAt = -1e9; public string? PushWayNote, SideStepFor;
+    /// <summary>No real way left from here that follows the pilot with enough room (said by the approach controller), when; and it was put ahead of him for it.</summary>
+    public double NoFitAt = -1e9, NoFitNm; public bool AheadNoFit;
     public Flight? LaneFor; public string? LaneSaid; public double LaneAt = -1e9, LaneSince, LaneFreeUntil = -1e9;
     /// <summary>Times its route was changed in flight by the planner.</summary>
     public double LetPassUntil = -1e9, UserCloseUntil = -1e9, UserCloseAskedAt = -1e9; public double UserClimbUntil = -1e9, UserCapUntil = -1e9, UserCapFt; public double AtpaLate; public int RouteChanges, TurnSteps, TurnedEarly; public double TurnAskedAt = -1e9; public bool BreakingOff; public double RouteChangedAt = -1e9, ScaleAt = -1e9, SpeedLogAt = -1e9, SpeedLogDv;
@@ -1400,6 +1403,11 @@ public sealed partial class TrafficWorld
                 var stagger = learned?.sec ?? 1.5 / gs;
                 var behind = Math.Max(stagger, Cwt.WakeMiles(o.Wake, f.Wake) / gs);
                 var ahead = Math.Max(stagger, Cwt.WakeMiles(f.Wake, o.Wake) / gs);
+                // The pairs the FAA exempts (SFO 28s, SEA, BOS 4s…): a mile on the diagonal, the learned stagger where real traffic keeps more.
+                if (ExemptStaggerNm(me, oe, o, f) is var xb && !double.IsNaN(xb))
+                {
+                    behind = Math.Max(learned?.sec ?? 0, xb / gs); ahead = Math.Max(learned?.sec ?? 0, ExemptStaggerNm(me, oe, f, o) / gs);
+                }
                 if (learned is { otherLeads: true }) ahead = Math.Max(ahead, 2 * stagger + 10);
                 deps.Add((ts - ahead, ts + behind, $"{Who(o)} on the close parallel {oe.Ident}"));
             }
@@ -4038,7 +4046,7 @@ public sealed partial class TrafficWorld
         var near = new HashSet<(int, int)>();
         foreach (var o in Flights)
         {
-            if (o == self || o.Done || !o.OnGround || o.TaxiRoute is not { Count: > 1 } r || o.Phase is not ("taxi" or "taxi in" or "landing roll" or "engine start" or "pushback")) continue;
+            if (o == self || o.Done || !o.OnGround || (o.Phase is "pushback" or "engine start" ? o.PushWay : o.TaxiRoute) is not { Count: > 1 } r || o.Phase is not ("taxi" or "taxi in" or "landing roll" or "engine start" or "pushback")) continue;
             // From the node it's nearest now onwards (the part still to be used).
             var k = 0; var best = double.MaxValue;
             for (var i = 0; i < r.Count; i++) { var d = (Apt.Nodes[r[i]] - o.Pos).Length; if (d < best) { best = d; k = i; } }
@@ -4053,6 +4061,16 @@ public sealed partial class TrafficWorld
                 // QXE2129, 400 m away on the same parallel — only the next 400 m had been closed): 1,500 m.
                 if (ahead < 1500) near.Add((r[i], r[i + 1]));
                 if (i >= k) ahead += (Apt.Nodes[r[i + 1]] - Apt.Nodes[r[i]]).Length;
+            }
+        }
+        // The pilot too, along the route he was given (1 Jan, KMSP: SKW4129 was pushed back into his taxiway and sent out along it at him).
+        if (self.Id != "user" && UserTaxier() is { } you)
+        {
+            double go = 0;
+            for (var i = OnRoute(you.Route, you.Pos, you.Hdg, out _); i + 1 < you.Route.Count && go < 1500; i++)
+            {
+                used.Add((you.Route[i], you.Route[i + 1])); near.Add((you.Route[i], you.Route[i + 1]));
+                go += (Apt.Nodes[you.Route[i + 1]] - Apt.Nodes[you.Route[i]]).Length;
             }
         }
         return (u, v, len) => near.Contains((v, u)) ? 100000 : used.Contains((v, u)) ? 250 + len * 5 : 0;
@@ -4132,8 +4150,9 @@ public sealed partial class TrafficWorld
     /// <summary>A new taxi route from where the aircraft is, avoiding the area around another aircraft.</summary>
     private bool Reroute(Flight f, Flight other) => Reroute(f, other.Pos, other.Callsign);
 
-    private bool Reroute(Flight f, V2 otherPos, string otherName, bool realOnly = false)
+    private bool Reroute(Flight f, V2 otherPos, string otherName, bool realOnly = false, Func<List<int>, bool>? ok = null)
     {
+        string? said = null;
         int dest;
         if (f.Phase == "taxi") dest = f.HoldNode;
         else if (f.Phase == "taxi in" && f.Spot is not null) dest = f.Spot.Access;
@@ -4175,7 +4194,7 @@ public sealed partial class TrafficWorld
             }
         if (from < 0 || best > (onOwn ? 300 : 40)) return false;
         var route = Apt.Route(from, dest, ActiveRunways(), avoid, TaxiCost(f));
-        if (route is null) return false;
+        if (route is null || (ok is not null && !ok(route))) return false;
         // Only where real aircraft go (13 Dec: "I don't want … LAIA … crossing in places where they wouldn't in real life"):
         // every line of the new way not on its old route taken 20 or more times that way in the real ground tracks.
         if (realOnly)
@@ -4184,8 +4203,8 @@ public sealed partial class TrafficWorld
             var weakest = int.MaxValue;
             for (var i = 0; i + 1 < route.Count; i++)
                 if (!old.Contains((route[i], route[i + 1]))) weakest = Math.Min(weakest, _flow?.RealUse(route[i], route[i + 1]) ?? 0);
-            if (weakest < 20) return false;
-            Log($"{f.Callsign}: sent round by the parallel to let {otherName} pass (its new lines each taken by {(weakest == int.MaxValue ? "—" : weakest.ToString())}+ real aircraft that way)");
+            if (weakest < 20 || weakest == int.MaxValue) return false;
+            said = ($"{f.Callsign}: sent round by the parallel to let {otherName} pass (its new lines each taken by {weakest}+ real aircraft that way)");
         }
         var pts = new List<V2> { f.Pos };
         pts.AddRange(lead);
@@ -4221,7 +4240,7 @@ public sealed partial class TrafficWorld
                 if ((test.At(s2).p - otherPos).Length < 45) return false;
         }
         SetGroundPath(f, pts, route, offset);
-        Log($"{f.Callsign}: taking another way round {otherName}");
+        Log(said ?? $"{f.Callsign}: taking another way round {otherName}");
         return true;
     }
 
@@ -4318,6 +4337,7 @@ public sealed partial class TrafficWorld
             var pushPts = new List<V2>();
             for (var d = 0.0; d <= pg.Length; d += 10) pushPts.Add(pg.At(d).p);
             pushPts.Add(pg.At(pg.Length).p);
+            if (PushWayHeld(f, plan, ph, pushPts, pg.Length)) return false;
             // Nor the user taxiing through it, or sitting in it (user, 16 Nov: give way on the ground — LAIA's push
             // waits for the user, as ground control would hold it).
             if (UserOnGround && UserPos is { } up)
@@ -5026,8 +5046,12 @@ public sealed partial class TrafficWorld
         // standing on the runway — traffic its way out would meet, the pilot just off ahead of it — is asked here, not once it's out there.
         if (eta < needed + 90)
         {
+            // The wake behind the one ahead, or a landing still rolling: waited for at the hold line, so that it lines up just in time to go.
+            var stand = Math.Max(rollOut, WakeRemaining(f)) - LineUpSec(f);
+            if (stand > 8) { f.HoldWhy = $"an arrival {eta:0} s out, and {stand:0} s to wait on the runway ({(rollOut >= WakeRemaining(f) ? "the landing ahead rolling out" : "spacing behind the departure ahead")})"; return false; }
+            if (canGo.f is not null) { f.HoldWhy = $"letting {canGo.f.Callsign} cross first, an arrival {eta:0} s out"; return false; }
             if (UserJustOffAhead(f) is not null) { f.HoldWhy = $"{UserCallsign} (you), just off ahead of it"; return false; }
-            if (DepartureConflict(f) is { } dcl) { f.HoldWhy = $"its way out would meet {dcl}'s, and an arrival {eta:0} s out"; return false; }
+            if (DepartureConflict(f, rollingToo: true) is { } dcl) { f.HoldWhy = $"its way out would meet {dcl}'s, and an arrival {eta:0} s out"; return false; }
         }
         Log($"{f.Callsign}: lining up runway {f.Rwy.Ident} (next arrival {(double.IsInfinity(eta) ? "none" : eta.ToString("0") + " s")})");
         _lastLineUp[r] = Time;
@@ -5182,7 +5206,7 @@ public sealed partial class TrafficWorld
     /// 1.8 nm apart). Null when clear.
     /// </summary>
     private double _userNextSince = double.NaN;
-    private string? DepartureConflict(Flight f)
+    private string? DepartureConflict(Flight f, bool rollingToo = false)
     {
         if (f.Kind != "departure" || f.Rwy is not { } rwy || f.Test) return null;
         EnsureDeparturePlan(f);
@@ -5200,7 +5224,10 @@ public sealed partial class TrafficWorld
         }
         foreach (var o in Flights)
         {
-            if (o == f || o.Done || o.OnGround || o.Kind != "departure" || o.Path is null || o.Pos.Length > 30 * nm) continue;
+            // The one just starting its roll too, when it's asked before lining up (1 Jan, KMSP: DAL1448 lined up 22 s behind DAL1657, was then held for its path, and
+            // the pilot landed over it).
+            var rolling = rollingToo && o.OnGround && o.Phase == "takeoff roll";
+            if (o == f || o.Done || (o.OnGround && !rolling) || o.Kind != "departure" || o.Path is null || o.Pos.Length > 30 * nm) continue;
             var oTop = o.ClimbReleased ? double.MaxValue : o.TopAltFt;
             if (!double.IsNaN(o.ClimbStop)) oTop = Math.Min(oTop, o.ClimbStop);
             for (var t = 40.0; t <= 300; t += 15)
@@ -5210,6 +5237,11 @@ public sealed partial class TrafficWorld
                 var zf = rwy.ElevationFt + (t - 35) * f.P.ClimbFpm * 0.8 / 60;
                 var po = o.Path.At(Math.Min(o.Path.Length, o.S + Math.Max(150, o.Gs) * Kt * t)).p;
                 var zo = Math.Min(o.AltFt + Math.Clamp(o.Vs, 0, 4000) * t / 60, double.IsNaN(oTop) ? double.MaxValue : oTop);
+                if (rolling)
+                {
+                    po = o.Path.At(Math.Min(o.Path.Length, o.S + Math.Max(0, t - 15) * 150 * Kt)).p;
+                    zo = Math.Min(rwy.ElevationFt + Math.Max(0, t - 35) * o.P.ClimbFpm * 0.8 / 60, double.IsNaN(oTop) || oTop <= 0 ? double.MaxValue : oTop);
+                }
                 if ((pf - po).Length < 3 * nm && Math.Abs(zf - zo) < 1000) return o.Callsign;
             }
         }
@@ -6219,7 +6251,20 @@ public sealed partial class TrafficWorld
             }
         }
         if (!f.AirCore && UseAirCore && sid is not null && f.DepRoute == sid.Name && !NamesFixes(sid, rwy) && Bands?.For(rwy.Ident, false) is not null) { f.DepRoute = sid.Name + " (radar vectors, as real departures)"; f.SidKind = "vectors"; }
-        if (!f.AirCore && AirCoreDeparture(f, rwy) is { } acPts) { pts = acPts; f.AirCore = true; f.DepRoute = (f.DepRoute.Length > 0 ? f.DepRoute + " " : "") + $"({(f.AirCoreWay?.How is { } wh && wh == AirCore.FlownOutHow ? wh : "the real median way out")})"; }
+        if (!f.AirCore && AirCoreDeparture(f, rwy) is { } acPts) { pts = acPts; f.AirCore = true; f.DepRoute = (f.DepRoute.Length > 0 ? f.DepRoute + " " : "") + $"({(f.AirCoreWay?.How is { } wh && wh.Length > 0 ? wh : "as real departures")})"; }
+        // Never a way out that turns more than real departures off this runway do (1 Jan, KMSP SKW3790, a zigzag of 400° in 25 nm): runway heading to a safe
+        // height, then straight to the first fix it has left.
+        if (UseAirCore && !f.Test && pts.Count > 3 && Bands?.For(rwy.Ident, false) is { } tb && f.AirCoreWay?.How != "its published SID" && f.SidKind is not "pilot-nav")
+        {
+            var most = AirCore.MostTurn(tb); var turns = AirCore.Turned(pts.Select(q => q.P));
+            if (turns > most)
+            {
+                var last = pts.Skip(2).FirstOrDefault(q => q.P.Length > 20 * Geo2.MPerNm) is { P.Length: > 1 } fx ? fx : pts[^1];
+                Log($"{f.Callsign}: its way out turned {turns:0}° in all, real departures off {rwy.Ident} no more than {most:0}° — not flown; runway heading, then direct");
+                pts = new List<AirPoint> { pts[0], new(rwy.FarEnd + rwy.Dir * (4 * Geo2.MPerNm), ""), last };
+                f.AirCore = false; f.AirCoreWay = null; f.DepRoute = "vectors"; f.SidKind = "vectors";
+            }
+        }
         f.DepPlan = pts;
         // The course about 4 nm after the runway end (for diverging-departure spacing).
         var want = 4 * Geo2.MPerNm; var run = 0.0; var course = rwy.Heading;
@@ -10803,6 +10848,20 @@ public sealed partial class TrafficWorld
     ///   until the user is clearly later than it would land on its own (3 minutes) or it's much nearer the runway.
     /// </summary>
     private readonly HashSet<string> _userHeldBehind = new();
+    private bool _userBase;
+    /// <summary>The pilot has turned base (or is on his final, or coming straight in): from here the order is his — nobody is put in front of him.</summary>
+    private bool UserTurnedBase(Flight me, double du, bool meFinal)
+    {
+        if (me.Rwy is not { } r || UserOnGround || du > 30) return _userBase = false;
+        var off = Math.Abs(Geo2.Diff(me.Heading, r.Heading));
+        if (off > 150) return _userBase = false;
+        if (!_userBase && (meFinal || (du < 18 && off < 125 && Math.Abs(r.Offset(me.Pos)) < 8 * Geo2.MPerNm)))
+        {
+            _userBase = true;
+            Log($"{me.Callsign} (you): turned in for {r.Ident}, {du:0} nm to fly — the landing order around you stays as it is");
+        }
+        return _userBase;
+    }
     private void UserAmongArrivals(Flight me, List<Flight> g)
     {
         var meEta = me.EtaSec;
@@ -10829,6 +10888,7 @@ public sealed partial class TrafficWorld
         const double TieSec = 45, SwapBy = 90, SwapSec = 60, FrozenNm = 40;
         var ux = V2.FromBearing(me.Heading);
         var meFinal = me.Rwy is { } mfr && du < 25 && Math.Abs(mfr.Offset(me.Pos)) < 0.6 * Geo2.MPerNm && mfr.Along(me.Pos) < 0 && Math.Abs(Geo2.Diff(me.Heading, mfr.Heading)) < 30;
+        var baseTurned = UserTurnedBase(me, du, meFinal);
         foreach (var o in g)
         {
             if (o == me || o.Path is null) continue;
@@ -10873,6 +10933,7 @@ public sealed partial class TrafficWorld
                 Log($"{o.Callsign}: ahead of {me.Callsign} (you) for {me.Rwy?.Ident} — {why}");
             }
             string T(double sec) => $"{sec / 60:0.0} min";
+            if (!o.UserSideKnown && baseTurned && me.Rwy?.Runway == o.Rwy?.Runway && !oFinal && d > du - 1) { Behind("you've turned base: nobody goes in front of you now"); continue; }
             if (!o.UserSideKnown)
             {
                 // The pilot's place comes first (agreed 31 Dec): one still far out that would land less than a minute before him goes behind him
@@ -10890,13 +10951,28 @@ public sealed partial class TrafficWorld
             var along = V2.Dot(rel, ux) / Geo2.MPerNm;
             var side = Math.Abs(rel.X * ux.Y - rel.Y * ux.X) / Geo2.MPerNm;
             var sameWay = Math.Abs(Geo2.Diff(o.Heading, me.Heading)) < 30;
+            // (Never one with fewer miles to fly than him: on a downwind the traffic on the base and final goes by the other way — 1 Jan, KMSP SCX356, 8 flying
+            // miles against his 17, "you've passed it", and back ahead of him 40 s later.)
             // One he has passed is behind him, at once (user, 31 Dec: "told to follow planes behind me still"; KDEN: "follow SKW5430" with
             // it at his 7 o'clock, "follow UAL566" at his 6 o'clock, 4 nm): not on the final in front of him, and behind his wings
             // near the field, or simply not on the final when he is and further out than he is.
-            if (!behind && sameRwy && du < 45 && d > 3)
+            // No room for it behind him by any real way, both still on their way to base: it goes first, on its normal way, and he's told now — not once
+            // he's on the base (user, 1 Jan, KMSP SWA2378: "SWA should have just gone in front of me and told me to resequence behind SWA").
+            if (behind && sameRwy && !baseTurned && Time - o.NoFitAt < 12 && !o.AheadNoFit && d < 45 && d <= du + 4)
+            {
+                var front = g.Where(x => x != o && x != me && !x.BehindUser && x.Rwy?.Runway == o.Rwy!.Runway && !x.Rejoin && !x.WentAround && x.OrderKey <= me.OrderKey && !double.IsNaN(x.EtaSec))
+                    .Select(x => x.EtaSec + ThresholdGapNeeded(x, o, forDepartures: false)).DefaultIfEmpty(0).Max();
+                if (eO >= front - 20)
+                {
+                    o.AheadNoFit = true;
+                    Ahead($"{o.NoFitNm:0.0} nm short of the room behind you and no real way round to make it: it goes first, you follow it");
+                    continue;
+                }
+            }
+            if (!behind && sameRwy && du < 45 && d > 3 && !(o.AheadNoFit && !meFinal))
             {
                 var inFront = oFinal && me.Rwy!.Along(o.Pos) > me.Rwy!.Along(me.Pos);
-                var passed = !inFront && ((along < -0.5 && (sameWay && side < 3 || meFinal || du < 25)) || (meFinal && !oFinal && d > du + 2));
+                var passed = !inFront && d > du - 1 && ((along < -0.5 && (sameWay && side < 3 || meFinal || du < 25)) || (meFinal && !oFinal && d > du + 2));
                 if (!passed) o.UserPlainSince = double.NaN;
                 else if (double.IsNaN(o.UserPlainSince)) o.UserPlainSince = Time;
                 else if (Time - o.UserPlainSince >= 5)
@@ -10917,7 +10993,7 @@ public sealed partial class TrafficWorld
                     continue;
                 }
             }
-            var frozen = d < FrozenNm || du < FrozenNm;
+            var frozen = d < FrozenNm || du < FrozenNm || baseTurned;
             // Far out, one that has drifted level with him gives way (no room for it in front).
             var other = behind ? eO < meEta - (Time - o.BehindUserAt < 900 ? 300 : 180) :   // behind stays behind: slowed for him, or held up by others, its own time says little (it went behind, ahead and behind again)
                  eO > meEta + (InFront() ? 300 : d > 80 && du > 60 && sameRwy && o.UserSwaps == 0 && d > du - 10 ? -30
@@ -12471,52 +12547,6 @@ public sealed partial class TrafficWorld
         return null;
     }
 
-    /// <summary>
-    /// The same for a whole lane (1 Jan, KDEN ramp: SWA2406, FFT1323 and UAL1309 each taxied into a lane another was coming out of, met it nose to
-    /// nose and had to be taken away): the stretch ahead that both will use, opposite ways. Not in it yet, and the other is, or will be first:
-    /// wait before it until that one is out. At most 4 minutes, then the ground rules take it from there.
-    /// </summary>
-    private Flight? LaneTraffic(Flight f)
-    {
-        if (f.Phase is not ("taxi" or "taxi in") || f.TaxiRoute is not { Count: > 1 } r || Time < f.LaneFreeUntil) return null;
-        if (Time - f.LaneAt < 1) return f.LaneFor is { Done: false } lf ? lf : null;
-        f.LaneAt = Time; f.LaneFor = null;
-        var i0 = LaneIndex(f, out var into);
-        if (i0 < 0) return null;
-        // The next 700 m: each line of it, and how far to where it starts.
-        var mine = new Dictionary<(int, int), double>(); var run = -into;
-        for (var i = i0; i + 1 < r.Count && run < 700; i++)
-        {
-            mine[(r[i], r[i + 1])] = run;
-            run += (Apt.Nodes[r[i + 1]] - Apt.Nodes[r[i]]).Length;
-        }
-        foreach (var o in Flights)
-        {
-            if (o == f || o.Done || !o.OnGround || o.Phase is not ("taxi" or "taxi in") || o.TaxiRoute is not { Count: > 1 } q || (o.Pos - f.Pos).Length > 1200) continue;
-            if ((f.Ignore == o || f.IgnoreAll?.Contains(o) == true) && Time < f.IgnoreUntil) continue;
-            var j0 = LaneIndex(o, out var ointo);
-            if (j0 < 0) continue;
-            double meS = double.MaxValue, itS = double.MaxValue, shared = 0; var go = -ointo;
-            for (var j = j0; j + 1 < q.Count && go < 1500; j++)
-            {
-                var len = (Apt.Nodes[q[j + 1]] - Apt.Nodes[q[j]]).Length;
-                if (mine.TryGetValue((q[j + 1], q[j]), out var at)) { meS = Math.Min(meS, at); itS = Math.Min(itS, go); shared += len; }
-                go += len;
-            }
-            if (shared < 40) continue;                    // a junction, not a lane
-            if (meS < 15) continue;                       // already in it
-            if (meS > 30 + 2 * f.Gs * Kt + f.P.LengthM) continue;   // not there yet
-            if (itS > meS && o.LaneFor != f && itS > 60) continue;   // it's further from the lane than this one: this one goes
-            if (o.LaneFor == f) continue;                 // it's already waiting for this one
-            f.LaneFor = o;
-            if (f.LaneSaid != o.Callsign) { f.LaneSaid = o.Callsign; f.LaneSince = Time; Log($"{f.Callsign}: waits before the lane {o.Callsign} is coming out of"); }
-            if (Time - f.LaneSince > 240) { f.LaneFreeUntil = Time + 180; f.LaneFor = null; f.LaneSaid = null; }
-            return f.LaneFor;
-        }
-        f.LaneSaid = null;
-        return null;
-    }
-
     /// <summary>Which line of its route it's on, and how far into it (m); -1: on none.</summary>
     private int LaneIndex(Flight f, out double into)
     {
@@ -12591,7 +12621,8 @@ public sealed partial class TrafficWorld
         // Waiting at a junction for traffic on a single taxiway: a block like any other, so a ring of aircraft waiting
         // for each other is found and broken (MCO: SWA6325 waited for ASA301 to come off the single lane while ASA301
         // waited behind SWA6325 — both sat 5 minutes until SWA6325 was removed).
-        by = SingleLaneTraffic(f) ?? LaneTraffic(f);
+        if (LaneWait(f, out by)) { if (by is null) userBlock = true; }
+        else by = SingleLaneTraffic(f);
         if (by is null)
         foreach (var o in Flights)
         {
@@ -12628,7 +12659,7 @@ public sealed partial class TrafficWorld
                 if (by is not null) break;
             }
         }
-        if (by is null && UserOnGround && UserPos is { } u && UserInTheWay(f, u, v)) userBlock = true;
+        if (by is null && !userBlock && UserOnGround && UserPos is { } u && UserInTheWay(f, u, v)) userBlock = true;
         if (by is null && !userBlock && UserOnGround && UserPos is { } u2 && GiveWayToUser(f, u2)) userBlock = true;
         f.BlockedByUser = userBlock;
         // Don't block the intersection (user, 22 Nov: "have traffic hold short of a taxiway if traffic before it would
@@ -12851,7 +12882,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     internal bool ParallelFinalsAllowed(RunwayEnd a, RunwayEnd b)
     {
-        if (Math.Abs(a.Offset(b.Threshold)) >= 762) return true;
+        if (Math.Abs(a.Offset(b.Threshold)) >= 762 || ExemptPair(Apt.Icao, a.Ident, b.Ident)) return true;
         var key = (Math.Min(a.Runway, b.Runway), Math.Max(a.Runway, b.Runway));
         if (_sideBySide.TryGetValue(key, out var known)) return known;
         var seen = 0;
@@ -12887,10 +12918,14 @@ public sealed partial class TrafficWorld
     {
         if (o.Kind != "arrival" || o.Rwy is not { } r1 || UserPos is not { } u || UserOnGround || UserArr is not { Rwy: { } r2 }) return false;
         if (!string.Equals(UserDestination, Apt.Icao, StringComparison.OrdinalIgnoreCase) || r1.Runway == r2.Runway) return false;
-        if (Math.Abs(Geo2.Diff(r1.Heading, r2.Heading)) >= 10 || Math.Abs(r2.Offset(r1.Threshold)) < 762) return false;
+        if (Math.Abs(Geo2.Diff(r1.Heading, r2.Heading)) >= 10) return false;
         bool Joining(V2 p, double trk, RunwayEnd r) => (p - r.Threshold).Length < 16 * Geo2.MPerNm && r.Along(p) < 0 && Math.Abs(Geo2.Diff(trk, r.Heading)) < 60;
         if (!Joining(o.Pos, o.Heading, r1) || !Joining(u, UserTrack, r2)) return false;
-        return JoinSeen(r1, r2);
+        // Both established on their own finals: side by side is how parallels work, no height needed between them (1 Jan, KMSP JIA5302: kept 1,000 ft over the
+        // pilot on the next final until 5 miles out, 750 ft too high to land, and went around beside him).
+        static bool On(V2 p, double trk, RunwayEnd r) => Math.Abs(r.Offset(p)) < 0.35 * Geo2.MPerNm && Math.Abs(Geo2.Diff(trk, r.Heading)) < 15;
+        if (On(o.Pos, o.Heading, r1) && On(u, UserTrack, r2)) return ParallelFinalsAllowed(r1, r2);
+        return Math.Abs(r2.Offset(r1.Threshold)) >= 762 && JoinSeen(r1, r2);
     }
 
     /// <summary>Real arrivals to these two runways within 3 nm and 1,000 ft of each other while both within 16 nm of their runways, five times or more.</summary>
@@ -14021,7 +14056,7 @@ public sealed partial class TrafficWorld
     /// </summary>
     private void ActOnUserLoss(Flight o, V2 up, string? ahead = null)
     {
-        if (o.Kind != "arrival" || o.Path is null || o.Rwy is null || o.Phase is "go-around" || o == UserArr) return;
+        if (o.Kind != "arrival" || o.Path is null || o.Rwy is null || o.Phase is "go-around" || o == UserArr || JoiningBesideUser(o)) return;
         var da = (o.ThrS - o.S) / Geo2.MPerNm;
         if (da < 4 && o.Phase is "final" or "approach") return;   // landing: the runway rules own it
         var apart = (o.Pos - up).Length / Geo2.MPerNm;
@@ -14478,6 +14513,13 @@ public sealed partial class TrafficWorld
                 // with the pilot still beside it).
                 if (Time < f.UserSepUntil && UserPos is { } nearU && !UserOnGround && (nearU - f.Pos).Length < 5 * Geo2.MPerNm && Math.Abs(UserAltFt - f.AltFt) < 2000)
                     f.UserSepUntil = Math.Max(f.UserSepUntil, Time + 30);
+                // Side by side on their own finals, or any other way the rules let them be that close: no height held against the pilot (1 Jan, KMSP JIA5302:
+                // 1,200 ft over him on the next final until 5 miles out, too high to land).
+                if (Time < f.UserSepUntil && UserPos is not null && !UserOnGround && f.Kind == "arrival" && JoiningBesideUser(f))
+                {
+                    f.UserSepUntil = -1; f.UserSepCeil = f.UserSepFloor = double.NaN; f.UserSepSteps = 0;
+                    Log($"{f.Callsign}: on the final to {f.Rwy?.Ident}, {UserCallsign} (you) on {UserArr?.Rwy?.Ident} — the height kept from you is no longer needed");
+                }
                 if (Time < f.UserSepUntil)
                 {
                     // Kept 1,000 ft below the pilot as the pilot descends (28 Dec flight test, KLAX: DAL508 told "1,000 ft below

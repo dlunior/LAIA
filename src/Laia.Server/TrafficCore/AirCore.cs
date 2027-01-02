@@ -352,7 +352,8 @@ public static class AirCore
     private static Way? FlownOut(RealBands.Band b, RunwayEnd rwy, double destBearing)
     {
         var nm = Geo2.MPerNm;
-        var t = b.Flown.Select(RealBands.Unpack).Where(x => x.Count > 5).OrderBy(x => Math.Round(Math.Abs(Geo2.Diff(x[^1].p.Bearing, destBearing)) / 10)).ThenByDescending(x => x[^1].p.Length).FirstOrDefault();
+        var most = MostTurn(b);
+        var t = b.Flown.Select(RealBands.Unpack).Where(x => x.Count > 5 && Turned(x.Select(q => q.p)) <= most).OrderBy(x => Math.Round(Math.Abs(Geo2.Diff(x[^1].p.Bearing, destBearing)) / 10)).ThenByDescending(x => x[^1].p.Length).FirstOrDefault();
         if (t is null) return null;
         var pts = new List<V2> { rwy.FarEnd }; var alt = new List<double> { rwy.ElevationFt }; var gs = new List<double> { double.NaN };
         foreach (var q in t)
@@ -526,86 +527,116 @@ public static class AirCore
         return res.OrderBy(w => w.LengthNm).ToList();
     }
 
-    /// <summary>
-    /// The median real way out for a departure: from the runway's far end, straight on for the first nm, then at each step the
-    /// way real departures went through that spot — of the directions real departures took there (5 or more aircraft), the
-    /// one that best keeps toward the destination without turning harder than needed — turning at most
-    /// <see cref="MaxTurnPerNm"/>, until 60 nm out or the band ends (outside for more than two spots' width). Null when it
-    /// can't make 8 nm inside the band.
-    /// </summary>
+    /// <summary>The way out for a departure flown on vectors: runway heading, one or two turns on course, all of it where real departures go; else one real
+    /// departure's own track. Null when neither is there.</summary>
     public static Way? Departure(RealBands.Band b, RunwayEnd rwy, double destBearing, double windKt = double.NaN)
     {
-        var way = SearchOut(b, rwy, destBearing, windKt);
-        // A real departure's own way when the search finds none, or none that stays inside.
-        return way is not null && Gate(b, way.Pts.Skip(way.Join).ToList()) is null ? way : FlownOut(b, rwy, destBearing) ?? way;
+        // Vectors, as a controller gives them (user, 1 Jan: SKW3790 "flew like a drunk sailor" — the spot-by-spot search zigzagged 400° in its first 25 nm):
+        // off the runway heading, then one turn or two on course, every part where real departures go. None that stays inside: one real departure's own track.
+        return VectorsOut(b, rwy, destBearing, windKt) ?? FlownOut(b, rwy, destBearing);
     }
 
-    private static Way? SearchOut(RealBands.Band b, RunwayEnd rwy, double destBearing, double windKt = double.NaN)
+    /// <summary>All the turning along a way (degrees, every turn counted), a point each nautical mile, within 60 nm.</summary>
+    public static double Turned(IEnumerable<V2> way)
     {
-        // By search (29 Dec: the step-by-step way out gave up at LAX 25R — "it left the band" — and those departures fell back
-        // to LAIA's own rules): straight on the runway heading for the first nm, then from spot to neighbouring spot of the
-        // band (5 or more real departures there going that way), never turning more than 60° from one spot to the next, the
-        // busier spots cheaper and, beyond 8 nm, the ones going toward the destination cheaper, out to 60 nm — or, where the
-        // band ends sooner, as far out as it goes (at least 8 nm).
-        LastWhy = null;
-        var nm = Geo2.MPerNm;
-        var pts = new List<V2> { rwy.FarEnd }; var alt = new List<double> { rwy.ElevationFt }; var gs = new List<double> { double.NaN };
-        var p0 = rwy.FarEnd;
-        for (var run = 0.5; run <= 1.0; run += 0.5)
+        V2? last = null; var dir = double.NaN; double sum = 0, run = 0;
+        foreach (var p in way)
         {
-            var q = rwy.FarEnd + rwy.Dir * (run * nm);
-            var a = RealBands.Look(b, q, rwy.Heading, windKt);
-            pts.Add(q); alt.Add(a.Inside ? a.AltMed : double.NaN); gs.Add(a.Inside ? a.GsMed : double.NaN);
-            p0 = q;
+            if (last is not { } l) { last = p; continue; }
+            var v = p - l; var len = v.Length / Geo2.MPerNm;
+            if (len < 1) continue;
+            run += len; if (run > 60) break;
+            var b = v.Bearing;
+            if (!double.IsNaN(dir) && Math.Abs(Geo2.Diff(dir, b)) is > 3 and var d) sum += d;
+            dir = b; last = p;
         }
-        var first = RealBands.Look(b, p0, rwy.Heading, windKt);
-        if (!first.Inside) { LastWhy = "no real departures a mile past the runway going its way"; return null; }
-        const double goalNm = 60;
-        double R(V2 q) => (q - rwy.Threshold).Length / nm;
-        static (int, int, double) Key(RealBands.At a) => ((int)Math.Round(a.Centre.X / 100), (int)Math.Round(a.Centre.Y / 100), Math.Round(double.IsNaN(a.Hdg) ? 0 : a.Hdg / 30));
-        var came = new Dictionary<(int, int, double), (RealBands.At at, (int, int, double)? prev, double g)>();
-        var open = new PriorityQueue<(RealBands.At at, double dir, double g), double>();
-        var k0 = Key(first);
-        came[k0] = (first, null, 0);
-        open.Enqueue((first, double.IsNaN(first.Hdg) ? rwy.Heading : first.Hdg, 0), Math.Max(0, goalNm - R(first.Centre)));
-        (int, int, double)? goal = null, far = null; double farR = 0, farG = 0; var expanded = 0;
-        while (open.Count > 0 && expanded < 40000)
+        return sum;
+    }
+
+    /// <summary>The most real departures in this band turn in all: 19 in 20 of them (and 10° for the way it's measured), 90° at least.</summary>
+    public static double MostTurn(RealBands.Band b)
+    {
+        var t = b.Flown.Select(RealBands.Unpack).Where(x => x.Count > 5).Select(x => Turned(x.Select(q => q.p))).OrderBy(x => x).ToList();
+        return t.Count < 10 ? 200 : Math.Max(90, t[(int)(t.Count * 0.95)] + 10);
+    }
+
+    public const string VectorsHow = "runway heading, then vectors where real departures go";
+
+    private static Way? VectorsOut(RealBands.Band b, RunwayEnd rwy, double destBearing, double windKt)
+    {
+        LastWhy = null;
+        var nm = Geo2.MPerNm; var most = MostTurn(b);
+        // A mile at a time along a heading, and a turn about as an airliner makes it (1.7 nm radius below 10,000 ft).
+        static void Turn(List<V2> pts, ref V2 p, ref double h, double to)
         {
-            var (cur, dir, g) = open.Dequeue();
-            var ck = Key(cur);
-            if (came.TryGetValue(ck, out var rec) && rec.g < g - 1e-6) continue;
-            expanded++;
-            var r = R(cur.Centre);
-            if (r > farR + 0.5 || (Math.Abs(r - farR) <= 0.5 && g < farG)) { farR = r; farG = g; far = ck; }
-            if (r >= goalNm) { goal = ck; break; }
-            var step = (r < 10 ? 0.5 : r < 30 ? 1 : r < 80 ? 2 : 4) * nm;
-            foreach (var off in new[] { 0, -20, 20, -45, 45, -60, 60 })
+            var left = Geo2.Diff(h, to); var step = Math.Sign(left) * 30.0;
+            while (Math.Abs(left) > 1)
             {
-                var d2 = Geo2.Norm(dir + off);
-                var nx = RealBands.Look(b, cur.Centre + V2.FromBearing(d2) * step, d2, windKt);
-                if (!nx.Inside) continue;
-                var nd = double.IsNaN(nx.Hdg) ? d2 : nx.Hdg;
-                if (Math.Abs(Geo2.Diff(d2, nd)) > 60) continue;
-                var len = (nx.Centre - cur.Centre).Length / nm;
-                if (len < 0.1) continue;
-                if (!RealBands.Look(b, nx.Centre, (nx.Centre - cur.Centre).Bearing, windKt).Inside) continue;
-                var toDest = r > 8 ? len * 0.6 * (1 - Math.Cos(Geo2.Diff(nd, destBearing) * Math.PI / 180)) : 0;
-                var ng = g + len * (1 + 1.5 / Math.Log(nx.Aircraft + 1)) + Math.Abs(off) / 60.0 * 0.3 + toDest;
-                var nk = Key(nx);
-                if (came.TryGetValue(nk, out var have) && have.g <= ng) continue;
-                came[nk] = (nx, ck, ng);
-                open.Enqueue((nx, nd, ng), ng + Math.Max(0, goalNm - R(nx.Centre)));
+                var d = Math.Abs(left) < 30 ? left : step;
+                p += V2.FromBearing(Geo2.Norm(h + d / 2)) * (2 * 1.7 * Geo2.MPerNm * Math.Sin(Math.Abs(d) * Math.PI / 360));
+                h = Geo2.Norm(h + d); left -= d; pts.Add(p);
             }
         }
-        var end = goal ?? far;
-        if (end is null || (goal is null && farR < 8)) { LastWhy = $"only {farR:0.0} nm out through the real departures' band"; return null; }
-        var chain = new List<RealBands.At>();
-        for (var kk = end; kk is { } kv; kk = came[kv].prev) chain.Add(came[kv].at);
-        chain.Reverse();
-        var minN = int.MaxValue; var join = pts.Count;
-        var smooth = Smooth(b, chain.Select(a => a.Centre).ToList(), windKt);
-        for (var i = 0; i < chain.Count; i++) { var a = chain[i]; pts.Add(smooth[i]); alt.Add(a.AltMed); gs.Add(a.GsMed); minN = Math.Min(minN, a.Aircraft); }
-        double lenNm = 0; for (var i = 1; i < pts.Count; i++) lenNm += (pts[i] - pts[i - 1]).Length / nm;
-        return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, goal is null ? $"the real median way out, as far as the band goes ({farR:0} nm)" : "the real median way out", join);
+        bool In(V2 q, double h) => RealBands.Look(b, q, h, windKt).Inside;
+        bool Fits(List<V2> pts, int from) { for (var i = Math.Max(1, from); i < pts.Count; i++) if (!In(pts[i], (pts[i] - pts[i - 1]).Bearing)) return false; return true; }
+        List<V2>? best = null; var bestCost = double.MaxValue;
+        void OnCourse(List<V2> start, V2 p0, double h0, double turned, int legs)
+        {
+            for (var k = -12; k <= 12; k++)
+            {
+                var to = Geo2.Norm(rwy.Heading + k * 15);
+                var dt = Math.Abs(Geo2.Diff(h0, to));
+                if (dt > 150 || turned + dt > most || (legs > 0 && dt < 10)) continue;
+                var cost0 = (turned + dt) * 0.12 + Math.Abs(Geo2.Diff(to, destBearing)) * 0.6 + legs * 6;
+                if (cost0 >= bestCost) continue;
+                var pts = start.ToList(); var p = p0; var h = h0; var n0 = pts.Count;
+                Turn(pts, ref p, ref h, to);
+                if (!Fits(pts, n0)) continue;
+                while (true)
+                {
+                    var q = p + V2.FromBearing(h) * nm;
+                    if ((q - rwy.Threshold).Length > 60 * nm || !In(q, h)) break;
+                    p = q; pts.Add(q);
+                }
+                var r = (p - rwy.Threshold).Length / nm;
+                if (r < 20) continue;
+                var cost = cost0 + (60 - Math.Min(60, r)) * 0.6;
+                if (cost < bestCost) { bestCost = cost; best = pts; }
+            }
+        }
+        var s = new List<V2> { rwy.FarEnd }; var at = rwy.FarEnd;
+        for (var out1 = 1; out1 <= 12; out1++)
+        {
+            at += rwy.Dir * nm;
+            if (out1 > 1 && !In(at, rwy.Heading)) break;
+            s.Add(at);
+            OnCourse(s, at, rwy.Heading, 0, 0);
+            // Two: a heading first, held a few miles, then on course.
+            for (var k = -8; k <= 8; k++)
+            {
+                if (k == 0) continue;
+                var h1 = Geo2.Norm(rwy.Heading + k * 15); if (Math.Abs(k * 15) > most) continue;
+                var pts = s.ToList(); var p = at; var h = rwy.Heading; var n0 = pts.Count;
+                Turn(pts, ref p, ref h, h1);
+                if (!Fits(pts, n0)) continue;
+                for (var leg = 1; leg <= 20; leg++)
+                {
+                    p += V2.FromBearing(h) * nm;
+                    if (!In(p, h)) break;
+                    pts.Add(p);
+                    if (leg is 3 or 6 or 9 or 12 or 16 or 20) OnCourse(pts, p, h, Math.Abs(k * 15), 1);
+                }
+            }
+        }
+        if (best is null) { LastWhy = "no heading off the runway with one or two turns stays where real departures go"; return null; }
+        var alt = new List<double> { rwy.ElevationFt }; var gs = new List<double> { double.NaN }; var minN = int.MaxValue; double len = 0;
+        for (var i = 1; i < best.Count; i++)
+        {
+            var seg = best[i] - best[i - 1]; len += seg.Length / nm;
+            var a = RealBands.Look(b, best[i], seg.Bearing, windKt);
+            alt.Add(a.Inside ? a.AltMed : double.NaN); gs.Add(a.Inside ? a.GsMed : double.NaN);
+            if (a.Inside) minN = Math.Min(minN, a.Aircraft);
+        }
+        return new Way(best, alt, gs, len, minN == int.MaxValue ? 0 : minN, VectorsHow, 2);
     }
 }
