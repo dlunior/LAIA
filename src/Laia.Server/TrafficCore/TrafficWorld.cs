@@ -4059,21 +4059,24 @@ public sealed partial class TrafficWorld
                 // the other) — a head-on meeting there can't be undone, aircraft don't reverse.
                 // …and as far as it will taxi in the next few minutes (agreed 27 Dec, KSJC: SWA4085 was routed head-on into
                 // QXE2129, 400 m away on the same parallel — only the next 400 m had been closed): 1,500 m.
-                if (ahead < 1500) near.Add((r[i], r[i + 1]));
+                // One still pushing back, or about to: it can wait, so its way out only weighs (the full closure sent SWA2864 back across its own runway).
+                if (ahead < 1500 && o.Phase is not ("pushback" or "engine start")) near.Add((r[i], r[i + 1]));
                 if (i >= k) ahead += (Apt.Nodes[r[i + 1]] - Apt.Nodes[r[i]]).Length;
             }
         }
+        var yours = new HashSet<(int, int)>();
         // The pilot too, along the route he was given (1 Jan, KMSP: SKW4129 was pushed back into his taxiway and sent out along it at him).
         if (self.Id != "user" && UserTaxier() is { } you)
         {
             double go = 0;
             for (var i = OnRoute(you.Route, you.Pos, you.Hdg, out _); i + 1 < you.Route.Count && go < 1500; i++)
             {
-                used.Add((you.Route[i], you.Route[i + 1])); near.Add((you.Route[i], you.Route[i + 1]));
+                yours.Add((you.Route[i], you.Route[i + 1]));
                 go += (Apt.Nodes[you.Route[i + 1]] - Apt.Nodes[you.Route[i]]).Length;
             }
         }
-        return (u, v, len) => near.Contains((v, u)) ? 100000 : used.Contains((v, u)) ? 250 + len * 5 : 0;
+        // (His way: worth a 3 km detour, not a taxi down a runway.)
+        return (u, v, len) => near.Contains((v, u)) ? 100000 : yours.Contains((v, u)) ? 3000 + len * 5 : used.Contains((v, u)) ? 250 + len * 5 : 0;
     }
 
     // ------------------------------------------------------------------ taxi flow (TaxiFlow)
