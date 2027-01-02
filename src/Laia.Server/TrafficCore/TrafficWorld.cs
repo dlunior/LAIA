@@ -4307,7 +4307,7 @@ public sealed partial class TrafficWorld
     private bool GateAreaBusy(Flight f) => f.Spot is { } sp && Flights.Any(o => o != f && !o.Done && o.OnGround
         && o.Phase is "pushback" or "engine start" or "taxi" or "taxi in" && (o.Pos - sp.P).Length < 300);
 
-    private bool PushbackClear(Flight f)
+    internal bool PushbackClear(Flight f)
     {
         var s = f.Spot;
         if (s is null) return true;

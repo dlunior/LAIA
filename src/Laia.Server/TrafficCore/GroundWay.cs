@@ -16,6 +16,13 @@ public sealed partial class TrafficWorld
     /// <summary>Lines taken by at least this many real aircraft, that way: a side-step real traffic makes too.</summary>
     private const int SideStepReal = 20;
 
+    /// <summary>For the tests: the pilot taxiing along these points.</summary>
+    internal void UserTaxiForTest(List<int> route)
+    {
+        _userTaxiRoute = route; _userPushed = true;
+        UserTaxi = (route.Select(n => Apt.Map.ToLatLon(Apt.Nodes[n])).Select(q => new[] { q.lat, q.lon }).ToList(), "test");
+    }
+
     /// <summary>The pilot as one of the aircraft taxiing: on the route he was given, moving or about to (not parked on a stand).</summary>
     private Taxier? UserTaxier()
     {

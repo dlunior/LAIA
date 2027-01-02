@@ -4876,6 +4876,31 @@ Console.WriteLine("== Departures on vectors (1 Jan): runway heading, one or two 
     Check(!TrafficWorld.ExemptPair("KSEA", "16L", "16R") && !TrafficWorld.ExemptPair("KLAX", "24L", "24R"), "SEA 16L/16R and LAX 24s aren't");
 }
 
+Console.WriteLine("== Pushing back into the pilot's taxiway (1 Jan, KMSP SKW4129): it waits at the gate for him");
+{
+    var apt = new AirportModel(TestAirport.Build(false));
+    var world = new TrafficWorld(apt, new TestSource(), seed: 7) { Level = TrafficLevel.Light, Wind = new Wind(270, 12), SafetyLogic = true }; var said = new List<string>(); world.Log = s => said.Add(s);
+    world.Step(0.25);
+    var f = world.StartDeparture(null, 0);
+    Check(f is not null, "a departure at its gate");
+    if (f is not null)
+    {
+        foreach (var o in world.Flights.Where(o => o != f && o.Phase != "parked").ToList()) o.Done = true;
+        world.UserCallsign = "DAL1"; world.UserType = "B738";
+        var clear = world.PushbackClear(f);
+        Check(clear && f.PushWay is { Count: > 2 }, $"nobody about: it may push (its way out {f.PushWay?.Count} points)");
+        // The pilot on its way out, coming the other way.
+        var back = Enumerable.Reverse(f.PushWay!).ToList(); double run = 0; var i = back.Count - 1;
+        while (i > 0 && run < 400) { run += (apt.Nodes[back[i]] - apt.Nodes[back[i - 1]]).Length; i--; }
+        var mine = back.Skip(i).ToList(); var u = apt.Nodes[mine[0]];
+        world.UserPos = u; world.UserOnGround = true; world.UserGs = 15; world.UserTrack = (apt.Nodes[mine[1]] - u).Bearing; world.UserTaxiForTest(mine);
+        f.PushWayAt = -1e9;
+        Check(!world.PushbackClear(f), $"the pilot coming along it {run:0} m away: it waits ({said.LastOrDefault(s => s.Contains("push held"))})");
+        world.UserPos = apt.Nodes[mine[0]] + new V2(0, 9000); world.UserOnGround = false; f.PushWayAt = -1e9;
+        Check(world.PushbackClear(f), "he's gone: it may push");
+    }
+}
+
 Console.WriteLine("== Real streams (29 Dec): a pair with no real route of its own joins the real stream into its destination from its direction");
 {
     // Real routes into KEWR: from CYHZ (from the north-east, dog-legging through 41.5°N 72°W) and from KATL (from the south-west).
