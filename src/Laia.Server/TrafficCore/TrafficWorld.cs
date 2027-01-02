@@ -158,7 +158,7 @@ public sealed class Flight
     /// <summary>Waiting before a taxi lane another is coming out of.</summary>
     public bool LaneUser, PushWayHeld; public List<int>? PushWay; public double PushWayAt = -1e9, PushWaySince = double.NaN, SideStepAt = -1e9; public string? PushWayNote, SideStepFor;
     /// <summary>No real way left from here that follows the pilot with enough room (said by the approach controller), when; and it was put ahead of him for it.</summary>
-    public double NoFitAt = -1e9, NoFitNm; public bool AheadNoFit;
+    public double NoFitAt = -1e9, NoFitNm; public string? NoFitBehind; public bool AheadNoFit;
     public Flight? LaneFor; public string? LaneSaid; public double LaneAt = -1e9, LaneSince, LaneFreeUntil = -1e9;
     /// <summary>Times its route was changed in flight by the planner.</summary>
     public double LetPassUntil = -1e9, UserCloseUntil = -1e9, UserCloseAskedAt = -1e9; public double UserClimbUntil = -1e9, UserCapUntil = -1e9, UserCapFt; public double AtpaLate; public int RouteChanges, TurnSteps, TurnedEarly; public double TurnAskedAt = -1e9; public bool BreakingOff; public double RouteChangedAt = -1e9, ScaleAt = -1e9, SpeedLogAt = -1e9, SpeedLogDv;
@@ -1719,6 +1719,17 @@ public sealed partial class TrafficWorld
                 var fits = before is null || double.IsNaN(before.EtaSec) || b.EtaSec >= before.EtaSec + ThresholdGapNeeded(before, b, forDepartures: false);
                 // (Two air-core arrivals swap as soon as the one behind gets there first at all: the delay to find is then the gap
                 // less the lead, not the gap plus it.)
+                // No room for it behind by any real way, and it's as near in: it goes first, on its normal way, while the other still has its turn to make and real ways
+                // to fall back with (the rule agreed for the pilot, 1 Jan, for everyone: KATL DAL1737 and KDEN UAL338 were each passed on the final and went round).
+                if (Time - b.NoFitAt < 12 && b.NoFitBehind == a.Callsign && !b.AheadNoFit && !a.AheadNoFit && LiveApproach(a) && LiveApproach(b) && !LinedUp(a) && da > 15 && db < da + 3
+                    && (before is null || double.IsNaN(before.EtaSec) || b.EtaSec >= before.EtaSec + ThresholdGapNeeded(before, b, forDepartures: false) - 20))
+                {
+                    b.AheadNoFit = true; a.Frozen = true; b.Frozen = true;
+                    (a.OrderKey, b.OrderKey) = (b.OrderKey, a.OrderKey);
+                    ordered[k] = b; ordered[k + 1] = a;
+                    Log($"{b.Callsign}: goes ahead of {a.Callsign} for {b.Rwy!.Ident} — {b.NoFitNm:0.0} nm short of the room behind it and no real way round to make it ({db:0} nm to go against {da:0})");
+                    continue;
+                }
                 if (fits && (!LiveApproach(a) || !LiveApproach(b) || bOnFinal || db < da + 3) && (bothCore ? b.EtaSec < a.EtaSec - LiveSwapSec(a, b, bOnFinal) : db < da - 2 && b.EtaSec + ThresholdGapNeeded(b, a, forDepartures: false) < a.EtaSec))
                 {
                     (a.OrderKey, b.OrderKey) = (b.OrderKey, a.OrderKey);
@@ -10961,7 +10972,7 @@ public sealed partial class TrafficWorld
             // near the field, or simply not on the final when he is and further out than he is.
             // No room for it behind him by any real way, both still on their way to base: it goes first, on its normal way, and he's told now — not once
             // he's on the base (user, 1 Jan, KMSP SWA2378: "SWA should have just gone in front of me and told me to resequence behind SWA").
-            if (behind && sameRwy && !baseTurned && Time - o.NoFitAt < 12 && !o.AheadNoFit && d < 45 && d <= du + 4)
+            if (behind && sameRwy && !baseTurned && Time - o.NoFitAt < 12 && o.NoFitBehind == me.Callsign && !o.AheadNoFit && d < 45 && d <= du + 4)
             {
                 var front = g.Where(x => x != o && x != me && !x.BehindUser && x.Rwy?.Runway == o.Rwy!.Runway && !x.Rejoin && !x.WentAround && x.OrderKey <= me.OrderKey && !double.IsNaN(x.EtaSec))
                     .Select(x => x.EtaSec + ThresholdGapNeeded(x, o, forDepartures: false)).DefaultIfEmpty(0).Max();

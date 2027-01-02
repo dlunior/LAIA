@@ -165,7 +165,7 @@ public static class AirCore
         var pts = new List<V2>(lead); var alt = Enumerable.Repeat(double.NaN, lead.Count).ToList(); var gs = Enumerable.Repeat(double.NaN, lead.Count).ToList();
         var minN = int.MaxValue;
         var smooth = Smooth(b, chain.Select(a => a.Centre).ToList(), windKt);
-        for (var i = 0; i < chain.Count; i++) { var a = chain[i]; pts.Add(smooth[i]); alt.Add(a.AltMed); gs.Add(a.GsMed); minN = Math.Min(minN, a.Aircraft); }
+        foreach (var i in Straight(b, smooth, rwy, windKt)) { var a = chain[i]; pts.Add(smooth[i]); alt.Add(a.AltMed); gs.Add(a.GsMed); minN = Math.Min(minN, a.Aircraft); }
         // Down the final to the threshold.
         var along = rwy.Along(pts[^1]);
         for (var d = -along / nm - 1; d > 0.5; d -= 1)
@@ -177,6 +177,29 @@ public static class AirCore
         pts.Add(rwy.Threshold); alt.Add(rwy.ElevationFt + 50); gs.Add(gs[^1]);
         double lenNm = 0; for (var i = 1; i < pts.Count; i++) lenNm += (pts[i] - pts[i - 1]).Length / nm;
         return new Way(pts, alt, gs, lenNm, minN == int.MaxValue ? 0 : minN, joined || lead.Count > 1 ? "to the real band where real traffic joined it, then the real median way" : "the real median way", lead.Count);
+    }
+
+    /// <summary>Beyond 40 nm from the field, the spots a way needs: from each, straight to the furthest (60 nm at most) with the whole line where real traffic
+    /// goes that way (flight tests, 1 Jan, KLAX ASA810: spot by spot it turned 360° right in 100 nm, 190 nm out).</summary>
+    private static List<int> Straight(RealBands.Band b, List<V2> p, RunwayEnd rwy, double windKt)
+    {
+        var nm = Geo2.MPerNm; var res = new List<int>(); var i = 0;
+        while (i < p.Count)
+        {
+            res.Add(i);
+            var next = i + 1;
+            if ((p[i] - rwy.Threshold).Length > 40 * nm)
+                for (var j = Math.Min(p.Count - 1, i + 30); j > i + 1; j--)
+                {
+                    var v = p[j] - p[i]; var L = v.Length / nm;
+                    if (L > 60 || L < 1 || (p[j] - rwy.Threshold).Length < 40 * nm) continue;
+                    var n = (int)Math.Ceiling(L / 3); var ok = true;
+                    for (var k = 1; k <= n && ok; k++) ok = RealBands.Look(b, p[i] + v * ((double)k / n), v.Bearing, windKt).Inside;
+                    if (ok) { next = j; break; }
+                }
+            i = next;
+        }
+        return res;
     }
 
     public const string FlownHow = "a real flight's own way in";

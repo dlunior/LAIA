@@ -130,8 +130,8 @@ public sealed partial class TrafficWorld
             }
             if (pick is null)
             {
-                // No room behind the pilot by any real way: the order is looked at again while he's still on his downwind (UserAmongArrivals).
-                if (later && lead is not null && lead == UserArr) { f.NoFitAt = Time; f.NoFitNm = -room; }
+                // No room behind the one ahead by any real way: the order is looked at again while that one still has its turn to make.
+                if (later && lead is not null) { f.NoFitAt = Time; f.NoFitNm = -room; f.NoFitBehind = lead.Callsign; }
                 if (later && _airCoreNoted.Add("nolater" + f.Callsign))
                     Log($"{f.Callsign}: {-room:0.0} nm short of the room behind {lead?.Callsign ?? "nobody"} as it rolls onto the final ({toRoll:0} nm ahead, {fromRoll:0} nm out), no longer real way from here ({opts.Count} looked at) — speed");
                 continue;
