@@ -5243,7 +5243,8 @@ public sealed partial class TrafficWorld
             var rolling = rollingToo && o.OnGround && o.Phase == "takeoff roll";
             // The one ahead off the same runway still rolling: how it climbs isn't known yet, so with an arrival due the next waits at the line until it's up
             // (flight tests, 1 Jan, KSLC AAL3263: lined up behind DAL905's roll, then stood 2 minutes for its path, and SKW473H went round).
-            if (rolling && o != f && !o.Done && o.Kind == "departure" && o.Rwy?.Runway == rwy.Runway) return o.Callsign;
+            // Nor is it known just off the ground (the same pair: DAL905 was 2 s into its climb): until it's 2,000 ft up.
+            if (rollingToo && o != f && !o.Done && o.Kind == "departure" && o.Rwy?.Runway == rwy.Runway && (rolling || !o.OnGround && o.AltFt - rwy.ElevationFt < 2000)) return o.Callsign;
             if (o == f || o.Done || (o.OnGround && !rolling) || o.Kind != "departure" || o.Path is null || o.Pos.Length > 30 * nm) continue;
             var oTop = o.ClimbReleased ? double.MaxValue : o.TopAltFt;
             if (!double.IsNaN(o.ClimbStop)) oTop = Math.Min(oTop, o.ClimbStop);
@@ -5259,7 +5260,7 @@ public sealed partial class TrafficWorld
                     po = o.Path.At(Math.Min(o.Path.Length, o.S + Math.Max(0, t - 15) * 150 * Kt)).p;
                     zo = Math.Min(rwy.ElevationFt + Math.Max(0, t - 35) * o.P.ClimbFpm * 0.8 / 60, double.IsNaN(oTop) || oTop <= 0 ? double.MaxValue : oTop);
                 }
-                if ((pf - po).Length < 3 * nm && Math.Abs(zf - zo) < 1000) return o.Callsign;
+                if ((pf - po).Length < 3 * nm && Math.Abs(zf - zo) < (rollingToo ? 2000 : 1000)) return o.Callsign;   // asked before lining up: a margin for how they'll really climb
             }
         }
         // The pilot in the air (29 Dec flight tests: KATL DAL3193 off 27R and KLAX SKW3846 off 25R released into the pilot's
