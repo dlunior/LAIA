@@ -193,6 +193,7 @@ app.MapPost("/api/sim/state", async (HttpContext ctx, ServerState s, SimBriefSer
             _ = Task.Run(sb.RefreshAsync);
     }
     if (st.GatesFor.Length > 0) traffic.PilotGates(pilot.Id, st.GatesFor, st.DepGate, st.ArrGate);
+    traffic.KeepMapGates(pilot.Id);
     // The reply carries the AI traffic for LAIA Sim to draw, and the other pilots near them.
     reply.Traffic = st.Connected ? traffic.Snapshot(pilot.Id) : new();
     if (st.Connected && pilots.DrawFor(pilot) is { Count: > 0 } others) reply.Traffic = reply.Traffic.Concat(others).ToList();   // a copy: the snapshot is shared
@@ -342,6 +343,26 @@ app.MapGet("/api/usergates", (HttpContext ctx, TrafficEngine t, Pilots pl) =>
     if (ctx.Request.Query["pilot"].ToString() is { Length: > 0 } pid && pl.Live().FirstOrDefault(p => p.Id == pid) is { } me)
         return Results.Json(t.GatesFor(me.PlanOrigin, me.PlanDestination, me.PlanCallsign), jsonOpts);
     return Results.Json(t.UserGates(), jsonOpts);
+});
+// Your gates on the users' map (user, 1 Jan): whose — the map opened from LAIA Sim says (?pilot=), else the pilot flying from the same address, else the
+// only one flying. The gates come back without the ID.
+static Laia.Server.TrafficCore.Pilot? MapPilot(HttpContext ctx, Pilots pl)
+{
+    var live = pl.Live();
+    if (ctx.Request.Query["pilot"].ToString() is { Length: > 0 } pid) return live.FirstOrDefault(p => p.Id == pid);
+    var ip = ctx.Connection.RemoteIpAddress?.ToString();
+    return live.Where(p => p.Address == ip).ToList() is { Count: 1 } here ? here[0] : live.Count == 1 ? live[0] : null;
+}
+app.MapGet("/api/map/gates", (HttpContext ctx, TrafficEngine t, Pilots pl) =>
+    MapPilot(ctx, pl) is { } me ? Results.Json(t.PilotUserGates(me.Id) ?? new { ok = false, message = "Your flight isn't in LAIA World yet." }, jsonOpts)
+        : Results.Json(new { ok = false, message = pl.Live().Count > 1 ? "Open this map from LAIA Sim to pick your gates." : "Connect LAIA Sim with a SimBrief plan to pick your gates." }, jsonOpts));
+app.MapPost("/api/map/gates", async (HttpContext ctx, TrafficEngine t, Pilots pl) =>
+{
+    Dictionary<string, string?>? b = null;
+    try { b = await JsonSerializer.DeserializeAsync<Dictionary<string, string?>>(ctx.Request.Body); } catch { }
+    if (b is null || MapPilot(ctx, pl) is not { } me) return Results.BadRequest();
+    return t.SetMapGates(me.Id, b.GetValueOrDefault("plan") ?? "", (b.GetValueOrDefault("dep") ?? "").Trim(), (b.GetValueOrDefault("arr") ?? "").Trim())
+        ? Results.Json(t.PilotUserGates(me.Id), jsonOpts) : Results.Conflict();
 });
 app.MapPost("/api/usergates", async (HttpContext ctx, TrafficEngine t) =>
 {

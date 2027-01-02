@@ -267,59 +267,15 @@ internal sealed class SettingsForm : Form
         _simbrief.Text = _s.SimBriefUser ?? "";
         p.Controls.Add(Hint("This is yours alone: it's kept on this PC, so friends flying in LAIA World each use their own.", top: 6));
         _serverControls.Add(test);
-        // Your gates (Release D, user 27 Dec: gate choices move into LAIA Sim, each pilot's own). LAIA keeps the arrival gate
-        // free of its traffic and gives you the taxi route to it; if another pilot parks there first you're told.
+        // Your gates are on the live map now (user, 1 Jan): a list, or the stand itself on the map.
         p.Controls.Add(FieldTitle("Your gates"));
-        _gatesInfo = Hint("Gates show here once LAIA World has your SimBrief plan.", top: 0);
-        p.Controls.Add(_gatesInfo);
-        _depGate = GateBox(); _arrGate = GateBox();
-        p.Controls.Add(Row(new Label { Text = "Departure gate", AutoSize = false, Width = 130, Height = 30, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Theme.Text, Font = new Font("Segoe UI", 10.5f) }, _depGate));
-        p.Controls.Add(Row(new Label { Text = "Arrival gate", AutoSize = false, Width = 130, Height = 30, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Theme.Text, Font = new Font("Segoe UI", 10.5f) }, _arrGate));
-        var refresh = Theme.SecondaryButton("Get my gates");
-        refresh.Margin = new Padding(0, 8, 0, 0);
-        refresh.Click += async (_, _) => await LoadGatesAsync();
-        p.Controls.Add(refresh);
-        _serverControls.Add(refresh);
+        p.Controls.Add(Hint("Pick your departure and arrival gates on the live map, under \"Your gates\".", top: 0));
+        var gates = Theme.SecondaryButton("Pick gates on the map");
+        gates.Margin = new Padding(0, 8, 0, 0);
+        gates.Enabled = _server is not null;
+        gates.Click += (_, _) => { if (_server is not null) try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_server.BaseUrl.TrimEnd('/') + "/map?pilot=" + Uri.EscapeDataString(_s.PilotId)) { UseShellExecute = true }); } catch { } };
+        p.Controls.Add(gates);
         return p;
-    }
-
-    private ComboBox _depGate = null!, _arrGate = null!;
-    private Label _gatesInfo = null!;
-    private string _gatesFor = "";
-    private const string LetLaia = "Let LAIA choose";
-
-    private static ComboBox GateBox()
-    {
-        var c = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Theme.Panel, ForeColor = Theme.Text, Font = new Font("Segoe UI", 10.5f), Width = 280, Margin = new Padding(0) };
-        c.Items.Add(LetLaia); c.SelectedIndex = 0;
-        return c;
-    }
-
-    /// <summary>This pilot's gate lists from LAIA World (for their own SimBrief plan), with their saved choice selected.</summary>
-    private async Task LoadGatesAsync()
-    {
-        if (_link is null || _server is null) return;
-        using var doc = await _link.GetGatesAsync(_server, _s.PilotId);
-        if (doc is null || !doc.RootElement.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
-        {
-            _gatesInfo.Text = doc?.RootElement.TryGetProperty("message", out var m) == true ? m.GetString() ?? "" : "Gates show here once LAIA World has your SimBrief plan (connect your sim with a plan loaded).";
-            return;
-        }
-        var r = doc.RootElement;
-        _gatesFor = r.TryGetProperty("gatesFor", out var gf) ? gf.GetString() ?? "" : "";
-        var sameFlight = _gatesFor == _s.GatesFor;
-        void Fill(ComboBox c, JsonElement side, string saved)
-        {
-            c.Items.Clear(); c.Items.Add(LetLaia);
-            foreach (var o in side.GetProperty("options").EnumerateArray()) c.Items.Add(o.GetString() ?? "");
-            var want = sameFlight ? saved : "";
-            var i = want.Length > 0 ? c.Items.IndexOf(want) : 0;
-            c.SelectedIndex = Math.Max(0, i);
-        }
-        Fill(_depGate, r.GetProperty("dep"), _s.DepGate);
-        Fill(_arrGate, r.GetProperty("arr"), _s.ArrGate);
-        string Sug(JsonElement side) => side.TryGetProperty("suggested", out var sg) && sg.ValueKind == JsonValueKind.String ? $"{sg.GetString()} ({side.GetProperty("why").GetString()})" : "none yet";
-        _gatesInfo.Text = $"{r.GetProperty("callsign").GetString()} {r.GetProperty("origin").GetString()} to {r.GetProperty("destination").GetString()}. LAIA's choice: departure {Sug(r.GetProperty("dep"))}, arrival {Sug(r.GetProperty("arr"))}.";
     }
 
     private Control BuildNavigraph()
@@ -437,7 +393,7 @@ internal sealed class SettingsForm : Form
         var page = Theme.SecondaryButton("Open the live map");
         page.Margin = new Padding(10, 0, 0, 0);
         page.Enabled = _server is not null;
-        page.Click += (_, _) => { if (_server is not null) try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_server.BaseUrl.TrimEnd('/') + "/map") { UseShellExecute = true }); } catch { } };
+        page.Click += (_, _) => { if (_server is not null) try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(_server.BaseUrl.TrimEnd('/') + "/map?pilot=" + Uri.EscapeDataString(_s.PilotId)) { UseShellExecute = true }); } catch { } };
         var row = Row(search, page);
         row.Margin = new Padding(0, 12, 0, 0);
         p.Controls.Add(row);
@@ -518,7 +474,6 @@ internal sealed class SettingsForm : Form
         using var doc = await _link.GetSettingsAsync(_server);
         if (doc is null) { SetServerEnabled(false); return; }
         ApplyServerSettings(doc);
-        await LoadGatesAsync();
     }
 
     private void ApplyServerSettings(JsonDocument doc)
@@ -565,12 +520,6 @@ internal sealed class SettingsForm : Form
             return;
         }
         _s.SimBriefUser = _simbrief.Text.Trim();
-        if (_gatesFor.Length > 0)
-        {
-            _s.GatesFor = _gatesFor;
-            _s.DepGate = _depGate.SelectedItem is string dg && dg != LetLaia ? dg : "";
-            _s.ArrGate = _arrGate.SelectedItem is string ag && ag != LetLaia ? ag : "";
-        }
         _s.ServerMode = ServerChoice.Cloud;
         _s.CloudAddress = _cloudAddress.Text.Trim();
         _s.Save();

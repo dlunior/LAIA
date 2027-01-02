@@ -75,6 +75,14 @@
   #fbMsg.ok{color:var(--ok)} #fbMsg.err{color:var(--bad)}
   .fbBtns{display:flex;gap:6px;margin-top:12px;align-items:center}
   body.user .admin{display:none!important}
+  .gate{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:8px;align-items:center;margin-top:6px;font-size:12.5px}
+  .gate[hidden]{display:none}
+  .gate label{color:var(--muted)}
+  .gate select{min-width:0;width:100%;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:6px;font:inherit;font-size:12.5px}
+  .gate button.on{border-color:var(--warn);color:var(--warn)}
+  .gate-label{background:rgba(11,16,32,.85);border:1px solid var(--line);color:var(--text);font-size:10.5px;font-weight:600;border-radius:4px;padding:0 4px;white-space:nowrap}
+  .leaflet-tooltip.gate-label:before{display:none}
+  @media (max-width:640px){.gate select{font-size:16px}.gate button{padding:8px 12px}.panel{overflow-y:auto}.card{flex:none}}
   @media (max-width:640px){.panel{width:calc(100% - 24px);max-height:48%}#list{display:none}.panel.open #list{display:block}}
 </style>
 </head>
@@ -116,6 +124,12 @@
       <label class="admin" title="The planned direction of each one-way stretch of taxiway: violet arrivals, teal departures, white both; solid from real taxi tracks, dashed worked out from the layout"><input type="checkbox" id="tFlow">Taxi flow</label>
     </div>
     <div style="margin-top:8px;display:flex;gap:6px"><button id="bAirport">Airport</button><button id="bMe">Me</button><button id="bList" class="admin">Flights</button><button id="bReplay" class="admin" title="Play back what LAIA's traffic flew (its own track recording)">Replay</button></div>
+  </div>
+  <div class="card" id="gateCard" hidden>
+    <div class="tag">Your gates <span id="gFlight"></span></div>
+    <div class="gate"><label for="gDep">Departure <span id="gDepApt"></span></label><select id="gDep"></select><button type="button" id="gDepMap">Map</button></div>
+    <div class="gate"><label for="gArr">Arrival <span id="gArrApt"></span></label><select id="gArr"></select><button type="button" id="gArrMap">Map</button></div>
+    <div class="sub" id="gMsg" role="status"></div>
   </div>
   <div class="card" id="whoCard"><div class="tag" style="margin-bottom:4px">Who's flying <span id="whoCount"></span></div><div id="who"></div></div>
   <div class="card admin" id="rpCard" hidden>
@@ -990,6 +1004,89 @@ async function poll() {
   } catch { $("status").textContent = "Can't reach the LAIA Server — retrying…"; }
   setTimeout(poll, 1000);
 }
+
+// Your gates (user, 1 Jan: "move the gate selection to the user map"): picked from the list, or by tapping the stand on the map.
+// Whose: LAIA Sim opens this page with its pilot's ID; it's kept for this browser and taken out of the address bar.
+let PILOT = "";
+try {
+  const q = new URLSearchParams(location.search);
+  if (q.get("pilot")) { localStorage.setItem("laiaPilot", q.get("pilot")); q.delete("pilot"); history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q : "")); }
+  PILOT = localStorage.getItem("laiaPilot") || "";
+} catch { PILOT = new URLSearchParams(location.search).get("pilot") || ""; }
+const gateLayer = L.layerGroup().addTo(map);
+let gates = null, gateSide = null, gateBusy = false;
+const gateUrl = () => "/api/map/gates" + (PILOT ? "?pilot=" + encodeURIComponent(PILOT) : "");
+function gateFill(sel, g) {
+  if (document.activeElement === sel) return;
+  const sig = JSON.stringify([g.suggested, g.options, g.mine ? g.chosen : ""]);
+  if (sel.dataset.sig === sig) return;
+  sel.dataset.sig = sig; sel.replaceChildren();
+  const add = (v, t) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.appendChild(o); };
+  add("", g.suggested ? "LAIA's pick: " + g.suggested : "Let LAIA choose");
+  for (const o of g.options) add(o, o);
+  sel.value = g.mine ? g.chosen : "";
+}
+function showGates(d) {
+  gates = d.ok ? d : null;
+  $("gateCard").hidden = !d.ok && !(data && data.pilots && data.pilots.length);
+  document.querySelectorAll("#gateCard .gate").forEach(x => x.hidden = !d.ok);
+  if (!d.ok) { $("gFlight").textContent = ""; $("gMsg").textContent = d.message || ""; gateSide = null; drawGates(); return; }
+  $("gFlight").textContent = "· " + d.callsign;
+  $("gDepApt").textContent = d.origin; $("gArrApt").textContent = d.destination;
+  gateFill($("gDep"), d.dep); gateFill($("gArr"), d.arr);
+  if (!gateSide) $("gMsg").textContent = d.arr.mine ? `LAIA keeps ${d.arr.chosen} free for you.` : "";
+  drawGates();
+}
+async function loadGates() {
+  if (gateBusy) return;
+  try {
+    let r = await fetch(gateUrl(), { cache: "no-store" }); let d = await r.json();
+    // An ID kept from before that isn't flying now: whoever is flying from here.
+    if (!d.ok && PILOT && !gates) { r = await fetch("/api/map/gates", { cache: "no-store" }); const e = await r.json(); if (e.ok) { PILOT = ""; d = e; } }
+    showGates(d);
+  } catch { }
+}
+async function saveGates(side, gate) {
+  if (!gates) return;
+  const pick = { plan: gates.plan, dep: gates.dep.mine ? gates.dep.chosen : "", arr: gates.arr.mine ? gates.arr.chosen : "" };
+  pick[side] = gate; gateBusy = true;
+  try {
+    const r = await fetch(gateUrl(), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(pick) });
+    if (r.ok) { gateSide = null; document.activeElement?.blur?.(); showGates(await r.json()); $("gMsg").textContent = gate ? `${side === "dep" ? "Departure" : "Arrival"} gate: ${gate}` : "LAIA picks your gate."; }
+    else $("gMsg").textContent = "Not saved: your flight plan has changed. Try again.";
+  } catch { $("gMsg").textContent = "Not saved: can't reach LAIA World."; }
+  gateBusy = false;
+  if (!gates) return;
+  gateFill($("gDep"), gates.dep); gateFill($("gArr"), gates.arr);
+}
+// Each stand a dot to tap, yours in gold, LAIA's pick in blue; names once there's room for them.
+function drawGates() {
+  gateLayer.clearLayers();
+  $("gDepMap").classList.toggle("on", gateSide === "dep"); $("gArrMap").classList.toggle("on", gateSide === "arr");
+  if (!gateSide || !gates) return;
+  const g = gates[gateSide], names = map.getZoom() >= 16;
+  for (const p of g.places || []) {
+    const mine = p.g === g.chosen && g.mine, lai = p.g === g.suggested;
+    const c = mine ? COLORS.user : lai ? COLORS.drawn : "#e8eefc";
+    const m = L.circleMarker([p.lat, p.lon], { radius: 9, color: c, weight: 2, fillColor: c, fillOpacity: mine || lai ? .7 : .2 }).addTo(gateLayer);
+    m.bindTooltip(p.g, { permanent: names || mine || lai, direction: "top", className: "gate-label", offset: [0, -6] });
+    m.on("click", e => { L.DomEvent.stop(e); saveGates(gateSide, p.g); });
+  }
+}
+function pickOnMap(side) {
+  gateSide = gateSide === side ? null : side;
+  drawGates();
+  if (!gateSide) { $("gMsg").textContent = ""; return; }
+  const pl = gates[side].places || [];
+  if (!pl.length) { $("gMsg").textContent = "No stand positions for this airport yet."; return; }
+  $("gMsg").textContent = "Tap a stand. Zoom in for the names.";
+  fitOn(L.latLngBounds(pl.map(p => [p.lat, p.lon])));
+}
+$("gDep").onchange = e => saveGates("dep", e.target.value);
+$("gArr").onchange = e => saveGates("arr", e.target.value);
+$("gDepMap").onclick = () => pickOnMap("dep"); $("gArrMap").onclick = () => pickOnMap("arr");
+map.on("zoomend", () => { if (gateSide) drawGates(); });
+setTimeout(loadGates, 1500); setInterval(loadGates, 15000);
 
 $("bAirport").onclick = () => { if (data?.airport) centreOn([data.airport.lat, data.airport.lon], 12); };
 $("bMe").onclick = () => { if (data?.user) centreOn([data.user.lat, data.user.lon], 12); };

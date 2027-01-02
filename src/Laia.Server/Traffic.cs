@@ -409,7 +409,53 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
     /// <summary>The flying pilot's gate choices from their LAIA Sim (Release D): taken as the user's gates when they change.</summary>
     public void PilotGates(string? pilot, string gatesFor, string dep, string arr)
     {
+        // Picked on the map: that's the choice (user, 1 Jan: gates move to the users' map; an older LAIA Sim still sends its own).
+        if (pilot is not null && _mapGates.TryGetValue(pilot, out var mg) && mg.Plan == gatesFor) return;
         lock (_gate) if (SeatOf(pilot) is { } seat) On(seat, () => PilotGatesCore(gatesFor, dep, arr));
+    }
+
+    /// <summary>A pilot's gates picked on the users' map, for one flight plan; kept over a restart.</summary>
+    public sealed record MapGates(string Plan, string Dep, string Arr);
+    private static string MapGatesFile => Path.Combine(Paths.DataDir, "map-gates.json");
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, MapGates> _mapGates = LoadMapGates();
+    private static System.Collections.Concurrent.ConcurrentDictionary<string, MapGates> LoadMapGates()
+    {
+        try { if (File.Exists(MapGatesFile)) return new(System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, MapGates>>(File.ReadAllText(MapGatesFile)) ?? new()); } catch { }
+        return new();
+    }
+
+    /// <summary>Kept in step with every update from that pilot's LAIA Sim (their seat or LAIA World may have been restarted since).</summary>
+    public void KeepMapGates(string pilot)
+    {
+        if (!_mapGates.TryGetValue(pilot, out var mg)) return;
+        lock (_gate) if (SeatOf(pilot) is { } seat) On(seat, () => PilotGatesCore(mg.Plan, mg.Dep, mg.Arr));
+    }
+
+    /// <summary>The map's gate boxes for one pilot: their plan's two airports, the stands and where they are, LAIA's suggestion, their choice.</summary>
+    public object? PilotUserGates(string pilot)
+    {
+        lock (_gate) { object? r = null; if (SeatOf(pilot) is { } seat) On(seat, () => r = UserGates()); return r; }
+    }
+
+    /// <summary>A gate picked on the map (empty: LAIA's suggestion). Only a stand there is at that airport, and only for the plan it was shown for.</summary>
+    public bool SetMapGates(string pilot, string plan, string dep, string arr)
+    {
+        lock (_gate)
+        {
+            if (SeatOf(pilot) is not { } seat) return false;
+            var ok = false;
+            On(seat, () =>
+            {
+                if (PlanNow is not { Origin.Length: > 0, Destination.Length: > 0 } p || plan != $"{p.Callsign}|{p.Origin}|{p.Destination}") return;
+                bool Is(string icao, string g) => g.Length == 0 || airports.Model(icao)?.Spots.Any(x => x.Label == g) == true;
+                if (!Is(p.Origin, dep) || !Is(p.Destination, arr)) return;
+                _mapGates[pilot] = new(plan, dep, arr);
+                PilotGatesCore(plan, dep, arr);
+                ok = true;
+            });
+            if (ok) try { File.WriteAllText(MapGatesFile, System.Text.Json.JsonSerializer.Serialize(_mapGates.ToDictionary(x => x.Key, x => x.Value))); } catch (Exception ex) { log.LogInformation("Gates picked on the map not kept for a restart: {m}", ex.Message); }
+            return ok;
+        }
     }
     private void PilotGatesCore(string gatesFor, string dep, string arr)
     {
@@ -431,12 +477,14 @@ public sealed class TrafficEngine(RunwayDb runways, FrequencyDb freqs, AirportSt
         var (dep, depWhy) = SuggestGate(plan.Origin, plan.Callsign ?? "", true, _s.Sim);
         var (arr, arrWhy) = SuggestGate(plan.Destination, plan.Callsign ?? "", false, null);
         static List<string> Stands(AirportModel? m) => m is null ? new() : m.Spots.Where(x => x.RadiusM >= 14 && x.Type is not (1 or 2 or 11 or 12 or 13)).Select(x => x.Label).Distinct().OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList();
+        static List<object> Places(AirportModel? m) => m is null ? new() : m.Spots.Where(x => x.RadiusM >= 14 && x.Type is not (1 or 2 or 11 or 12 or 13)).DistinctBy(x => x.Label)
+            .Select(x => { var (la, lo) = m.Map.ToLatLon(x.P); return (object)new { g = x.Label, lat = Math.Round(la, 6), lon = Math.Round(lo, 6) }; }).ToList();
         return new
         {
-            ok = true,
+            ok = true, plan = key,
             origin = plan.Origin, destination = plan.Destination, callsign = plan.Callsign,
-            dep = new { chosen = _userDepGate ?? dep, suggested = dep, why = depWhy, mine = _userDepGate is not null, options = Stands(airports.Model(plan.Origin)) },
-            arr = new { chosen = _userArrGate ?? arr, suggested = arr, why = arrWhy, mine = _userArrGate is not null, options = Stands(airports.Model(plan.Destination)) },
+            dep = new { chosen = _userDepGate ?? dep, suggested = dep, why = depWhy, mine = _userDepGate is not null, options = Stands(airports.Model(plan.Origin)), places = Places(airports.Model(plan.Origin)) },
+            arr = new { chosen = _userArrGate ?? arr, suggested = arr, why = arrWhy, mine = _userArrGate is not null, options = Stands(airports.Model(plan.Destination)), places = Places(airports.Model(plan.Destination)) },
         };
     }
 

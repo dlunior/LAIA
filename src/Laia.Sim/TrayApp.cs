@@ -89,7 +89,6 @@ internal sealed class TrayApp : ApplicationContext
 
         _sim.Server = () => _server;
         _sim.Pilot = () => (_settings.PilotId, _settings.SimBriefUser ?? "", _settings.VatsimMode);
-        _sim.Gates = () => (_settings.DepGate, _settings.ArrGate, _settings.GatesFor);
         var ui = SynchronizationContext.Current;
         _sim.StatusChanged += st => ui?.Post(_ => _simItem.Text = st, null);
         _ = _notices.Handle;   // so notices can be posted to it before it's first shown
@@ -498,7 +497,7 @@ internal sealed class TrayApp : ApplicationContext
     private void OpenControlPage()
     {
         if (_server is null) { _tray.ShowBalloonTip(3000, "LAIA", "Not connected to LAIA Server yet.", ToolTipIcon.Info); return; }
-        try { Process.Start(new ProcessStartInfo(_server.BaseUrl.TrimEnd('/') + "/map") { UseShellExecute = true }); } catch { }
+        try { Process.Start(new ProcessStartInfo(_server.BaseUrl.TrimEnd('/') + "/map?pilot=" + Uri.EscapeDataString(_settings.PilotId)) { UseShellExecute = true }); } catch { }
     }
 
     private void SetState(Light light, string text)

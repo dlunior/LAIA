@@ -275,13 +275,6 @@ internal sealed class ServerLink
         catch { return (false, "unreachable", null); }
     }
 
-    /// <summary>Release D: this pilot's gate lists for their plan.</summary>
-    public async Task<JsonDocument?> GetGatesAsync(ServerInfo server, string pilotId)
-    {
-        try { return JsonDocument.Parse(await _http.GetStringAsync(server.BaseUrl + "/api/usergates?pilot=" + Uri.EscapeDataString(pilotId))); }
-        catch (Exception ex) { Log.Write("Get gates failed: " + ex.Message); return null; }
-    }
-
     public async Task<JsonDocument?> GetSettingsAsync(ServerInfo server)
     {
         try { return JsonDocument.Parse(await _http.GetStringAsync(server.BaseUrl + "/api/settings")); }
