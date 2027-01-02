@@ -1,0 +1,308 @@
+08:31:35 LAIA Server Setup 0.1.408 (install) args: /screenshots D:\a\LAIA\LAIA\out\screenshots
+08:31:37 Detected: Windows Server 2025 Datacenter 24H2; AMD EPYC 7763 64-Core Processor; 16 GB RAM; GPU Microsoft Hyper-V Video 0 MB driver 10.0.26100.1150; free 27 GB; internet True; whisper base.en
+08:31:42 LAIA Sim Setup 0.1.408 (install) args: /screenshots D:\a\LAIA\LAIA\out\screenshots
+08:31:43 Sims: 
+08:31:43 AI Manager: False; AIG packages: 0; conflicts: 
+08:31:46 Servers: 
+08:31:55 LAIA Server Setup 0.1.408 (install) args: /silent
+08:31:55 Detected: Windows Server 2025 Datacenter 24H2; AMD EPYC 7763 64-Core Processor; 16 GB RAM; GPU Microsoft Hyper-V Video 0 MB driver 10.0.26100.1150; free 27 GB; internet True; whisper base.en
+08:31:55 [1] Getting ready…
+08:31:55 == Getting ready
+08:31:55 > sc.exe query LAIA
+08:31:55   [SC] EnumQueryServicesStatus:OpenService FAILED 1060:
+08:31:55   The specified service does not exist as an installed service.
+08:31:55   exit 1060
+08:31:56 [1] Ok 
+08:31:56 [2] Copying LAIA files…
+08:31:56 == Copying LAIA files
+08:32:03    10% libiconv-2-5e7e51fe6a6e182df6c9f30f41700345.dll
+08:32:10 [2] Ok 
+08:32:10 [3] Installing Microsoft runtime…
+08:32:10 == Installing Microsoft runtime
+08:32:11 [3] Ok Already installed (14.52.37029)
+08:32:11    23% 
+08:32:11 [4] Saving settings…
+08:32:11 == Saving settings
+08:32:11 [4] Ok Speech recognition: Whisper base.en on processor
+08:32:11 [5] Downloading the controller voice…
+08:32:11 == Downloading the controller voice
+08:32:11 Downloading https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin (attempt 1)
+08:32:11 Downloading https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx (attempt 1)
+08:32:11    30% 134 MB of about 337 MB
+08:32:13 [5] Ok Kokoro voice ready
+08:32:13 [6] Skipped Not needed on this PC
+08:32:13 [7] Downloading speech recognition…
+08:32:13 == Downloading speech recognition
+08:32:13    75% Whisper base.en (about 145 MB)
+08:32:13 > python.exe -u "C:\Program Files\LAIA Server\speech\worker.py" --config "C:\ProgramData\LAIA\config.json" --prefetch-whisper base.en
+08:32:14   08:32:14 downloading Whisper base.en to C:\ProgramData\LAIA\models\whisper
+08:32:15   Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+08:32:18   08:32:18 done: C:\ProgramData\LAIA\models\whisper\models--Systran--faster-whisper-base.en\snapshots\3d3d5dee26484f91867d81cb899cfcf72b96be6c
+08:32:18   exit 0
+08:32:18 [7] Ok Whisper base.en ready
+08:32:18    85% 
+08:32:18 [8] Configuring Windows…
+08:32:18 == Configuring Windows
+08:32:18 > sc.exe create LAIA binPath= "\"C:\Program Files\LAIA Server\app\Laia.Server.exe\"" start= delayed-auto DisplayName= "LAIA Server"
+08:32:18   [SC] CreateService SUCCESS
+08:32:18   exit 0
+08:32:18 > sc.exe description LAIA "LAIA - Local AI ATC: AI traffic and air traffic control for your flight simulator."
+08:32:18   [SC] ChangeServiceConfig2 SUCCESS
+08:32:18   exit 0
+08:32:18 > sc.exe failure LAIA reset= 86400 actions= restart/5000/restart/10000/restart/60000
+08:32:18   [SC] ChangeServiceConfig2 SUCCESS
+08:32:18   exit 0
+08:32:18 > netsh.exe advfirewall firewall delete rule name="LAIA Server"
+08:32:18   No rules match the specified criteria.
+08:32:19   exit 1
+08:32:19 > netsh.exe advfirewall firewall add rule name="LAIA Server" dir=in action=allow protocol=UDP localport=47800 remoteip=localsubnet profile=any
+08:32:19   Ok.
+08:32:19   exit 0
+08:32:19 > netsh.exe advfirewall firewall add rule name="LAIA Server" dir=in action=allow protocol=TCP localport=47801 remoteip=localsubnet profile=any
+08:32:19   Ok.
+08:32:19   exit 0
+08:32:19 > powercfg.exe /change standby-timeout-ac 0
+08:32:19   exit 0
+08:32:19 > powercfg.exe /change hibernate-timeout-ac 0
+08:32:19   exit 0
+08:32:19 [8] Ok 
+08:32:19 [9] Starting LAIA…
+08:32:19 == Starting LAIA
+08:32:19    94% Starting the LAIA service
+08:32:19 > sc.exe start LAIA
+08:32:20   SERVICE_NAME: LAIA 
+08:32:20           TYPE               : 10  WIN32_OWN_PROCESS  
+08:32:20           STATE              : 2  START_PENDING 
+08:32:20                                   (NOT_STOPPABLE, NOT_PAUSABLE, IGNORES_SHUTDOWN)
+08:32:20           WIN32_EXIT_CODE    : 0  (0x0)
+08:32:20           SERVICE_EXIT_CODE  : 0  (0x0)
+08:32:20           CHECKPOINT         : 0x0
+08:32:20           WAIT_HINT          : 0x7d0
+08:32:20           PID                : 3600
+08:32:20           FLAGS              : 
+08:32:20   exit 0
+08:32:26 [9] Ok Running and ready for your sim PC
+08:32:26    100% 
+08:32:26 SETUP OK
+08:34:14 LAIA Sim Setup 0.1.408 (install) args: /silent
+08:34:14 Sims: 
+08:34:14 AI Manager: False; AIG packages: 0; conflicts: 
+08:34:14 [1] Closing LAIA Sim if it's open…
+08:34:14 == Closing LAIA Sim if it's open
+08:34:14 [1] Ok 
+08:34:14 [2] Copying LAIA Sim…
+08:34:14 == Copying LAIA Sim
+08:34:15    45% LaiaSim.exe
+08:34:15    82% uninstall.exe
+08:34:15 [2] Ok 
+08:34:15 [3] Saving what we found on this PC…
+08:34:15 == Saving what we found on this PC
+08:34:15 [3] Ok 
+08:34:15 [4] Adding to Start menu and starting with Windows…
+08:34:15 == Adding to Start menu and starting with Windows
+08:34:15 [4] Ok 
+08:34:15    100% 
+08:34:15 SETUP OK
+08:34:16 LAIA Sim Setup 0.1.408 (uninstall) args: /silent
+08:34:16 [1] Closing LAIA Sim…
+08:34:16 == Closing LAIA Sim
+08:34:16 [1] Ok 
+08:34:16    20% 
+08:34:16 [2] Removing from Start menu and startup…
+08:34:16 == Removing from Start menu and startup
+08:34:16 [2] Ok 
+08:34:16    40% 
+08:34:16 [3] Deleting program files…
+08:34:16 == Deleting program files
+08:34:21 Could not fully remove C:\Users\runneradmin\AppData\Local\Programs\LAIA Sim
+08:34:21 [3] Ok 
+08:34:21    60% 
+08:34:21 [4] Skipped Not needed on this PC
+08:34:21 [5] Removing from Settings > Apps…
+08:34:21 == Removing from Settings > Apps
+08:34:21 [5] Ok 
+08:34:21    100% 
+08:34:21 SETUP OK
+08:34:25 LAIA Learning Setup 0.1.408 (install) args: /silent
+08:34:25 Detected: Windows Server 2025 Datacenter 24H2; AMD EPYC 7763 64-Core Processor; 16 GB RAM; GPU Microsoft Hyper-V Video 0 MB driver 10.0.26100.1150; free 26 GB; internet True; whisper base.en
+08:34:25 [1] Getting ready…
+08:34:25 == Getting ready
+08:34:25 > sc.exe query LAIA-Learning
+08:34:25   [SC] EnumQueryServicesStatus:OpenService FAILED 1060:
+08:34:25   The specified service does not exist as an installed service.
+08:34:25   exit 1060
+08:34:26 [1] Ok 
+08:34:26 [2] Removing the old LAIA Server (its data is kept)…
+08:34:26 == Removing the old LAIA Server (its data is kept)
+08:34:26 > sc.exe query LAIA
+08:34:26   SERVICE_NAME: LAIA 
+08:34:26           TYPE               : 10  WIN32_OWN_PROCESS  
+08:34:26           STATE              : 4  RUNNING 
+08:34:26                                   (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)
+08:34:26           WIN32_EXIT_CODE    : 0  (0x0)
+08:34:26           SERVICE_EXIT_CODE  : 0  (0x0)
+08:34:26           CHECKPOINT         : 0x0
+08:34:26           WAIT_HINT          : 0x0
+08:34:26   exit 0
+08:34:26    12% Stopping the old LAIA Server
+08:34:26 > sc.exe query LAIA
+08:34:26   SERVICE_NAME: LAIA 
+08:34:26           TYPE               : 10  WIN32_OWN_PROCESS  
+08:34:26           STATE              : 4  RUNNING 
+08:34:26                                   (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)
+08:34:26           WIN32_EXIT_CODE    : 0  (0x0)
+08:34:26           SERVICE_EXIT_CODE  : 0  (0x0)
+08:34:26           CHECKPOINT         : 0x0
+08:34:26           WAIT_HINT          : 0x0
+08:34:26   exit 0
+08:34:26 > sc.exe stop LAIA
+08:34:26   SERVICE_NAME: LAIA 
+08:34:26           TYPE               : 10  WIN32_OWN_PROCESS  
+08:34:26           STATE              : 3  STOP_PENDING 
+08:34:26                                   (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)
+08:34:26           WIN32_EXIT_CODE    : 0  (0x0)
+08:34:26           SERVICE_EXIT_CODE  : 0  (0x0)
+08:34:26           CHECKPOINT         : 0x0
+08:34:26           WAIT_HINT          : 0x0
+08:34:26   exit 0
+08:34:26 > sc.exe query LAIA
+08:34:26   SERVICE_NAME: LAIA 
+08:34:26           TYPE               : 10  WIN32_OWN_PROCESS  
+08:34:26           STATE              : 3  STOP_PENDING 
+08:34:26                                   (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)
+08:34:26           WIN32_EXIT_CODE    : 0  (0x0)
+08:34:26           SERVICE_EXIT_CODE  : 0  (0x0)
+08:34:26           CHECKPOINT         : 0x0
+08:34:26           WAIT_HINT          : 0x0
+08:34:26   exit 0
+08:34:27 > sc.exe query LAIA
+08:34:27   SERVICE_NAME: LAIA 
+08:34:27           TYPE               : 10  WIN32_OWN_PROCESS  
+08:34:27           STATE              : 1  STOPPED 
+08:34:27           WIN32_EXIT_CODE    : 0  (0x0)
+08:34:27           SERVICE_EXIT_CODE  : 0  (0x0)
+08:34:27           CHECKPOINT         : 0x0
+08:34:27           WAIT_HINT          : 0x0
+08:34:27   exit 0
+08:34:27 > sc.exe delete LAIA
+08:34:27   [SC] DeleteService SUCCESS
+08:34:27   exit 0
+08:34:27 > netsh.exe advfirewall firewall delete rule name="LAIA Server"
+08:34:27   Deleted 2 rule(s).
+08:34:27   Ok.
+08:34:27   exit 0
+08:34:29 [2] Ok Removed; airports, learned data and models kept
+08:34:29 [3] Copying LAIA files…
+08:34:29 == Copying LAIA files
+08:34:29    22% uninstall.exe
+08:34:30    30% libcrypto-3.dll
+08:34:31    41% ctranslate2.dll
+08:34:33    50% _simd.cp312-win_amd64.pyd
+08:34:35 [3] Ok 
+08:34:35 [4] Installing Microsoft runtime…
+08:34:35 == Installing Microsoft runtime
+08:34:36 [4] Ok Already installed (14.52.37029)
+08:34:36    66% 
+08:34:36 [5] Configuring Windows…
+08:34:36 == Configuring Windows
+08:34:36 > sc.exe create LAIA-Learning binPath= "\"C:\Program Files\LAIA Learning\app\Laia.Server.exe\" --role learning" start= delayed-auto DisplayName= "LAIA Learning"
+08:34:36   [SC] CreateService SUCCESS
+08:34:36   exit 0
+08:34:36 > sc.exe description LAIA-Learning "LAIA Learning: learns airports and trains LAIA's models from real traffic for the LAIA Hub."
+08:34:36   [SC] ChangeServiceConfig2 SUCCESS
+08:34:36   exit 0
+08:34:36 > sc.exe failure LAIA-Learning reset= 86400 actions= restart/5000/restart/10000/restart/60000
+08:34:36   [SC] ChangeServiceConfig2 SUCCESS
+08:34:36   exit 0
+08:34:36    70% Allowing your sim PC to reach this PC (local network only)
+08:34:36 > netsh.exe advfirewall firewall delete rule name="LAIA Learning"
+08:34:36   No rules match the specified criteria.
+08:34:36   exit 1
+08:34:36 > netsh.exe advfirewall firewall add rule name="LAIA Learning" dir=in action=allow protocol=UDP localport=47800 remoteip=localsubnet profile=any
+08:34:36   Ok.
+08:34:36   exit 0
+08:34:36 > netsh.exe advfirewall firewall add rule name="LAIA Learning" dir=in action=allow protocol=TCP localport=47801 remoteip=localsubnet profile=any
+08:34:36   Ok.
+08:34:36   exit 0
+08:34:36 > powercfg.exe /change standby-timeout-ac 0
+08:34:36   exit 0
+08:34:36 > powercfg.exe /change hibernate-timeout-ac 0
+08:34:37   exit 0
+08:34:37 [5] Ok 
+08:34:37 [6] Starting LAIA Learning…
+08:34:37 == Starting LAIA Learning
+08:34:37    87% Starting the LAIA service
+08:34:37 > sc.exe start LAIA-Learning
+08:34:37   SERVICE_NAME: LAIA-Learning 
+08:34:37           TYPE               : 10  WIN32_OWN_PROCESS  
+08:34:37           STATE              : 2  START_PENDING 
+08:34:37                                   (NOT_STOPPABLE, NOT_PAUSABLE, IGNORES_SHUTDOWN)
+08:34:37           WIN32_EXIT_CODE    : 0  (0x0)
+08:34:37           SERVICE_EXIT_CODE  : 0  (0x0)
+08:34:37           CHECKPOINT         : 0x0
+08:34:37           WAIT_HINT          : 0x7d0
+08:34:37           PID                : 7620
+08:34:37           FLAGS              : 
+08:34:37   exit 0
+08:34:38 [6] Ok Running: learning for the LAIA Hub
+08:34:38    100% 
+08:34:38 SETUP OK
+08:34:39 LAIA Learning Setup 0.1.408 (uninstall) args: /silent /purge
+08:34:39 [1] Stopping LAIA…
+08:34:39 == Stopping LAIA
+08:34:39 > sc.exe query LAIA-Learning
+08:34:39   SERVICE_NAME: LAIA-Learning 
+08:34:39           TYPE               : 10  WIN32_OWN_PROCESS  
+08:34:39           STATE              : 4  RUNNING 
+08:34:39                                   (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)
+08:34:39           WIN32_EXIT_CODE    : 0  (0x0)
+08:34:39           SERVICE_EXIT_CODE  : 0  (0x0)
+08:34:39           CHECKPOINT         : 0x0
+08:34:39           WAIT_HINT          : 0x0
+08:34:39   exit 0
+08:34:39 > sc.exe stop LAIA-Learning
+08:34:39   SERVICE_NAME: LAIA-Learning 
+08:34:39           TYPE               : 10  WIN32_OWN_PROCESS  
+08:34:39           STATE              : 3  STOP_PENDING 
+08:34:39                                   (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)
+08:34:39           WIN32_EXIT_CODE    : 0  (0x0)
+08:34:39           SERVICE_EXIT_CODE  : 0  (0x0)
+08:34:39           CHECKPOINT         : 0x0
+08:34:39           WAIT_HINT          : 0x0
+08:34:39   exit 0
+08:34:39 > sc.exe query LAIA-Learning
+08:34:39   SERVICE_NAME: LAIA-Learning 
+08:34:39           TYPE               : 10  WIN32_OWN_PROCESS  
+08:34:39           STATE              : 1  STOPPED 
+08:34:39           WIN32_EXIT_CODE    : 0  (0x0)
+08:34:39           SERVICE_EXIT_CODE  : 0  (0x0)
+08:34:39           CHECKPOINT         : 0x0
+08:34:39           WAIT_HINT          : 0x0
+08:34:39   exit 0
+08:34:39 [1] Ok 
+08:34:39    20% 
+08:34:39 [2] Removing the background service…
+08:34:39 == Removing the background service
+08:34:39 > sc.exe delete LAIA-Learning
+08:34:39   [SC] DeleteService SUCCESS
+08:34:39   exit 0
+08:34:39 > netsh.exe advfirewall firewall delete rule name="LAIA Learning"
+08:34:39   Deleted 2 rule(s).
+08:34:39   Ok.
+08:34:39   exit 0
+08:34:39 [2] Ok 
+08:34:39    40% 
+08:34:39 [3] Deleting program files…
+08:34:39 == Deleting program files
+08:34:46 Could not fully remove C:\Program Files\LAIA Learning
+08:34:46 [3] Ok 
+08:34:46    60% 
+08:34:46 [4] Deleting downloaded speech models and settings…
+08:34:46 == Deleting downloaded speech models and settings
+08:34:46 [4] Ok 
+08:34:46    80% 
+08:34:46 [5] Removing from Settings > Apps…
+08:34:46 == Removing from Settings > Apps
+08:34:46 [5] Ok 
+08:34:46    100% 
+08:34:46 SETUP OK

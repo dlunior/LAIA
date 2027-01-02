@@ -1,0 +1,302 @@
+
+=== Install LAIA Server silently
+exit 0 after 32s
+08:32:11 [5] Downloading the controller voice…
+08:32:11 == Downloading the controller voice
+08:32:11 Downloading https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin (attempt 1)
+08:32:11 Downloading https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx (attempt 1)
+08:32:11    30% 134 MB of about 337 MB
+08:32:13 [5] Ok Kokoro voice ready
+08:32:13 [6] Skipped Not needed on this PC
+08:32:13 [7] Downloading speech recognition…
+08:32:13 == Downloading speech recognition
+08:32:13    75% Whisper base.en (about 145 MB)
+08:32:13 > python.exe -u "C:\Program Files\LAIA Server\speech\worker.py" --config "C:\ProgramData\LAIA\config.json" --prefetch-whisper base.en
+08:32:14   08:32:14 downloading Whisper base.en to C:\ProgramData\LAIA\models\whisper
+08:32:15   Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+08:32:18   08:32:18 done: C:\ProgramData\LAIA\models\whisper\models--Systran--faster-whisper-base.en\snapshots\3d3d5dee26484f91867d81cb899cfcf72b96be6c
+08:32:18   exit 0
+08:32:18 [7] Ok Whisper base.en ready
+08:32:18    85% 
+08:32:18 [8] Configuring Windows…
+08:32:18 == Configuring Windows
+08:32:18 > sc.exe create LAIA binPath= "\"C:\Program Files\LAIA Server\app\Laia.Server.exe\"" start= delayed-auto DisplayName= "LAIA Server"
+08:32:18   [SC] CreateService SUCCESS
+08:32:18   exit 0
+08:32:18 > sc.exe description LAIA "LAIA - Local AI ATC: AI traffic and air traffic control for your flight simulator."
+08:32:18   [SC] ChangeServiceConfig2 SUCCESS
+08:32:18   exit 0
+08:32:18 > sc.exe failure LAIA reset= 86400 actions= restart/5000/restart/10000/restart/60000
+08:32:18   [SC] ChangeServiceConfig2 SUCCESS
+08:32:18   exit 0
+08:32:18 > netsh.exe advfirewall firewall delete rule name="LAIA Server"
+08:32:18   No rules match the specified criteria.
+08:32:19   exit 1
+08:32:19 > netsh.exe advfirewall firewall add rule name="LAIA Server" dir=in action=allow protocol=UDP localport=47800 remoteip=localsubnet profile=any
+08:32:19   Ok.
+08:32:19   exit 0
+08:32:19 > netsh.exe advfirewall firewall add rule name="LAIA Server" dir=in action=allow protocol=TCP localport=47801 remoteip=localsubnet profile=any
+08:32:19   Ok.
+08:32:19   exit 0
+08:32:19 > powercfg.exe /change standby-timeout-ac 0
+08:32:19   exit 0
+08:32:19 > powercfg.exe /change hibernate-timeout-ac 0
+08:32:19   exit 0
+08:32:19 [8] Ok 
+08:32:19 [9] Starting LAIA…
+08:32:19 == Starting LAIA
+08:32:19    94% Starting the LAIA service
+08:32:19 > sc.exe start LAIA
+08:32:20   SERVICE_NAME: LAIA 
+08:32:20           TYPE               : 10  WIN32_OWN_PROCESS  
+08:32:20           STATE              : 2  START_PENDING 
+08:32:20                                   (NOT_STOPPABLE, NOT_PAUSABLE, IGNORES_SHUTDOWN)
+08:32:20           WIN32_EXIT_CODE    : 0  (0x0)
+08:32:20           SERVICE_EXIT_CODE  : 0  (0x0)
+08:32:20           CHECKPOINT         : 0x0
+08:32:20           WAIT_HINT          : 0x7d0
+08:32:20           PID                : 3600
+08:32:20           FLAGS              : 
+08:32:20   exit 0
+08:32:26 [9] Ok Running and ready for your sim PC
+08:32:26    100% 
+08:32:26 SETUP OK
+
+=== C++ runtime step skipped when already installed
+08:32:11 [3] Ok Already installed (14.52.37029)
+
+=== Service and firewall
+
+SERVICE_NAME: LAIA 
+        TYPE               : 10  WIN32_OWN_PROCESS  
+        STATE              : 4  RUNNING 
+                                (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)
+        WIN32_EXIT_CODE    : 0  (0x0)
+        SERVICE_EXIT_CODE  : 0  (0x0)
+        CHECKPOINT         : 0x0
+        WAIT_HINT          : 0x0
+
+Rule Name:                            LAIA Server
+----------------------------------------------------------------------
+Enabled:                              Yes
+Direction:                            In
+Profiles:                             Domain,Private,Public
+Grouping:                             
+LocalIP:                              Any
+RemoteIP:                             LocalSubnet
+Protocol:                             TCP
+LocalPort:                            47801
+RemotePort:                           Any
+Edge traversal:                       No
+Action:                               Allow
+
+Rule Name:                            LAIA Server
+----------------------------------------------------------------------
+Enabled:                              Yes
+Direction:                            In
+Profiles:                             Domain,Private,Public
+Grouping:                             
+LocalIP:                              Any
+RemoteIP:                             LocalSubnet
+Protocol:                             UDP
+LocalPort:                            47800
+RemotePort:                           Any
+Edge traversal:                       No
+Action:                               Allow
+Ok.
+
+
+=== Wait for speech engine
+  ready 
+{
+  "flight": {
+    "sim": null,
+    "where": null,
+    "radio": null,
+    "plan": null,
+    "planStatus": "No SimBrief username set",
+    "frequencies": "FAA cycle 2026-12-24: 20,014 frequencies",
+    "lastRadio": null
+  },
+  "app": "LAIA Server",
+  "version": "0.1.408",
+  "role": "full",
+  "update": "updates itself every morning at 05:15",
+  "learning": null,
+  "world": "",
+  "machine": "runnervm8z2it",
+  "uptimeSeconds": 7,
+  "speech": {
+    "status": "ready",
+    "detail": null,
+    "health": {
+      "ready": true,
+      "failed": false,
+      "detail": null,
+      "whisper_model": "base.en",
+      "whisper_device": "cpu",
+      "tts": "Kokoro (am_michael) on this PC",
+      "last_ms": null
+    }
+  },
+  "sim": null,
+  "transcript": []
+}
+
+=== The whole sky runs with nobody flying and traffic off (agreed 26 Dec, LAX-SJC review)
+  traffic: off until you're at a gate at your SimBrief origin; whole-sky rounds done: 1
+  traffic: off until you're at a gate at your SimBrief origin; whole-sky rounds done: 1
+  traffic: off until you're at a gate at your SimBrief origin; whole-sky rounds done: 2
+
+=== Discovery (what LAIA Sim does to find the server)
+reply from 127.0.0.1:47800 : {"App":"LAIA","Name":"LAIA Server on runnervm8z2it","Machine":"runnervm8z2it","Port":47801,"Version":"0.1.408","Role":"full"}
+
+=== Control page
+
+=== Voice round trip
+pilot call wav: 271020 bytes
+round trip: 5131 ms
+HEARD: LaGuardia Ground, Delta 1234, ready to taxi with information Bravo.
+REPLY: Delta twelve thirty-four, LaGuardia Ground, roger, hold position, I'll have your taxi instructions shortly.
+reply wav: 335532 bytes
+
+=== Stray key-up (silence) gets no reply
+silence -> HTTP 204
+
+=== No facility named: reply has no made-up station name
+REPLY: Delta twelve thirty-four, LaGuardia Ground, roger.
+
+=== Settings: save, read back masked, stored encrypted
+{
+  "simbrief_user": "smoketest",
+  "schedule_source": "airlabs",
+  "airlabs": {
+    "set": true,
+    "hint": "…3456"
+  },
+  "aeroapi": {
+    "set": false,
+    "hint": ""
+  },
+  "motd": "",
+  "reports_repo": "",
+  "reports": {
+    "set": false,
+    "hint": ""
+  },
+  "navigraph": {
+    "available": false,
+    "signed_in": false,
+    "note": "Navigraph sign-in arrives once Navigraph approves LAIA."
+  }
+}
+airlabs test with fake key: False AirLabs says: Unknown api_key
+
+=== FAA frequency data
+frequencies: FAA cycle 2026-12-24: 20,014 frequencies
+
+name                freqText kind      primary
+----                -------- ----      -------
+LaGuardia Tower     118.7    Tower        True
+LaGuardia Ground    121.7    Ground       True
+LaGuardia Ground    121.85   Ground      False
+LaGuardia Clearance 121.875  Clearance    True
+LaGuardia Traffic   122.95   Ctaf         True
+LaGuardia ATIS      125.95   Atis         True
+New York Approach   126.05   Approach     True
+New York Approach   126.05   Approach     True
+LaGuardia ATIS      127.05   Atis         True
+LaGuardia Ground    127.675  Ground      False
+LaGuardia Clearance 135.2    Clearance    True
+New York Approach   120.05   Approach    False
+New York Departure  120.4    Departure    True
+New York Approach   120.55   Approach    False
+New York Approach   120.8    Approach     True
+New York Departure  124.45   Departure   False
+New York Approach   124.95   Approach    False
+New York Approach   125.7    Approach     True
+New York Approach   126.4    Approach     True
+New York Departure  127.05   Departure   False
+New York Approach   127.3    Approach    False
+New York Approach   127.6    Approach     True
+New York Approach   128.125  Approach     True
+New York Approach   128.55   Approach     True
+New York Approach   128.8    Approach    False
+New York Approach   132.7    Approach    False
+
+
+LGA ground 121.7, clearance 121.875
+
+=== Simulated aircraft at LaGuardia on the ground frequency
+flight: {"sim":{"connected":true,"simulator":"MSFS 2024","lat":40.7769,"lon":-73.874,"altitudeFt":21,"pressureAltFt":0,"indicatedAltFt":0,"altimeterInHg":0,"outsideTempC":0,"aglFt":0,"headingTrue":0,"headingMag":40,"ias":0,"groundSpeed":0,"verticalSpeed":0,"onGround":true,"com1Active":121.7,"com1Standby":0,"com2Active":0,"com2Standby":0,"com1Transmit":true,"com2Transmit":false,"squawk":"","title":"Smoke Test A320","atcId":"","atcAirline":"","atcFlightNumber":"","windDirection":0,"windSpeed":0,"zuluWeekMinute":-1,"resumeRequestMs":0,"pilotId":"","simBriefUser":"","vatsimMode":false,"depGate":"","arrGate":"","gatesFor":"","simVersion":"","transmitFrequency":121.7},"where":{"airport":"LGA","nm":0.1},"radio":{"freq":"121.700","station":"LaGuardia Ground"},"plan":null,"planStatus":"Couldn't load SimBrief plan: Response status code does not indicate success: 400 (Bad Request).","frequencies":"FAA cycle 2026-12-24: 20,014 frequencies","lastRadio":"no sim position, answering by what was said"}
+HEARD: LaGuardia Ground. Delta 1196. Request IFR clearance to Orlando.
+REPLY: Delta eleven ninety-six, LaGuardia Ground, contact LaGuardia Clearance on one two one point eight seven five.
+
+=== AI traffic: test departure at LaGuardia
+runways: 6,793 airports with runways
+test departure: True JBU2305 (A320) is lined up on runway 04, departing in about 15 seconds.
+sim/state reply traffic: {"id":"LGA001","callsign":"JBU2305","airline":"JBU","brand":"","type":"A320","model":"","lat":40.76962077573747,"lon":-73.8837424255748,"altFt":20.5,"aglFt":0,"onGround":true,"timeMs":1798878775476,"heading":32,"pitch":0,"bank":0,"groundSpeed":0,"verticalSpeed":0,"gearDown":true,"phase":"lined up","lights":127}
+lights while lined up: 127
+after 75 s: {"id":"LGA001","callsign":"JBU2305","airline":"JBU","brand":"","type":"A320","model":"","lat":40.79284444436596,"lon":-73.86465472260619,"altFt":662.0472481588051,"aglFt":641.5472481588051,"onGround":false,"timeMs":1798878850478,"heading":31.90176999141023,"pitch":13.120420986128174,"bank":0,"groundSpeed":174.46562625571244,"verticalSpeed":2500,"gearDown":false,"phase":"climbing","lights":47}
+
+=== Release D: a second pilot (another LAIA Sim) sees the first, and is listed
+second pilot's reply: [{"id":"LGA001","callsign":"JBU2305","airline":"JBU","brand":"","type":"A320","model":"","lat":40.79284444436596,"lon":-73.86465472260619,"altFt":662.0472481588051,"aglFt":641.5472481588051,"onGround":false,"timeMs":1798878850478,"heading":31.90176999141023,"pitch":13.120420986128174,"bank":0,"groundSpeed":174.46562625571244,"verticalSpeed":2500,"gearDown":false,"phase":"climbing","lights":47},{"id":"pilot-ip:127.0.0.1","callsign":"","airline":"","brand":"","type":"A320","model":"","lat":40.7769,"lon":-73.874,"altFt":21,"aglFt":0,"onGround":true,"timeMs":1798878850706,"heading":0,"pitch":0,"bank":0,"groundSpeed":0,"verticalSpeed":0,"gearDown":true,"phase":"ground","lights":35}]
+second pilot's reply (again): [{"id":"LGA001","callsign":"JBU2305","airline":"JBU","brand":"","type":"A320","model":"","lat":40.79438227431697,"lon":-73.86339076893071,"altFt":755.4734189921385,"aglFt":734.9734189921385,"onGround":false,"timeMs":1798878852720,"heading":31.887672243129323,"pitch":13.111180679200054,"bank":0,"groundSpeed":174.66868839538841,"verticalSpeed":2500,"gearDown":false,"phase":"climbing","lights":47},{"id":"pilot-ip:127.0.0.1","callsign":"","airline":"","brand":"","type":"A320","model":"","lat":40.7769,"lon":-73.874,"altFt":21,"aglFt":0,"onGround":true,"timeMs":1798878850706,"heading":0,"pitch":0,"bank":0,"groundSpeed":0,"verticalSpeed":0,"gearDown":true,"phase":"ground","lights":35}]
+seats: [{"pilot":"no callsign yet","live":true,"airports":[],"aircraft":0,"asleep":[]},{"pilot":"UAL455","live":true,"airports":[],"aircraft":0,"asleep":[]}]
+pilots: [{"id":"pilot-ip:127.0.0.1","callsign":"no callsign yet","dep":"","arr":"","type":"","lat":40.7769,"lon":-73.874,"alt":21,"hdg":0,"gs":0,"onGround":true,"vatsim":false,"minutes":0},{"id":"pilot-smoke-second","callsign":"UAL455","dep":"","arr":"","type":"","lat":40.8,"lon":-73.9,"alt":3000,"hdg":220,"gs":210,"onGround":false,"vatsim":false,"minutes":0}]
+
+=== Frequency with no controller
+HTTP 204 note: No ATC answers on 123.450 here.
+
+=== Install LAIA Sim silently
+installed C:\Users\runneradmin\AppData\Local\Programs\LAIA Sim\LaiaSim.exe
+
+=== Uninstall LAIA Sim
+
+=== LAIA Learning replaces the old LAIA Server, keeping its data
+08:34:36   exit 1
+08:34:36 > netsh.exe advfirewall firewall add rule name="LAIA Learning" dir=in action=allow protocol=UDP localport=47800 remoteip=localsubnet profile=any
+08:34:36   Ok.
+08:34:36   exit 0
+08:34:36 > netsh.exe advfirewall firewall add rule name="LAIA Learning" dir=in action=allow protocol=TCP localport=47801 remoteip=localsubnet profile=any
+08:34:36   Ok.
+08:34:36   exit 0
+08:34:36 > powercfg.exe /change standby-timeout-ac 0
+08:34:36   exit 0
+08:34:36 > powercfg.exe /change hibernate-timeout-ac 0
+08:34:37   exit 0
+08:34:37 [5] Ok 
+08:34:37 [6] Starting LAIA Learning…
+08:34:37 == Starting LAIA Learning
+08:34:37    87% Starting the LAIA service
+08:34:37 > sc.exe start LAIA-Learning
+08:34:37   SERVICE_NAME: LAIA-Learning 
+08:34:37           TYPE               : 10  WIN32_OWN_PROCESS  
+08:34:37           STATE              : 2  START_PENDING 
+08:34:37                                   (NOT_STOPPABLE, NOT_PAUSABLE, IGNORES_SHUTDOWN)
+08:34:37           WIN32_EXIT_CODE    : 0  (0x0)
+08:34:37           SERVICE_EXIT_CODE  : 0  (0x0)
+08:34:37           CHECKPOINT         : 0x0
+08:34:37           WAIT_HINT          : 0x7d0
+08:34:37           PID                : 7620
+08:34:37           FLAGS              : 
+08:34:37   exit 0
+08:34:38 [6] Ok Running: learning for the LAIA Hub
+08:34:38    100% 
+08:34:38 SETUP OK
+
+SERVICE_NAME: LAIA-Learning 
+        TYPE               : 10  WIN32_OWN_PROCESS  
+        STATE              : 4  RUNNING 
+                                (STOPPABLE, NOT_PAUSABLE, ACCEPTS_SHUTDOWN)
+        WIN32_EXIT_CODE    : 0  (0x0)
+        SERVICE_EXIT_CODE  : 0  (0x0)
+        CHECKPOINT         : 0x0
+        WAIT_HINT          : 0x0
+role: learning, speech: off, learning: {"link":"learning for the Hub","status":"starting"}
+sync index: version 0.1.408, 0 layouts, 0 profiles
+learn request for an airport with no layout: nolayout
+
+=== Uninstall LAIA Learning
+
+SMOKE PASS
