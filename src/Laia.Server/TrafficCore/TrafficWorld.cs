@@ -5241,6 +5241,9 @@ public sealed partial class TrafficWorld
             // The one just starting its roll too, when it's asked before lining up (1 Jan, KMSP: DAL1448 lined up 22 s behind DAL1657, was then held for its path, and
             // the pilot landed over it).
             var rolling = rollingToo && o.OnGround && o.Phase == "takeoff roll";
+            // The one ahead off the same runway still rolling: how it climbs isn't known yet, so with an arrival due the next waits at the line until it's up
+            // (flight tests, 1 Jan, KSLC AAL3263: lined up behind DAL905's roll, then stood 2 minutes for its path, and SKW473H went round).
+            if (rolling && o != f && !o.Done && o.Kind == "departure" && o.Rwy?.Runway == rwy.Runway) return o.Callsign;
             if (o == f || o.Done || (o.OnGround && !rolling) || o.Kind != "departure" || o.Path is null || o.Pos.Length > 30 * nm) continue;
             var oTop = o.ClimbReleased ? double.MaxValue : o.TopAltFt;
             if (!double.IsNaN(o.ClimbStop)) oTop = Math.Min(oTop, o.ClimbStop);
