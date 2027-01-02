@@ -1068,3 +1068,13 @@ Not yet: the final controller's landing order where real arrivals leave the STAR
 - Far out, no shorter way onto another's landing time. (Scoring every way by it, and 70 kt of slowing in the sequence, were tried and made it worse: 6 go-arounds, 3 close calls.)
 - 1 Jan: departures on the new core fly their published SID where that is where real departures off the runway fly (85% of its first 40 nm); before, every one flew the median way toward its destination. How near each passes its fixes is logged.
 - 1 Jan (user): the cone rule is by procedure — the real flights on the same SID (and transition) or STAR and the same runway; under 10 of them, as charted. A SID no real departure off a runway flies goes off a runway in use where they do; when none, as charted (user, 1 Jan) (ProcedureCone.cs).
+
+
+**After 0.1.407 — reviewed with the user, 1 Jan 2027 (KRSW and KMSP arrivals, KMSP ground).**
+- Line-up: with an arrival due, a departure goes onto the runway only when it can go straight into its roll; what would keep it standing (wake, a landing rolling out, a crosser, its way out meeting the one ahead's, one on its take-off roll included) is waited for at the hold line.
+- Order on the downwind: one behind the pilot with no real way left that follows him with room goes ahead on its normal way, and he is told then. Once he has turned base nobody is put in front of him (UserTurnedBase).
+- Parallel finals: both on their own finals, no height is kept and nobody breaks off for the other. The FAA's exempted close pairs (JO 7110.308E) are in ParallelPairs.cs: 1 nm on the diagonal, full wake behind a heavy or 757.
+- Departures on vectors: runway heading, then one or two turns on course, every mile where real departures go (AirCore.VectorsOut, in place of the spot-by-spot search that zigzagged); else one real departure's own track; a way that turns more than 19 in 20 real departures is never flown.
+- Ground (GroundWay.cs): a push is held at the gate when its way out, until clear of the lane, would meet anybody taxiing or the pilot head-on; out by a parallel 20 or more real aircraft used when that clears them. One taxiing side-steps early the same way, else waits before the stretch; for the pilot always LAIA's. A side-step is logged only when it's taken, and "Re-routed" said only when his route changed.
+- Turned in early only with the wake spacing, any departure's gap and 2 nm to spare.
+- His gates are picked on the live map.
